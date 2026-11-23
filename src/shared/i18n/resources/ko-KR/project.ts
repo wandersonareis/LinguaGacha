@@ -61,7 +61,7 @@ export const ko_kr_project = {
     deprecated_tooltip: "더 이상 최선의 선택이 아닙니다. 위의 형식을 우선 사용해 주세요",
     empty_project_hint:
       "파일을 선택하지 않고 「{ACTION}」을 클릭한 다음, AGENT 입력란에 파일을 끌어다 놓으세요 …!",
-    generic: "범용 데이터",
+    generic: "범용 패키지",
     title: "특별히 최적화된 형식",
     txt: "일반 텍스트",
     md: "Markdown",
@@ -70,7 +70,6 @@ export const ko_kr_project = {
     lrc: "LRC 자막",
     srt: "SubRip 자막",
     vtt: "WebVTT 자막",
-    pdf: "PDF 전자책",
     epub: "EPUB 전자책",
     json: "JSON 게임 텍스트",
     mtool: "MTool에서 내보낸 게임 텍스트",
@@ -85,7 +84,7 @@ export const ko_kr_project = {
     rpgmaker_rgss: "RPGMAKER XP/VX/VXAce 게임 파일",
     deprecated_title: "특별히 최적화된 형식 (지원 종료 예정)",
     any_format_notice:
-      "다른 동영상, 오디오, 게임, 전자책도 모두 지원해요. 위 목록에 없어도 전혀 문제없어요 …!",
+      "위 목록에 없어도 문제없어요. 다양한 이미지, 만화, 게임, 전자책, 오디오와 동영상을 지원해요 …!",
     rpy: "RenPy 게임 텍스트",
     xlsx: "XLSX 게임 텍스트",
     trans_export: "Translator++에서 내보낸 게임 텍스트",

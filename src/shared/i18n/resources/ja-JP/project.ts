@@ -61,7 +61,7 @@ export const ja_jp_project = {
     deprecated_tooltip: "現在は最適な選択ではありません。上記の形式を優先してください",
     empty_project_hint:
       "ファイルを選ばずに「{ACTION}」をクリックし、AGENT の入力欄にファイルをドラッグするだけ …!",
-    generic: "汎用データ",
+    generic: "汎用パッケージ",
     title: "特に最適化された形式",
     txt: "プレーンテキスト",
     md: "Markdown",
@@ -70,7 +70,6 @@ export const ja_jp_project = {
     lrc: "LRC 字幕",
     srt: "SubRip 字幕",
     vtt: "WebVTT 字幕",
-    pdf: "PDF 電子書籍",
     epub: "EPUB 電子書籍",
     json: "JSON ゲームテキスト",
     mtool: "MTool から出力したゲームテキスト",
@@ -85,7 +84,7 @@ export const ja_jp_project = {
     rpgmaker_rgss: "RPGMAKER XP/VX/VXAce ゲームファイル",
     deprecated_title: "特に最適化された形式（対応終了予定）",
     any_format_notice:
-      "その他の動画、音声、ゲーム、電子書籍にも対応しています。上の一覧になくてもまったく問題ありません …!",
+      "一覧になくても大丈夫。さまざまな画像・漫画・ゲーム・電子書籍・音声・動画に対応しています …!",
     rpy: "RenPy ゲームテキスト",
     xlsx: "XLSX ゲームテキスト",
     trans_export: "Translator++ から出力したゲームテキスト",

@@ -65,14 +65,12 @@ describe("FileFormatService 插件分发", () => {
     const service = new FileFormatService(
       new GameDirectoryOperations(native),
       { target_language: "PT" },
-      async () => null,
       native,
       undefined,
       plugins,
     );
     try {
       const parsed = await service.parse_asset("data.sample", Buffer.from("hello", "utf8"));
-      if (parsed.kind !== "items") throw new Error("Expected plugin items");
       expect(parsed.file_type).toBe("SAMPLE");
       expect(parsed.items).toMatchObject([
         { src: "hello", row: 0, tag: "a", file_type: "SAMPLE", file_path: "data.sample" },

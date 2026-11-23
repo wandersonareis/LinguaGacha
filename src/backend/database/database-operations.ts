@@ -29,8 +29,6 @@ const PROJECT_SNAPSHOT_TABLES = [
   "knowledge",
   "meta",
   "assets",
-  "pdf_documents",
-  "pdf_pages",
   "items",
   "rules",
 ] as const;
@@ -45,16 +43,6 @@ const PROJECT_STATE_TABLES = [
   },
   { name: "rules", sql: "SELECT id, type, data FROM rules ORDER BY id", columns: ["id", "type", "data"] },
   { name: "knowledge", sql: "SELECT path, text FROM knowledge ORDER BY path", columns: ["path", "text"] },
-  {
-    name: "pdf_documents",
-    sql: "SELECT file_path, data FROM pdf_documents ORDER BY file_path",
-    columns: ["file_path", "data"],
-  },
-  {
-    name: "pdf_pages",
-    sql: "SELECT file_path, page, data FROM pdf_pages ORDER BY file_path, page",
-    columns: ["file_path", "page", "data"],
-  },
 ] as const;
 
 export type ProjectRestoreScope = "translations" | "project";
@@ -385,11 +373,6 @@ export class ProjectDatabase {
           String(item["file_path"] ?? ""),
         );
       }
-      // PDF 的页数据本身承载译稿与页处置；只替换 PDF 表，不碰其它工程表。
-      db.exec("DELETE FROM main.pdf_pages");
-      db.exec("INSERT INTO main.pdf_pages SELECT * FROM snapshot.pdf_pages");
-      db.exec("DELETE FROM main.pdf_documents");
-      db.exec("INSERT INTO main.pdf_documents SELECT * FROM snapshot.pdf_documents");
       db.exec("COMMIT");
     } catch (error) {
       try {
@@ -492,26 +475,6 @@ export class ProjectDatabase {
     ...args: Parameters<ProjectDatabaseAccess["get_all_meta"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_all_meta"]>> {
     return this.read(args[0], (reader) => reader.get_all_meta(...args));
-  }
-  public read_pdf_document(
-    ...args: Parameters<ProjectDatabaseAccess["read_pdf_document"]>
-  ): Promise<ReturnType<ProjectDatabaseAccess["read_pdf_document"]>> {
-    return this.read(args[0], (reader) => reader.read_pdf_document(...args));
-  }
-  public read_pdf_documents(
-    ...args: Parameters<ProjectDatabaseAccess["read_pdf_documents"]>
-  ): Promise<ReturnType<ProjectDatabaseAccess["read_pdf_documents"]>> {
-    return this.read(args[0], (reader) => reader.read_pdf_documents(...args));
-  }
-  public read_file_counts(
-    ...args: Parameters<ProjectDatabaseAccess["read_file_counts"]>
-  ): Promise<ReturnType<ProjectDatabaseAccess["read_file_counts"]>> {
-    return this.read(args[0], (reader) => reader.read_file_counts(...args));
-  }
-  public read_pdf_summaries(
-    ...args: Parameters<ProjectDatabaseAccess["read_pdf_summaries"]>
-  ): Promise<ReturnType<ProjectDatabaseAccess["read_pdf_summaries"]>> {
-    return this.read(args[0], (reader) => reader.read_pdf_summaries(...args));
   }
   public get_all_asset_records(
     ...args: Parameters<ProjectDatabaseAccess["get_all_asset_records"]>

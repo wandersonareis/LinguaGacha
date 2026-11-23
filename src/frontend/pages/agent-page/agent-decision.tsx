@@ -37,7 +37,6 @@ const SUMMARY_FIELDS = [
   ["mass_items", "agent_page.approval.summary.mass_items"],
   ["same_dst", "agent_page.approval.summary.same_dst"],
   ["files", "agent_page.approval.summary.files"],
-  ["pages", "agent_page.approval.summary.pages"],
   ["items", "agent_page.approval.summary.items"],
   ["glossary", "agent_page.approval.summary.glossary"],
   ["textPreserve", "agent_page.approval.summary.text_preserve"],

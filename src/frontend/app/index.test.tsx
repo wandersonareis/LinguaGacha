@@ -44,7 +44,6 @@ vi.mock("./appearance/appearance-context", () => ({
 vi.mock("./shell/app-sidebar", () => ({ AppSidebar: () => null }));
 vi.mock("./shell/app-titlebar", () => ({
   AppTitlebar: () => null,
-  format_version_label: (version: string) => (/^v/iu.test(version) ? version : `v${version}`),
 }));
 vi.mock("@frontend/shadcn/sidebar", () => ({
   SidebarProvider: ({ children }: PropsWithChildren) => children,

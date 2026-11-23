@@ -173,7 +173,6 @@ describe("AgentDecision", () => {
         kind: "write_approval",
         id: "apply-1",
         summary: {
-          pages: 2,
           items: 12,
           glossary: 3,
           textPreserve: 1,
@@ -201,7 +200,7 @@ describe("AgentDecision", () => {
       [...container.querySelectorAll(".agent-write-summary__value")]
         .map((value) => value.textContent)
         .sort(),
-    ).toEqual(["1", "12", "2", "3", "6"]);
+    ).toEqual(["1", "12", "3", "6"]);
     await act(async () => actions[1]?.click());
     expect(on_resolve_write_approval).toHaveBeenCalledWith("allow_once");
   });
@@ -211,8 +210,7 @@ describe("AgentDecision", () => {
       kind: "write_approval",
       id: "apply-preview",
       summary: {
-        pages: 0,
-        items: 80,
+          items: 80,
         glossary: 0,
         textPreserve: 0,
         preReplacement: 0,
@@ -278,7 +276,6 @@ describe("AgentDecision", () => {
               kind,
               id: "write-tooltip",
               summary: {
-                pages: 0,
                 items: 1,
                 glossary: 0,
                 textPreserve: 0,

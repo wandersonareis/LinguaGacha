@@ -84,7 +84,7 @@ export const en_us_project = {
     deprecated_tooltip: "No longer the best choice. Please use the formats above first",
     empty_project_hint:
       "No need to select files. Click “{ACTION}”, then drag files into the AGENT input box …!",
-    generic: "Generic data",
+    generic: "Generic package",
     title: "Specially optimized formats",
     txt: "Plain text",
     md: "Markdown",
@@ -93,7 +93,6 @@ export const en_us_project = {
     lrc: "LRC subtitles",
     srt: "SubRip subtitles",
     vtt: "WebVTT subtitles",
-    pdf: "PDF EBook",
     epub: "EPUB EBook",
     json: "JSON game text",
     mtool: "MTool game text",
@@ -108,7 +107,7 @@ export const en_us_project = {
     rpgmaker_rgss: "RPGMAKER XP/VX/VXAce game file",
     deprecated_title: "Specially optimized formats (support ending soon)",
     any_format_notice:
-      "Other videos, audio, games, and ebooks are supported too. It’s totally fine if they’re not listed above …!",
+      "We also support other image, comic, game, ebook, audio, and video formats …!",
     rpy: "RenPy game text",
     xlsx: "XLSX game text",
     trans_export: "Translator++ game text",

@@ -1,6 +1,6 @@
 {
   "name": "LinguaGacha",
-  "version": "0.142.2",
+  "version": "0.142.4",
   "private": true,
   "description": "Next Generation AI translator for novels, games, subtitles, and more",
   "author": "neavo",
@@ -30,9 +30,9 @@
     "@dnd-kit/collision": "^0.5.3",
     "@dnd-kit/dom": "^0.5.3",
     "@dnd-kit/react": "^0.5.3",
-    "@earendil-works/chord": "1.5.2",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-durable": "1.5.2",
+    "@earendil-works/chord": "1.6.0",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-durable": "1.6.0",
     "@electron/asar": "^4.3.2",
     "@floating-ui/react-dom": "^2.1.9",
     "@hono/node-server": "^2.1.9",
@@ -44,7 +44,6 @@
     "@streamdown/mermaid": "^1.0.4",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-virtual": "^3.14.26",
-    "@types/hast": "^3.0.5",
     "@types/mdast": "^4.0.4",
     "@types/proper-lockfile": "^4.1.4",
     "@types/react": "^19.3.0",
@@ -75,7 +74,6 @@
     "jszip": "^3.10.2",
     "katex": "^0.19.1",
     "lucide-react": "^1.76.0",
-    "mupdf": "^1.28.6",
     "next-themes": "^0.4.6",
     "node-gyp": "^12.4.0",
     "npm": "^12.2.3",
@@ -85,12 +83,10 @@
     "proper-lockfile": "^4.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "rehype-stringify": "^10.0.1",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "remark-github-blockquote-alert": "^2.1.0",
     "remark-parse": "^11.0.0",
-    "remark-rehype": "^11.1.2",
     "shadcn": "^4.23.0",
     "socks": "^2.8.10",
     "socks-proxy-agent": "^10.1.0",
@@ -112,9 +108,6 @@
     "yaml": "^2.9.1"
   },
   "overrides": {
-    "@earendil-works/chord": {
-      "react": "$react"
-    },
     "exceljs": {
       "uuid": "^14.0.3"
     }
@@ -131,7 +124,6 @@
     ],
     "backend": [
       "@ruby/prism",
-      "mupdf",
       "oxc-parser",
       "web-tree-sitter"
     ]

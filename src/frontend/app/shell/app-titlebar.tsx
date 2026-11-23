@@ -7,17 +7,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/toolti
 import { get_shortcut_aria_keys } from "@frontend/widgets/interactions/keyboard-shortcuts";
 import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 import { useActionShortcut } from "@frontend/widgets/interactions/use-action-shortcut";
+import { format_version_label } from "@frontend/app/shell/version-label";
 import "@frontend/app/shell/app-titlebar.css";
 
 type AppTitlebarProps = {
   title: string;
   project_name?: string | null;
 };
-
-/** 宿主版本统一带一个 v 前缀供标题展示。 */
-export function format_version_label(version: string): string {
-  return /^v/iu.test(version) ? version : `v${version}`;
-}
 
 /** 标题栏共享侧栏切换入口。启动时展示操作提示，后续开关由 `Tooltip` 管理。 */
 export function AppTitlebar(props: AppTitlebarProps): JSX.Element {
