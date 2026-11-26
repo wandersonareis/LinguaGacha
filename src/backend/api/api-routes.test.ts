@@ -113,6 +113,7 @@ const POST_PATHS = new Set([
   "/api/toolbox/translation-transfer/apply",
   "/api/settings/app",
   "/api/settings/update",
+  "/api/settings/directory/available",
   "/api/formats/catalog",
   "/api/formats/set-enabled",
   "/api/settings/recent-projects/add",
@@ -367,7 +368,12 @@ function create_route_fixture() {
   } as unknown as AgentService;
   const services = {
     modelCatalog: { get_snapshot: () => catalog_snapshot },
-    app: { metadata: {}, settings: {}, updateSettings: update_settings },
+    app: {
+      metadata: {},
+      settings: {},
+      updateSettings: update_settings,
+      checkDirectory: vi.fn(() => ({ available: true })),
+    },
     project: {
       lifecycle: { summarize_source_files, get_default_project_name },
       summary: {},

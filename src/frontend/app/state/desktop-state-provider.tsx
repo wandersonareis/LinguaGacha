@@ -28,7 +28,10 @@ import {
 import { useProjectEventPipeline } from "@frontend/app/state/project-event-pipeline";
 import { normalize_project_change_event } from "@frontend/app/state/desktop-project-change-normalizer";
 import { normalize_setting_snapshot } from "@domain/setting";
-import { read_project_language_settings } from "@domain/project-settings";
+import {
+  read_project_language_settings,
+  read_project_storage_settings,
+} from "@domain/project-settings";
 import { is_json_record } from "@domain/json";
 import type { AppLanguage } from "@domain/app-language";
 import { PROJECT_DATA_SECTIONS } from "@shared/project-event";
@@ -81,6 +84,7 @@ const DEFAULT_PROJECT_SNAPSHOT: ProjectSnapshot = {
   loaded: false,
   file_count: 0,
   languages: null,
+  storage: null,
 };
 
 /** 将后端项目载荷收口为主窗口项目快照。 */
@@ -95,6 +99,10 @@ function normalize_project_snapshot(payload: ProjectSnapshotPayload): ProjectSna
     languages:
       loaded && is_json_record(snapshot.languages)
         ? read_project_language_settings(snapshot.languages)
+        : null,
+    storage:
+      loaded && is_json_record(snapshot.storage)
+        ? read_project_storage_settings(snapshot.storage)
         : null,
   };
 }

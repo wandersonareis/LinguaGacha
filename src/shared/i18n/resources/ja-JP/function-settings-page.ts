@@ -26,7 +26,7 @@ export const ja_jp_function_settings_page = {
     project_backup_directory: {
       title: "ユーザーバックアップフォルダー",
       description:
-        "空欄なら .lg と同じフォルダーを使います。完全な .lg のみをコピーし、userdata、スキル、ワークスペースは含めません。",
+        "プロジェクトごとに個別設定できます。空欄または利用不可の場合はアプリの既定値へ、既定値も空欄なら .lg と同じフォルダーを使います。完全な .lg のみをコピーし、userdata、スキル、ワークスペースは含めません。",
       choose: "フォルダーを選択",
     },
     project_snapshot_limit: {
@@ -45,7 +45,9 @@ export const ja_jp_function_settings_page = {
     },
     translation_save_mode: {
       title: "翻訳成果物の保存先",
-      description: "翻訳成果物のエクスポート先を設定します",
+      description:
+        "現在のプロジェクトで翻訳成果物をエクスポートする場所を設定します。上書きがない場合はアプリの既定値を使います",
+      choose: "フォルダーを選択",
       options: {
         manual: "毎回選択",
         fixed: "固定フォルダー",
@@ -56,6 +58,10 @@ export const ja_jp_function_settings_page = {
       title: "エクスポート完了後に出力フォルダーを開く",
       description: "翻訳成果物のエクスポート成功後に出力フォルダーを自動で開きます",
     },
+  },
+  scope: {
+    current_project: "現在のプロジェクト",
+    default: "アプリの既定値",
   },
   feedback: {
     preceding_lines_threshold_invalid:
@@ -68,5 +74,9 @@ export const ja_jp_function_settings_page = {
       "ユーザーバックアップ間隔は 1 から 24 の整数で入力してください …",
     pick_backup_directory_failed: "バックアップフォルダーを選択できませんでした …",
     pick_directory_failed: "フォルダーを選択できませんでした。固定の保存先を選び直してください …",
+    fixed_directory_unavailable:
+      "フォルダーを利用できません。エクスポートはアプリの既定値またはプロジェクトフォルダーへフォールバックします …",
+    backup_directory_unavailable:
+      "バックアップフォルダーを利用できません。バックアップはアプリの既定値またはプロジェクトフォルダーへフォールバックします …",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_function_settings_page>;

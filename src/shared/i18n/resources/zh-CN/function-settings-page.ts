@@ -26,7 +26,7 @@ export const zh_cn_function_settings_page = {
     project_backup_directory: {
       title: "用户备份目录",
       description:
-        "留空表示使用 .lg 所在目录。只复制完整工程 .lg，不包含 userdata、技能或 workspace",
+        "当前工程可单独设置；留空或不可用时回退到应用默认，默认仍为空时使用 .lg 所在目录。只复制完整工程 .lg，不包含 userdata、技能或 workspace",
       choose: "选择目录",
     },
     project_save_mode: {
@@ -40,13 +40,18 @@ export const zh_cn_function_settings_page = {
     },
     translation_save_mode: {
       title: "翻译成果保存位置",
-      description: "设置导出翻译成果时的保存位置",
+      description: "设置当前工程导出翻译成果时的保存位置；未覆盖时使用应用默认",
+      choose: "选择目录",
       options: { manual: "每次手动选择", fixed: "固定目录", project: "工程文件同目录" },
     },
     output_folder_open_on_finish: {
       title: "导出完成后打开输出文件夹",
       description: "启用此功能后，将在翻译成果导出成功时自动打开输出文件夹",
     },
+  },
+  scope: {
+    current_project: "当前工程",
+    default: "应用默认",
   },
   feedback: {
     preceding_lines_threshold_invalid: "参考前文条目数必须填写为 0 至 9999999 的整数 …",
@@ -56,5 +61,7 @@ export const zh_cn_function_settings_page = {
     project_backup_interval_hours_invalid: "用户定时备份间隔必须填写为 1 至 24 的整数 …",
     pick_backup_directory_failed: "选择备份目录失败 …",
     pick_directory_failed: "目录选择失败 …",
+    fixed_directory_unavailable: "目录不可用，导出将回退到应用默认或工程目录 …",
+    backup_directory_unavailable: "备份目录不可用，备份将回退到应用默认或工程目录 …",
   },
 } as const;

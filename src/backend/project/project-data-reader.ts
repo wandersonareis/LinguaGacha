@@ -21,6 +21,7 @@ import { normalize_quality_rule_entries } from "../../shared/quality/quality-rul
 import { read_project_revision } from "../../domain/project-revision";
 import {
   read_project_language_settings,
+  read_project_storage_settings,
   type ProjectLanguageSettings,
 } from "../../domain/project-settings";
 
@@ -134,6 +135,10 @@ export class ProjectDataReader {
           project_path === ""
             ? null
             : (read_project_language_settings(meta) as unknown as JsonValue),
+        storage:
+          project_path === ""
+            ? null
+            : (read_project_storage_settings(meta) as unknown as JsonValue),
       },
       projectRevision: Math.max(...Object.values(section_revisions), 0),
       sectionRevisions: section_revisions as unknown as JsonValue,

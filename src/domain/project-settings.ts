@@ -6,7 +6,13 @@ import {
   type ConfiguredSourceLanguageCode,
   type TargetLanguageCode,
 } from "./language";
-import { DEFAULT_SETTING, normalize_setting_snapshot, type SettingSnapshot } from "./setting";
+import {
+  DEFAULT_SETTING,
+  is_translation_save_mode,
+  normalize_setting_snapshot,
+  type SettingSnapshot,
+  type TranslationSaveMode,
+} from "./setting";
 
 /** 项目语言保存在 `.lg` meta 中，项目是这两个字段的唯一事实来源。 */
 export type ProjectLanguageSettings = Readonly<{
@@ -19,6 +25,18 @@ export const DEFAULT_PROJECT_LANGUAGE_SETTINGS: ProjectLanguageSettings = Object
   source_language: "JA",
   target_language: "ZH",
 });
+
+/** `.lg` meta 的工程级存储设置；空值表示未覆盖应用默认。 */
+export type ProjectStorageSettings = Readonly<{
+  translation_save_mode: TranslationSaveMode | null;
+  translation_fixed_path: string;
+  project_backup_directory: string;
+}>;
+
+/** 存储设置与语言设置共享 meta 命名空间，但不参与语言补丁。 */
+type MutableProjectStoragePatch = {
+  -readonly [K in keyof ProjectStorageSettings]?: ProjectStorageSettings[K];
+};
 
 /** 两个开关属于应用设置；项目 meta 只记录最近一次预过滤采用的值。 */
 export const APP_PREFILTER_SETTING_KEYS = [
@@ -80,25 +98,92 @@ export function read_app_prefilter_settings(setting: unknown): AppPrefilterSetti
   };
 }
 
+/** 读取工程级存储设置；缺失或损坏的值按未覆盖处理。 */
+export function read_project_storage_settings(meta: unknown): ProjectStorageSettings {
+  const record = read_json_record(meta);
+  return {
+    translation_save_mode: is_translation_save_mode(record["translation_save_mode"])
+      ? record["translation_save_mode"]
+      : null,
+    translation_fixed_path: read_text(record["translation_fixed_path"]).trim(),
+    project_backup_directory: read_text(record["project_backup_directory"]).trim(),
+  };
+}
+
+/** 工程设置请求同时接纳语言与存储字段，未知字段直接拒绝。 */
+export type ProjectSettingsPatch = Readonly<{
+  languages: Partial<ProjectLanguageSettings>;
+  storage: Partial<ProjectStorageSettings>;
+}>;
+
+export function parse_project_settings_patch(value: unknown): ProjectSettingsPatch {
+  if (!is_json_record(value)) throw new AppError("request.validation_failed");
+  const languages: { -readonly [K in ProjectLanguageKey]?: ProjectLanguageSettings[K] } = {};
+  const storage: MutableProjectStoragePatch = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (key === "source_language" || key === "target_language") {
+      const code =
+        typeof raw !== "string"
+          ? null
+          : key === "source_language"
+            ? normalize_source_language_code(raw)
+            : normalize_target_language_code(raw);
+      if (code === null) {
+        throw new AppError("request.validation_failed", { public_details: { field: key } });
+      }
+      Object.assign(languages, { [key]: code });
+      continue;
+    }
+    if (key === "translation_save_mode") {
+      if (!is_translation_save_mode(raw)) {
+        throw new AppError("request.validation_failed", { public_details: { field: key } });
+      }
+      storage.translation_save_mode = raw;
+      continue;
+    }
+    if (key === "translation_fixed_path" || key === "project_backup_directory") {
+      if (typeof raw !== "string") {
+        throw new AppError("request.validation_failed", { public_details: { field: key } });
+      }
+      storage[key] = raw.trim();
+      continue;
+    }
+    throw new AppError("request.validation_failed", { public_details: { field: key } });
+  }
+  return { languages, storage };
+}
+
 /** 请求边界的语言部分更新：未知字段、非字符串或不支持的语言直接拒绝。 */
 export function parse_project_language_patch(value: unknown): Partial<ProjectLanguageSettings> {
-  if (!is_json_record(value)) throw new AppError("request.validation_failed");
-  const patch: { -readonly [K in ProjectLanguageKey]?: ProjectLanguageSettings[K] } = {};
-  for (const [key, raw] of Object.entries(value)) {
-    const code =
-      typeof raw !== "string"
-        ? null
-        : key === "source_language"
-          ? normalize_source_language_code(raw)
-          : key === "target_language"
-            ? normalize_target_language_code(raw)
-            : null;
-    if (code === null) {
-      throw new AppError("request.validation_failed", { public_details: { field: key } });
-    }
-    Object.assign(patch, { [key]: code });
+  const patch = parse_project_settings_patch(value);
+  if (Object.keys(patch.storage).length > 0) {
+    throw new AppError("request.validation_failed");
   }
-  return patch;
+  return patch.languages;
+}
+
+/** 工程模式覆盖应用默认；缺省时继续使用应用设置。 */
+export function resolve_translation_save_mode(
+  storage: ProjectStorageSettings,
+  app: Pick<SettingSnapshot, "translation_save_mode">,
+): TranslationSaveMode {
+  return storage.translation_save_mode ?? app.translation_save_mode;
+}
+
+/** 工程路径覆盖应用默认；两者都为空时由调用方落到工程目录。 */
+export function read_configured_translation_path(
+  storage: ProjectStorageSettings,
+  app: Pick<SettingSnapshot, "translation_fixed_path">,
+): string {
+  return storage.translation_fixed_path || app.translation_fixed_path;
+}
+
+/** 工程备份目录覆盖应用默认；两者都为空时由调用方落到工程目录。 */
+export function read_configured_backup_directory(
+  storage: ProjectStorageSettings,
+  app: Pick<SettingSnapshot, "project_backup_directory">,
+): string {
+  return storage.project_backup_directory || app.project_backup_directory;
 }
 
 /** 运行租约内组合应用设置与项目语言，得到本轮执行快照。 */

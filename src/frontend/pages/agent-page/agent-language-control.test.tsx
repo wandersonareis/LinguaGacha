@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     file_count: 1,
     path: "sample.lg",
     languages: { source_language: "JA", target_language: "ZH" },
+    storage: null,
   } as ProjectSnapshot,
   runtime: { revision: 0, owner: null } as RuntimeActivitySnapshot,
 }));
@@ -49,6 +50,7 @@ describe("AgentLanguageControl", () => {
       file_count: 1,
       path: "sample.lg",
       languages: { source_language: "JA", target_language: "ZH" },
+      storage: null,
     };
     mocks.runtime = { revision: 0, owner: null };
     container = document.createElement("div");
@@ -157,7 +159,7 @@ describe("AgentLanguageControl", () => {
   });
 
   it("未加载工程时隐藏入口，运行占用和断线时禁用，工程关闭后释放弹窗", async () => {
-    mocks.project = { loaded: false, file_count: 0, path: "", languages: null };
+    mocks.project = { loaded: false, file_count: 0, path: "", languages: null, storage: null };
     await render();
     expect(container.querySelector("button")).toBeNull();
     mocks.project = {
@@ -165,6 +167,7 @@ describe("AgentLanguageControl", () => {
       file_count: 1,
       path: "sample.lg",
       languages: { source_language: "JA", target_language: "ZH" },
+      storage: null,
     };
     await render("zh-CN", { disconnected: true });
     expect(trigger().disabled).toBe(true);
@@ -182,7 +185,7 @@ describe("AgentLanguageControl", () => {
     await render();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await act(async () => trigger().click());
-    mocks.project = { loaded: false, file_count: 0, path: "", languages: null };
+    mocks.project = { loaded: false, file_count: 0, path: "", languages: null, storage: null };
     await render();
     expect(container.querySelector("button")).toBeNull();
     expect(document.querySelector('[role="dialog"]')).toBeNull();

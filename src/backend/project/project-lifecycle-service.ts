@@ -42,6 +42,7 @@ import {
   parse_project_language_patch,
   read_app_prefilter_settings,
   read_project_prefilter_settings,
+  read_project_storage_settings,
   type AppPrefilterSettingKey,
   type AppPrefilterSettings,
   type ProjectLanguageSettings,
@@ -150,16 +151,22 @@ export class ProjectLifecycleService {
   }
 
   /**
-   * 会话提供工程身份，缓存提供已提交的文件数量和语言。
+   * 会话提供工程身份，缓存提供已提交的文件数量和语言；存储设置按需读取 meta。
    */
   public async get_project_snapshot(): Promise<JsonRecord> {
     const state = this.session_state.snapshot();
+    const storage = state.loaded
+      ? (read_project_storage_settings(
+          await this.database.get_all_meta(state.projectPath),
+        ) as unknown as JsonValue)
+      : null;
     return {
       project: {
         path: state.projectPath,
         loaded: state.loaded,
         file_count: state.loaded ? this.cache.files.readFileEntries().length : 0,
         languages: state.loaded ? this.cache.languages.readBlock() : null,
+        storage,
       },
     };
   }
@@ -690,7 +697,7 @@ export class ProjectLifecycleService {
         });
       }
       const scope = normalize_restore_scope(body["scope"]);
-      const { entry, file_path } = scheduled.resolve(project_path, body["file"]);
+      const { entry, file_path } = await scheduled.resolve(project_path, body["file"]);
       if (scope !== "file" && !scheduled.is_compatible(entry)) {
         throw new AppErrors.AppError("project.snapshot_incompatible");
       }
@@ -867,11 +874,7 @@ export class ProjectLifecycleService {
     }
   }
 
-  private report_project_lock_warning(
-    operation: string,
-    error: unknown,
-    location?: string,
-  ): void {
+  private report_project_lock_warning(operation: string, error: unknown, location?: string): void {
     this.log_manager.warning("工程锁状态异常。", {
       source: "project_lock",
       context: { operation, ...(location === undefined ? {} : { location }) },

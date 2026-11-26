@@ -27,7 +27,7 @@ export const pt_br_function_settings_page = {
     project_backup_directory: {
       title: "Pasta de backup do usuário",
       description:
-        "Vazio usa a pasta do .lg. Apenas o .lg completo é copiado; nada de userdata, skills ou workspace.",
+        "Cada projeto pode definir a própria pasta; vazio ou indisponível usa o padrão do app, e um padrão vazio usa a pasta do .lg. Apenas o .lg completo é copiado; nada de userdata, skills ou workspace.",
       choose: "Escolher pasta",
     },
     project_snapshot_limit: {
@@ -46,7 +46,9 @@ export const pt_br_function_settings_page = {
     },
     translation_save_mode: {
       title: "Local de exportação das traduções",
-      description: "Defina onde as traduções exportadas serão salvas",
+      description:
+        "Define onde o projeto atual exporta as traduções; o padrão do app é usado quando não houver substituição",
+      choose: "Escolher pasta",
       options: {
         manual: "Escolher a cada vez",
         fixed: "Pasta fixa",
@@ -57,6 +59,10 @@ export const pt_br_function_settings_page = {
       title: "Abrir a pasta de saída após a exportação",
       description: "Abrir automaticamente a pasta de saída após exportar as traduções com sucesso",
     },
+  },
+  scope: {
+    current_project: "Projeto atual",
+    default: "Padrão do app",
   },
   feedback: {
     preceding_lines_threshold_invalid:
@@ -72,5 +78,9 @@ export const pt_br_function_settings_page = {
     pick_backup_directory_failed: "Falha ao escolher a pasta de backup …",
     pick_directory_failed:
       "Falha na seleção da pasta. Escolha novamente a pasta fixa de salvamento …",
+    fixed_directory_unavailable:
+      "Pasta indisponível. A exportação usará o padrão do app ou a pasta do projeto …",
+    backup_directory_unavailable:
+      "Pasta de backup indisponível. O backup usará o padrão do app ou a pasta do projeto …",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_function_settings_page>;

@@ -7,6 +7,8 @@ import type { LogManager } from "../log/log-manager";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
 import { normalize_project_backup_interval_hours } from "../../domain/setting";
+import { read_project_storage_settings } from "../../domain/project-settings";
+import { resolve_available_directory } from "../file/shared/directory-availability";
 import { resolve_project_file_identity } from "./project-file-lock";
 import {
   PROJECT_SNAPSHOT_ARCHIVE_SUFFIX,
@@ -45,7 +47,10 @@ const MANIFEST_FILE = "manifest.json";
  */
 export class ProjectScheduledBackupService {
   public constructor(
-    private readonly database: Pick<ProjectDatabase, "export_snapshot" | "read_project_state">,
+    private readonly database: Pick<
+      ProjectDatabase,
+      "export_snapshot" | "read_project_state" | "get_all_meta"
+    >,
     private readonly settings: Pick<AppSettingService, "read_setting">,
     private readonly metadata: Pick<AppMetadataService, "read_version_or_default">,
     private readonly log_manager: Pick<LogManager, "warning">,
@@ -60,7 +65,7 @@ export class ProjectScheduledBackupService {
     const interval_hours = normalize_project_backup_interval_hours(
       setting["project_backup_interval_hours"],
     );
-    const directory = this.directory(project_path);
+    const directory = await this.resolve_directory(project_path);
     try {
       this.native_fs.make_dir(directory);
       const entries = await this.compact_legacy(
@@ -180,9 +185,7 @@ export class ProjectScheduledBackupService {
           {
             ...manifest,
             project_path,
-            entries: next.sort((left, right) =>
-              right.created_at.localeCompare(left.created_at),
-            ),
+            entries: next.sort((left, right) => right.created_at.localeCompare(left.created_at)),
           } satisfies ScheduledManifest,
           null,
           2,
@@ -193,8 +196,11 @@ export class ProjectScheduledBackupService {
   }
 
   /** 读取用户目录中的备份；manifest 丢失时回退到目录扫描。 */
-  public async list(project_path: string): Promise<ScheduledProjectBackup[]> {
-    const directory = this.directory(project_path);
+  public async list(
+    project_path: string,
+    resolved_directory?: string,
+  ): Promise<ScheduledProjectBackup[]> {
+    const directory = resolved_directory ?? (await this.resolve_directory(project_path));
     const manifest_entries = this.list_entries(directory);
     const by_file = new Map(manifest_entries.map((entry) => [entry.file, entry]));
     if (this.native_fs.exists(directory)) {
@@ -226,19 +232,20 @@ export class ProjectScheduledBackupService {
   }
 
   public async describe(project_path: string): Promise<ScheduledProjectBackupDescription> {
-    const entries = await this.list(project_path);
+    const directory = await this.resolve_directory(project_path);
+    const entries = await this.list(project_path, directory);
     return {
-      directory: this.directory(project_path),
+      directory,
       latest: entries[0] ?? null,
       count: entries.length,
     };
   }
 
   /** 定时备份只允许恢复本工程目录内的 `.lg` 直接文件名。 */
-  public resolve(
+  public async resolve(
     project_path: string,
     file: unknown,
-  ): { entry: ScheduledProjectBackup; file_path: string } {
+  ): Promise<{ entry: ScheduledProjectBackup; file_path: string }> {
     if (
       typeof file !== "string" ||
       file === "" ||
@@ -249,35 +256,53 @@ export class ProjectScheduledBackupService {
     ) {
       throw new AppError("request.validation_failed");
     }
-    const directory = this.directory(project_path);
+    const directory = await this.resolve_directory(project_path);
     const file_path = path.join(directory, file);
     if (!this.native_fs.exists(file_path)) {
       throw new AppError("project.snapshot_not_found");
     }
-    const entry =
-      this.list_entries(directory).find((candidate) => candidate.file === file) ?? {
-        file,
-        created_at: new Date(this.native_fs.stat(file_path).mtimeMs).toISOString(),
-        app_version: "",
-        size: this.native_fs.stat(file_path).size,
-        project_hash: "",
-        fingerprint: "",
-        digest: "",
-      };
+    const entry = this.list_entries(directory).find((candidate) => candidate.file === file) ?? {
+      file,
+      created_at: new Date(this.native_fs.stat(file_path).mtimeMs).toISOString(),
+      app_version: "",
+      size: this.native_fs.stat(file_path).size,
+      project_hash: "",
+      fingerprint: "",
+      digest: "",
+    };
     return { entry, file_path };
   }
 
   /** 表级恢复要求同版本；`file` 恢复由生命周期负责迁移旧版本。 */
   public is_compatible(entry: ScheduledProjectBackup): boolean {
-    return entry.app_version === "" || entry.app_version === this.metadata.read_version_or_default();
+    return (
+      entry.app_version === "" || entry.app_version === this.metadata.read_version_or_default()
+    );
   }
 
-  public directory(project_path: string): string {
-    const configured = this.settings.read_setting()["project_backup_directory"];
-    const root =
-      typeof configured === "string" && configured.trim() !== ""
-        ? path.resolve(configured)
-        : path.dirname(project_path);
+  /**
+   * 工程备份目录优先于应用默认；两者不可用时回退到 `.lg` 同目录。
+   * 已保存的路径不会被回退结果覆盖。
+   */
+  public async resolve_directory(project_path: string): Promise<string> {
+    const setting = this.settings.read_setting();
+    const storage = read_project_storage_settings(await this.database.get_all_meta(project_path));
+    const configured = [
+      storage.project_backup_directory,
+      typeof setting["project_backup_directory"] === "string"
+        ? setting["project_backup_directory"].trim()
+        : "",
+    ];
+    const configured_path = configured.find((candidate) => candidate !== "");
+    const available_root = resolve_available_directory(configured, this.native_fs);
+    const root = available_root ?? path.dirname(project_path);
+    if (configured_path !== undefined && configured_path !== available_root) {
+      this.log_manager.warning("备份目录不可用，已回退到下一可用目录。", {
+        source: "project_scheduled_backup",
+        context: { configured: configured_path, fallback: root },
+        targets: { window: false },
+      });
+    }
     const identity = resolve_project_file_identity(project_path, this.native_fs);
     const hash = createHash("sha256").update(identity).digest("hex").slice(0, 8);
     const base =
@@ -287,7 +312,11 @@ export class ProjectScheduledBackupService {
 
   private list_entries(directory: string): ScheduledProjectBackup[] {
     const manifest = this.read_manifest(directory);
-    return manifest?.entries.filter((entry) => this.native_fs.exists(path.join(directory, entry.file))) ?? [];
+    return (
+      manifest?.entries.filter((entry) =>
+        this.native_fs.exists(path.join(directory, entry.file)),
+      ) ?? []
+    );
   }
 
   private read_manifest(directory: string): ScheduledManifest | null {

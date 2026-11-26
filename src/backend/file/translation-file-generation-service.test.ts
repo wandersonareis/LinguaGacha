@@ -868,7 +868,7 @@ describe("TranslationFileGenerationService", () => {
         row: 0,
       },
     ]);
-    const log_collector = { info: vi.fn(), error: vi.fn() };
+    const log_collector = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
     const service = new TranslationFileGenerationService(
       create_generation_gate(),
       { check_section_revisions: async () => {} },
@@ -999,7 +999,7 @@ describe("TranslationFileGenerationService", () => {
         row: 0,
       },
     ]);
-    const log_collector = { info: vi.fn(), error: vi.fn() };
+    const log_collector = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
     const error = new Error("open failed");
     const output_folder_opener = vi.fn<OutputFolderOpener>().mockRejectedValue(error);
     const service = new TranslationFileGenerationService(
@@ -1049,7 +1049,7 @@ describe("TranslationFileGenerationService", () => {
           "script.txt": { content: Buffer.from("原文"), file_type: "TXT" },
         },
       );
-      const log_collector = { info: vi.fn(), error: vi.fn() };
+      const log_collector = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
       const cause = new Error("底层原因");
       const error = new Error("译文生成故障", { cause });
       const write_file = vi.spyOn(default_native_fs, "write_file");
@@ -1147,7 +1147,7 @@ it.each(["PROJECT", "FIXED", "MANUAL"] as const)(
       session,
       async () => {},
     );
-    const paths = service.read_output_paths();
+    const paths = await service.read_output_paths();
     expect(paths.manual).toBe(mode === "MANUAL");
     expect(path.dirname(paths.translated_path)).toBe(mode === "FIXED" ? fixed : temp_dir);
     expect(path.dirname(paths.bilingual_path)).toBe(path.dirname(paths.translated_path));
@@ -1159,7 +1159,7 @@ it.each(["PROJECT", "FIXED", "MANUAL"] as const)(
     });
     expect(generated.output_path).toBe(paths.translated_path);
     expect(generated.bilingual_output_path).toBe(paths.bilingual_path);
-    const selected = service.read_output_paths(chosen);
+    const selected = await service.read_output_paths(chosen);
     expect(selected.manual).toBe(false);
     expect(path.dirname(selected.translated_path)).toBe(chosen);
     const manual = await service.generate_files({

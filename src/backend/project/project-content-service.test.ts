@@ -1608,6 +1608,42 @@ describe("ProjectContentService", () => {
     await database.close();
   });
 
+  it("工程存储设置只写 meta，可与目标语言合并且不触发预过滤", async () => {
+    const { database, service, lg_path } = await create_service();
+    try {
+      const before = await database.get_all_items(lg_path);
+      const ack = await service.update_project_settings({
+        translation_save_mode: "FIXED",
+        translation_fixed_path: " E:/translations ",
+        project_backup_directory: "E:/backups",
+      });
+      expect(ack).toMatchObject({
+        accepted: true,
+        changes: [{ source: "project_settings_update", updatedSections: ["project"] }],
+      });
+      expect(await database.get_all_meta(lg_path)).toMatchObject({
+        translation_save_mode: "FIXED",
+        translation_fixed_path: "E:/translations",
+        project_backup_directory: "E:/backups",
+        "project_runtime_revision.project": 1,
+      });
+      expect(await database.get_all_items(lg_path)).toEqual(before);
+
+      await service.update_project_settings({
+        target_language: "EN",
+        project_backup_directory: "E:/next",
+      });
+      expect(await database.get_all_meta(lg_path)).toMatchObject({
+        target_language: "EN",
+        project_backup_directory: "E:/next",
+        translation_fixed_path: "E:/translations",
+      });
+      expect(await database.get_all_items(lg_path)).toEqual(before);
+    } finally {
+      await database.close();
+    }
+  });
+
   it("文件重置从资产重建目标，保留其他文件和累计统计，并拒绝陈旧修订", async () => {
     const { database, service, lg_path } = await create_service();
     try {

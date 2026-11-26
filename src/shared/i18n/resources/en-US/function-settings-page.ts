@@ -27,7 +27,7 @@ export const en_us_function_settings_page = {
     project_backup_directory: {
       title: "User backup folder",
       description:
-        "Empty uses the .lg folder. Only the complete project .lg is copied; no userdata, skills, or workspace.",
+        "Each project can set its own folder; empty or unavailable falls back to the app default, and an empty default uses the .lg folder. Only the complete project .lg is copied; no userdata, skills, or workspace.",
       choose: "Choose folder",
     },
     project_snapshot_limit: {
@@ -46,7 +46,9 @@ export const en_us_function_settings_page = {
     },
     translation_save_mode: {
       title: "Translation export location",
-      description: "Choose where exported translations are saved",
+      description:
+        "Set where the current project exports translations; the app default applies when not overridden",
+      choose: "Choose folder",
       options: {
         manual: "Choose every time",
         fixed: "Fixed directory",
@@ -58,6 +60,10 @@ export const en_us_function_settings_page = {
       description:
         "Automatically open the output folder after translations are successfully exported",
     },
+  },
+  scope: {
+    current_project: "Current project",
+    default: "App default",
   },
   feedback: {
     preceding_lines_threshold_invalid:
@@ -72,5 +78,9 @@ export const en_us_function_settings_page = {
     pick_backup_directory_failed: "Backup folder selection failed …",
     pick_directory_failed:
       "Directory selection failed. Please choose the fixed save directory again …",
+    fixed_directory_unavailable:
+      "Directory unavailable. Export will fall back to the app default or the project folder …",
+    backup_directory_unavailable:
+      "Backup folder unavailable. Backup will fall back to the app default or the project folder …",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_function_settings_page>;

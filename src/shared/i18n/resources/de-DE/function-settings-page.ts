@@ -27,7 +27,7 @@ export const de_de_function_settings_page = {
     project_backup_directory: {
       title: "Benutzer-Backup-Ordner",
       description:
-        "Leer verwendet den .lg-Ordner. Nur die vollständige Projekt-.lg wird kopiert; keine userdata, Skills oder Workspace.",
+        "Jedes Projekt kann einen eigenen Ordner festlegen; leer oder nicht verfügbar greift auf die App-Standardwerte zurück, ein leerer Standard verwendet den .lg-Ordner. Nur die vollständige Projekt-.lg wird kopiert; keine userdata, Skills oder Workspace.",
       choose: "Ordner wählen",
     },
     project_snapshot_limit: {
@@ -47,7 +47,9 @@ export const de_de_function_settings_page = {
     },
     translation_save_mode: {
       title: "Speicherort exportierter Übersetzungen",
-      description: "Legt fest, wo exportierte Übersetzungen gespeichert werden",
+      description:
+        "Legt fest, wohin das aktuelle Projekt Übersetzungen exportiert; ohne Überschreibung gilt der App-Standard",
+      choose: "Ordner wählen",
       options: {
         manual: "Jedes Mal auswählen",
         fixed: "Fester Ordner",
@@ -59,6 +61,10 @@ export const de_de_function_settings_page = {
       description:
         "Öffnet den Ausgabeordner automatisch nach erfolgreichem Export der Übersetzungen",
     },
+  },
+  scope: {
+    current_project: "Aktuelles Projekt",
+    default: "App-Standard",
   },
   feedback: {
     preceding_lines_threshold_invalid:
@@ -74,5 +80,9 @@ export const de_de_function_settings_page = {
     pick_backup_directory_failed: "Auswahl des Backup-Ordners fehlgeschlagen …",
     pick_directory_failed:
       "Ordnerauswahl fehlgeschlagen. Bitte den festen Speicherordner erneut auswählen …",
+    fixed_directory_unavailable:
+      "Ordner nicht verfügbar. Der Export greift auf den App-Standard oder den Projektordner zurück …",
+    backup_directory_unavailable:
+      "Backup-Ordner nicht verfügbar. Das Backup greift auf den App-Standard oder den Projektordner zurück …",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_function_settings_page>;

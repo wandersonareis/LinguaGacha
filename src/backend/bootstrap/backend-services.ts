@@ -3,6 +3,7 @@ import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { RequestRatePool } from "../batch-task/request-rate";
 import { ProjectKnowledgeService } from "../project/project-knowledge-service";
 import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
+import { is_available_directory } from "../file/shared/directory-availability";
 import { configure_python_parser } from "../file/renpy/python-syntax";
 import { GamePrepareWorker } from "../file/shared/game/prepare-worker";
 import { GameFontService } from "../file/game-font-service";
@@ -55,6 +56,7 @@ import { QualityStatisticsService } from "../quality/quality-statistics-service"
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
 import type { BackendWorkerExecution } from "../worker/worker-execution";
 import type { JsonRecord } from "../../domain/json";
+import { AppError } from "../../shared/error";
 import { PROJECT_CHANGE_EVENT_TOPIC } from "../../shared/project-event";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "../../shared/model-catalog";
 import {
@@ -92,6 +94,7 @@ export interface BackendAppServices {
   metadata: AppMetadataService;
   settings: AppSettingService;
   updateSettings: (request: JsonRecord) => Promise<SettingsUpdateResponse>; // 设置命令统一编排工程同步与补偿
+  checkDirectory: (request: JsonRecord) => { available: boolean }; // 设置页只读校验固定目录
 }
 
 export interface BackendRuntimeServices {
@@ -349,6 +352,11 @@ export class BackendServices {
       metadata,
       settings: this.app_setting_service,
       updateSettings: (request) => settings_commands.update(request),
+      checkDirectory: (request) => {
+        const directory = request["path"];
+        if (typeof directory !== "string") throw new AppError("request.validation_failed");
+        return { available: is_available_directory(directory, default_native_fs) };
+      },
     };
     this.proofreading = {
       query: new ProofreadingQueryService({

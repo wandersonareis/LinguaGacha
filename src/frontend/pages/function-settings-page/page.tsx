@@ -14,6 +14,7 @@ import {
 import { SaveLocationRow } from "./save-location-row";
 import { NumberSettingRow } from "./number-setting-row";
 import { BackupDirectoryRow } from "./backup-directory-row";
+import { DirectoryPathField } from "./directory-path-field";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/function-settings-page/function-settings-page.css";
@@ -32,6 +33,24 @@ export function FunctionSettingsPage(): JSX.Element {
   const { t } = useI18n();
 
   const function_settings_state = useFunctionSettingsState();
+  const scope_label = function_settings_state.project_loaded
+    ? t("function_settings_page.scope.current_project")
+    : t("function_settings_page.scope.default");
+  const translation_directory_field =
+    function_settings_state.snapshot.translation_save_mode === "FIXED" ? (
+      <DirectoryPathField
+        aria_label={t("function_settings_page.fields.translation_save_mode.title")}
+        path={function_settings_state.snapshot.translation_fixed_path}
+        choose_label={t("function_settings_page.fields.translation_save_mode.choose")}
+        pending={
+          function_settings_state.pending_state.translation_fixed_path ||
+          function_settings_state.choosing_directory.translation_fixed_path
+        }
+        invalid={function_settings_state.directory_availability.translation_fixed_path === false}
+        invalid_message={t("function_settings_page.feedback.fixed_directory_unavailable")}
+        on_choose={() => void function_settings_state.choose_translation_fixed_directory()}
+      />
+    ) : undefined;
   const project_save_mode_options = PROJECT_SAVE_MODES.map((mode) => ({
     value: mode,
     label: t(PROJECT_SAVE_MODE_LABEL_KEYS[mode]),
@@ -114,7 +133,12 @@ export function FunctionSettingsPage(): JSX.Element {
           description={t("function_settings_page.fields.project_backup_directory.description")}
           path={function_settings_state.snapshot.project_backup_directory}
           choose_label={t("function_settings_page.fields.project_backup_directory.choose")}
+          invalid_message={t("function_settings_page.feedback.backup_directory_unavailable")}
           pending={function_settings_state.pending_state.project_backup_directory}
+          invalid={
+            function_settings_state.directory_availability.project_backup_directory === false
+          }
+          scope_label={scope_label}
           on_choose={function_settings_state.choose_project_backup_directory}
         />
 
@@ -139,8 +163,11 @@ export function FunctionSettingsPage(): JSX.Element {
           options={translation_save_mode_options}
           mode={function_settings_state.snapshot.translation_save_mode}
           fixed_path={function_settings_state.snapshot.translation_fixed_path}
+          scope_label={scope_label}
+          directory_field={translation_directory_field}
           busy={
             function_settings_state.pending_state.translation_save_mode ||
+            function_settings_state.pending_state.translation_fixed_path ||
             function_settings_state.choosing_directory.translation_save_mode
           }
           on_mode_change={(value) => {

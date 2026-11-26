@@ -504,6 +504,11 @@ describe("ProjectLifecycleService", () => {
         path: "E:/Project/demo.lg",
         loaded: true,
         languages: DEFAULT_PROJECT_LANGUAGE_SETTINGS,
+        storage: {
+          translation_save_mode: null,
+          translation_fixed_path: "",
+          project_backup_directory: "",
+        },
         file_count: 0,
       },
     });
@@ -572,6 +577,11 @@ describe("ProjectLifecycleService", () => {
         loaded: true,
         file_count: 0,
         languages: DEFAULT_PROJECT_LANGUAGE_SETTINGS,
+        storage: {
+          translation_save_mode: null,
+          translation_fixed_path: "",
+          project_backup_directory: "",
+        },
       },
     });
 
@@ -680,6 +690,11 @@ describe("ProjectLifecycleService", () => {
         path: project_path,
         loaded: true,
         languages: { source_language: "EN", target_language: "DE" },
+        storage: {
+          translation_save_mode: null,
+          translation_fixed_path: "",
+          project_backup_directory: "",
+        },
         file_count: 1,
       },
       settings_alignment: {
@@ -725,6 +740,11 @@ describe("ProjectLifecycleService", () => {
         path: project_path,
         loaded: true,
         languages: { source_language: "EN", target_language: "KO" },
+        storage: {
+          translation_save_mode: null,
+          translation_fixed_path: "",
+          project_backup_directory: "",
+        },
         file_count: 0,
       },
     });
@@ -1369,6 +1389,7 @@ describe("ProjectLifecycleService", () => {
         loaded: false,
         file_count: 0,
         languages: null,
+        storage: null,
       },
     });
 

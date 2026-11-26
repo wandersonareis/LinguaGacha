@@ -60,7 +60,7 @@ import {
 } from "../../domain/item";
 import { is_json_record } from "../../domain/json";
 import {
-  parse_project_language_patch,
+  parse_project_settings_patch,
   read_project_language_settings,
   read_project_prefilter_settings,
   type AppPrefilterSettings,
@@ -789,22 +789,41 @@ export class ProjectContentService {
   }
 
   /**
-   * 修改当前项目语言；源语言变化时在同一提交内重算预过滤，目标语言只更新项目设置。
+   * 修改当前项目语言或存储设置；源语言变化时在同一提交内重算预过滤。
+   * 存储设置只写 meta，不触发预过滤重算。
    */
   public async update_project_settings(request: JsonRecord): Promise<ProjectWriteResult> {
-    const patch = parse_project_language_patch(request);
+    const patch = parse_project_settings_patch(request);
+    const has_languages = Object.keys(patch.languages).length > 0;
+    const has_storage = Object.keys(patch.storage).length > 0;
+    if (!has_languages && !has_storage) return { accepted: true, changes: [] };
+    const storage_meta = patch.storage as MutableJsonRecord;
     return this.runtime_gate.run_project_write(async () => {
       const project_path = this.session_state.require_loaded_project_path();
+      if (!has_languages) {
+        return await this.write_store.apply_project_settings_meta({
+          projectPath: project_path,
+          source: PROJECT_SETTINGS_UPDATE_SOURCE,
+          meta: storage_meta,
+        });
+      }
       const current = await this.read_project_write_settings(project_path);
-      const settings: ProjectSettingsSnapshot = { ...current, ...patch };
+      const settings: ProjectSettingsSnapshot = { ...current, ...patch.languages };
       if (settings.source_language === current.source_language) {
-        return settings.target_language === current.target_language
-          ? { accepted: true, changes: [] }
-          : await this.write_store.apply_project_settings_meta({
-              projectPath: project_path,
-              source: PROJECT_SETTINGS_UPDATE_SOURCE,
-              meta: { target_language: settings.target_language },
-            });
+        if (settings.target_language === current.target_language) {
+          return has_storage
+            ? await this.write_store.apply_project_settings_meta({
+                projectPath: project_path,
+                source: PROJECT_SETTINGS_UPDATE_SOURCE,
+                meta: storage_meta,
+              })
+            : { accepted: true, changes: [] };
+        }
+        return await this.write_store.apply_project_settings_meta({
+          projectPath: project_path,
+          source: PROJECT_SETTINGS_UPDATE_SOURCE,
+          meta: { target_language: settings.target_language, ...storage_meta },
+        });
       }
       const snapshot = await this.read_project_write_snapshot(project_path);
       const write_output = await this.compute_prefilter_output({
@@ -820,7 +839,7 @@ export class ProjectContentService {
         source: PROJECT_SETTINGS_UPDATE_SOURCE,
         updatedSections: ["project", "items"],
         items: build_project_item_persistent_records(write_output.items),
-        meta: this.build_prefilter_reset_meta(settings, write_output),
+        meta: { ...this.build_prefilter_reset_meta(settings, write_output), ...storage_meta },
       });
     });
   }

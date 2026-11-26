@@ -83,9 +83,7 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/session/project/snapshot/restore", (body) =>
     lifecycle.restore_snapshot(body),
   );
-  context.postJson("/api/session/project/snapshot/rollback", () =>
-    lifecycle.rollback_snapshot(),
-  );
+  context.postJson("/api/session/project/snapshot/rollback", () => lifecycle.rollback_snapshot());
   context.postJson("/api/session/project/scheduled-backups", async () => {
     const project_path = services.state.session.require_loaded_project_path();
     const description = await services.projectScheduledBackup.describe(project_path);
@@ -252,6 +250,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   const settings = services.app.settings;
   context.postJson("/api/settings/app", () => settings.get_app_settings());
   context.postJson("/api/settings/update", (body) => services.app.updateSettings(body));
+  context.postJson("/api/settings/directory/available", (body) =>
+    services.app.checkDirectory(body),
+  );
   context.postJson("/api/formats/catalog", () => services.formats.list());
   context.postJson("/api/formats/set-enabled", async (body) => {
     const id = body["id"];
