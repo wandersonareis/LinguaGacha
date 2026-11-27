@@ -7,6 +7,8 @@ import type { ProjectDatabase } from "../database/database-operations";
 import type { LogWriter } from "../log/log-manager";
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
+import { read_project_storage_settings } from "../../domain/project-settings";
+import { resolve_available_directory } from "../file/shared/directory-availability";
 import {
   BackupKit,
   BackupKitError,
@@ -30,7 +32,7 @@ export type ProjectBackupReason = (typeof PROJECT_BACKUP_REASONS)[number];
 
 export type ProjectBackupAdapterOptions = Readonly<{
   paths: Pick<AppPathService, "get_user_data_path">;
-  database: Pick<ProjectDatabase, "export_snapshot">;
+  database: Pick<ProjectDatabase, "export_snapshot" | "get_all_meta">;
   metadata: Pick<AppMetadataService, "read_version_or_default">;
   log: Pick<LogWriter, "warning">;
   native_fs?: NativeFs;
@@ -51,7 +53,6 @@ const BACKUP_ROOT = ["backups", "projects"] as const;
  * 把 kit 错误映射为公开 AppError。项目生命周期、锁与缓存刷新由调用方决定。
  */
 export class ProjectBackupAdapter {
-  private readonly kits = new Map<string, BackupKit>();
   private readonly native_fs: NativeFs;
   private readonly interval_ms: number;
   private readonly limit: number;
@@ -64,12 +65,23 @@ export class ProjectBackupAdapter {
     this.limit = options.limit ?? DEFAULT_LIMIT;
   }
 
-  public directory_for(project_path: string): string {
+  /** 工程覆盖优先；目录不可用时回退到默认根目录。 */
+  public async directory_for(project_path: string): Promise<string> {
+    const meta = await this.options.database.get_all_meta(project_path);
+    const configured = read_project_storage_settings(meta).project_backup_directory;
+    const available = resolve_available_directory([configured], this.native_fs);
+    if (configured !== "" && available === undefined) {
+      this.options.log.warning("Project backup directory is unavailable; using the default root.", {
+        context: { configured },
+      });
+    }
     const identity = this.native_fs.to_identity_path(path.resolve(project_path));
     const hash = createHash("sha256").update(identity).digest("hex").slice(0, 8);
     const base = sanitize_name(path.basename(project_path, path.extname(project_path)));
     const root =
-      this.options.root_directory ?? this.options.paths.get_user_data_path(...BACKUP_ROOT);
+      available ??
+      this.options.root_directory ??
+      this.options.paths.get_user_data_path(...BACKUP_ROOT);
     return path.join(root, `${base || "project"}-${hash}`);
   }
 
@@ -81,7 +93,8 @@ export class ProjectBackupAdapter {
   ): Promise<BackupEntry | null> {
     if (!this.enabled) return null;
     try {
-      return await this.kit(project_path).create({
+      const kit = await this.kit(project_path);
+      return await kit.create({
         ...options,
         reason,
         ...(options.limit === undefined ? { limit: this.limit } : {}),
@@ -95,7 +108,8 @@ export class ProjectBackupAdapter {
   public async scheduled(project_path: string): Promise<BackupEntry | null> {
     if (!this.enabled) return null;
     try {
-      return await this.kit(project_path).create_if_due({
+      const kit = await this.kit(project_path);
+      return await kit.create_if_due({
         interval_ms: this.interval_ms,
         limit: this.limit,
       });
@@ -106,11 +120,13 @@ export class ProjectBackupAdapter {
   }
 
   public async list(project_path: string): Promise<BackupEntry[]> {
-    return await this.kit(project_path).list();
+    const kit = await this.kit(project_path);
+    return await kit.list();
   }
 
   public async describe(project_path: string): Promise<BackupDescription> {
-    return await this.kit(project_path).describe();
+    const kit = await this.kit(project_path);
+    return await kit.describe();
   }
 
   public async materialize(
@@ -118,7 +134,8 @@ export class ProjectBackupAdapter {
     file: unknown,
   ): Promise<{ entry: BackupEntry; path: string; cleanup: () => void }> {
     try {
-      return await this.kit(project_path).materialize(file);
+      const kit = await this.kit(project_path);
+      return await kit.materialize(file);
     } catch (error) {
       throw map_backup_error(error, "restore");
     }
@@ -131,7 +148,8 @@ export class ProjectBackupAdapter {
     replace: BackupRestoreHook,
   ): Promise<BackupEntry> {
     try {
-      return await this.kit(project_path).restore(file, replace);
+      const kit = await this.kit(project_path);
+      return await kit.restore(file, replace);
     } catch (error) {
       throw map_backup_error(error, "restore");
     }
@@ -139,25 +157,22 @@ export class ProjectBackupAdapter {
 
   public async remove(project_path: string, file: unknown): Promise<void> {
     try {
-      await this.kit(project_path).remove(file);
+      const kit = await this.kit(project_path);
+      await kit.remove(file);
     } catch (error) {
       throw map_backup_error(error, "restore");
     }
   }
 
-  private kit(project_path: string): BackupKit {
-    const existing = this.kits.get(project_path);
-    if (existing !== undefined) return existing;
-    const kit = new BackupKit({
+  private async kit(project_path: string): Promise<BackupKit> {
+    return new BackupKit({
       source_path: project_path,
-      directory: this.directory_for(project_path),
+      directory: await this.directory_for(project_path),
       fs: this.native_fs,
       export_source: (source_path, target_path) =>
         this.options.database.export_snapshot(source_path, target_path),
       app_version: () => this.options.metadata.read_version_or_default(),
     });
-    this.kits.set(project_path, kit);
-    return kit;
   }
 }
 

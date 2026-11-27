@@ -21,7 +21,10 @@ import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/s
 import {
   build_project_execution_settings,
   read_project_language_settings,
+  read_project_storage_settings,
+  resolve_translation_save_mode,
 } from "../../domain/project-settings";
+import { resolve_available_directory } from "./shared/directory-availability";
 import { create_text_resolver, format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { GeneratedFilePaths } from "./file-format-types";
@@ -54,7 +57,7 @@ export class TranslationFileGenerationService {
     private readonly app_setting_service: AppSettingService, // 译文生成格式和完成后动作
     private readonly project_path: string, // 当前 .lg 工程身份
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
-    private readonly log_manager?: Pick<LogWriter, "info" | "error">, // 译文生成诊断
+    private readonly log_manager?: Pick<LogWriter, "info" | "warning" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
   ) {}
 
@@ -86,8 +89,12 @@ export class TranslationFileGenerationService {
         await this.write_store.check_section_revisions(project_path, { files: revisions.files }, [
           "files",
         ]);
-        return this.write_files(project_path, setting, {
-          paths: this.resolve_output_paths(project_path, setting, input.output_directory),
+        const output_directory =
+          typeof input.output_directory === "string" ? input.output_directory : undefined;
+        if (output_directory !== undefined) this.assert_output_directory(output_directory);
+        const meta = await this.database.get_all_meta(project_path);
+        return this.write_files(project_path, setting, meta, {
+          paths: this.resolve_output_paths(project_path, setting, meta, output_directory),
         });
       }, true),
     );
@@ -99,8 +106,8 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
       this.run_generation(
-        (project_path, setting) =>
-          this.write_files(project_path, setting, {
+        async (project_path, setting) =>
+          this.write_files(project_path, setting, await this.database.get_all_meta(project_path), {
             paths: {
               translated_path: path.resolve(output_dir),
               bilingual_path: path.resolve(output_dir, "bilingual"),
@@ -117,8 +124,8 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_agent_project_write(() =>
       this.run_generation(
-        (project_path, setting) =>
-          this.write_files(project_path, setting, {
+        async (project_path, setting) =>
+          this.write_files(project_path, setting, await this.database.get_all_meta(project_path), {
             paths: {
               translated_path: path.resolve(output_dir, "translated"),
               bilingual_path: path.resolve(output_dir, "bilingual"),
@@ -131,11 +138,14 @@ export class TranslationFileGenerationService {
   }
 
   /** 只查询交付位置，目录创建留给实际写入者。 */
-  public read_output_paths(directory?: string): TranslationOutputPaths {
+  public async read_output_paths(directory?: string): Promise<TranslationOutputPaths> {
+    const project_path = this.project_path;
     return this.resolve_output_paths(
-      this.project_path,
+      project_path,
       this.app_setting_service.read_setting(),
+      await this.database.get_all_meta(project_path),
       directory,
+      false,
     );
   }
 
@@ -143,21 +153,46 @@ export class TranslationFileGenerationService {
   private resolve_output_paths(
     project_path: string,
     setting: JsonRecord,
+    meta: JsonRecord,
     directory?: string,
+    log_fallback = true,
   ): TranslationOutputPaths {
     const config = normalize_setting_snapshot(setting);
+    const storage = read_project_storage_settings(meta);
+    const mode = resolve_translation_save_mode(storage, config);
+    const candidates = [storage.translation_fixed_path, config.translation_fixed_path];
+    const fixed_directory =
+      mode === "FIXED" && directory === undefined
+        ? resolve_available_directory(candidates, this.native_fs)
+        : undefined;
     const output_directory =
       directory ??
-      (config.translation_save_mode === "FIXED"
-        ? config.translation_fixed_path
+      (mode === "FIXED"
+        ? (fixed_directory ?? path.dirname(project_path))
         : path.dirname(project_path));
+    if (mode === "FIXED" && directory === undefined && log_fallback) {
+      const configured = candidates.find((candidate) => candidate !== "");
+      if (configured !== undefined && configured !== fixed_directory) {
+        this.log_manager?.warning("译文固定目录不可用，已回退到下一可用目录。", {
+          source: FILE_GENERATION_LOG_SOURCE,
+          context: { configured, fallback: output_directory },
+        });
+      }
+    }
     if (!path.isAbsolute(output_directory)) throw new Error("Invalid project or output directory");
     if (!this.native_fs.stat(output_directory).isDirectory())
       throw new Error("Output path is not a directory");
     return {
-      manual: directory === undefined && config.translation_save_mode === "MANUAL",
+      manual: directory === undefined && mode === "MANUAL",
       ...this.build_generation_paths(project_path, output_directory, config.app_language),
     };
+  }
+
+  /** 显式目录在读取工程 meta 前完成校验，请求错误不触碰工程数据。 */
+  private assert_output_directory(directory: string): void {
+    if (!path.isAbsolute(directory)) throw new Error("Invalid project or output directory");
+    if (!this.native_fs.stat(directory).isDirectory())
+      throw new Error("Output path is not a directory");
   }
 
   /** 各入口共用生成结果与错误归属，日志保留原始原因和调用栈。 */
@@ -201,9 +236,9 @@ export class TranslationFileGenerationService {
   private async write_files(
     project_path: string,
     setting: JsonRecord,
+    meta: JsonRecord,
     target: GenerationTarget,
   ): Promise<TranslationFileGenerationResult> {
-    const meta = await this.database.get_all_meta(project_path);
     const config = build_project_execution_settings(setting, read_project_language_settings(meta));
     const all_assets = await this.database.get_all_asset_records(project_path);
     const excluded_files = all_assets

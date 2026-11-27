@@ -96,7 +96,7 @@ export function create_agent_workspace_run_tool(options: {
       "",
       "本模块只提供来源识别、条目语境、原生产物生成和交付目录计算。导出流程见 `project-operation`。`writeback.files` 的输入结构、写回和验证由对应格式技能说明。",
       `调用 \`generateFiles()\` 前先提交必要译文。产物生成到 \`${AGENT_WORKSPACE_WORK_ROOT}/\` 下的暂存目录，返回值中的路径都是本机绝对路径：\`output_path\` 只含宿主已完成的可安装产物，\`bilingual_output_path\` 仅在工程含宿主原生双语格式（\`TXT\`、\`EPUB\`、字幕）时存在，\`excluded_files\` 是跳过的资产，\`writeback\` 是仍需格式处理的通用写回输入。`,
-      "`getOutputPaths(directory?)` 按应用设置计算交付目录，传入绝对路径时改用该父目录。`manual` 为 `true` 表示用户设置为每次手动选择。返回的目录名已避开现有同名目录，但不会预先创建；没有实际双语产物时不要创建 `bilingual_path`。",
+      "`getOutputPaths(directory?)` 按当前工程设置计算交付目录（不可用时回退到应用默认与工程目录），传入绝对路径时改用该父目录。`manual` 为 `true` 表示用户设置为每次手动选择。返回的目录名已避开现有同名目录，但不会预先创建；没有实际双语产物时不要创建 `bilingual_path`。",
       "```ts",
       format_project_typescript_api(),
       "```",

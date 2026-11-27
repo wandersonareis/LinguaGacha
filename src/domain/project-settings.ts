@@ -6,7 +6,12 @@ import {
   type ConfiguredSourceLanguageCode,
   type TargetLanguageCode,
 } from "./language";
-import { normalize_setting_snapshot, type SettingSnapshot } from "./setting";
+import {
+  normalize_setting_snapshot,
+  is_translation_save_mode,
+  type SettingSnapshot,
+  type TranslationSaveMode,
+} from "./setting";
 
 /** 项目语言保存在 `.lg` meta 中，项目是这两个字段的唯一事实来源。 */
 export type ProjectLanguageSettings = Readonly<{
@@ -27,13 +32,31 @@ export const PROJECT_PREFILTER_SETTING_KEYS = [
 export type ProjectPrefilterSettingKey = (typeof PROJECT_PREFILTER_SETTING_KEYS)[number];
 export type ProjectPrefilterSettings = Readonly<Record<ProjectPrefilterSettingKey, boolean>>;
 
-/** 工程语言与预过滤开关共同保存在 `.lg` meta。 */
-export type ProjectSettings = ProjectLanguageSettings & ProjectPrefilterSettings;
+/** 工程存储设置随 `.lg` 保存；空值表示沿用应用默认。 */
+export const PROJECT_STORAGE_KEYS = [
+  "translation_save_mode",
+  "translation_fixed_path",
+  "project_backup_directory",
+] as const;
+export type ProjectStorageKey = (typeof PROJECT_STORAGE_KEYS)[number];
+export type ProjectStorageSettings = Readonly<{
+  translation_save_mode: TranslationSaveMode | null; // null 表示跟随应用设置。
+  translation_fixed_path: string; // 空字符串表示跟随应用设置。
+  project_backup_directory: string; // 空字符串表示使用默认备份根目录。
+}>;
+
+/** 工程语言、预过滤开关与存储设置共同保存在 `.lg` meta。 */
+export type ProjectSettings = ProjectLanguageSettings &
+  ProjectPrefilterSettings &
+  ProjectStorageSettings;
 
 export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = Object.freeze({
   ...DEFAULT_PROJECT_LANGUAGE_SETTINGS,
   mtool_optimizer_enable: true,
   skip_duplicate_source_text_enable: true,
+  translation_save_mode: null,
+  translation_fixed_path: "",
+  project_backup_directory: "",
 });
 
 /** 单次执行使用的设置快照，组合值只属于本次执行。 */
@@ -71,7 +94,42 @@ export function read_project_settings(meta: unknown): ProjectSettings {
         DEFAULT_PROJECT_SETTINGS.skip_duplicate_source_text_enable,
       ),
     ),
+    translation_save_mode: is_translation_save_mode(record["translation_save_mode"])
+      ? record["translation_save_mode"]
+      : null,
+    translation_fixed_path: read_text(record["translation_fixed_path"]).trim(),
+    project_backup_directory: read_text(record["project_backup_directory"]).trim(),
   };
+}
+
+/** 只读取工程存储覆盖；缺失或损坏的值按未覆盖处理。 */
+export function read_project_storage_settings(meta: unknown): ProjectStorageSettings {
+  const { translation_save_mode, translation_fixed_path, project_backup_directory } =
+    read_project_settings(meta);
+  return { translation_save_mode, translation_fixed_path, project_backup_directory };
+}
+
+/** 工程覆盖优先，未覆盖时沿用应用设置。 */
+export function resolve_translation_save_mode(
+  storage: Pick<ProjectStorageSettings, "translation_save_mode">,
+  app: Pick<SettingSnapshot, "translation_save_mode">,
+): TranslationSaveMode {
+  return storage.translation_save_mode ?? app.translation_save_mode;
+}
+
+/** 工程固定目录优先；两者都为空时由调用方落到工程目录。 */
+export function read_configured_translation_path(
+  storage: Pick<ProjectStorageSettings, "translation_fixed_path">,
+  app: Pick<SettingSnapshot, "translation_fixed_path">,
+): string {
+  return storage.translation_fixed_path || app.translation_fixed_path;
+}
+
+/** 备份目录没有应用默认；空值由备份适配器落到默认根目录。 */
+export function read_configured_backup_directory(
+  storage: Pick<ProjectStorageSettings, "project_backup_directory">,
+): string {
+  return storage.project_backup_directory;
 }
 
 /** 新建工程只允许指定初始语言。 */
@@ -86,8 +144,23 @@ export function parse_project_settings_patch(value: unknown): Partial<ProjectSet
 
 function parse_settings_patch(value: unknown, allow_prefilter: boolean): Partial<ProjectSettings> {
   if (!is_json_record(value)) throw new AppError("request.validation_failed");
-  const patch: Partial<ProjectSettings> = {};
+  const patch: { -readonly [K in keyof ProjectSettings]?: ProjectSettings[K] } = {};
   for (const [key, raw] of Object.entries(value)) {
+    if (PROJECT_STORAGE_KEYS.some((field) => field === key)) {
+      // 新建工程的语言补丁不接受存储字段。
+      if (!allow_prefilter) throw new AppError("request.validation_failed");
+      if (key === "translation_save_mode") {
+        if (raw !== null && !is_translation_save_mode(raw))
+          throw new AppError("request.validation_failed", { public_details: { field: key } });
+        patch.translation_save_mode = raw as TranslationSaveMode | null;
+        continue;
+      }
+      if (typeof raw !== "string")
+        throw new AppError("request.validation_failed", { public_details: { field: key } });
+      if (key === "translation_fixed_path") patch.translation_fixed_path = raw.trim();
+      else patch.project_backup_directory = raw.trim();
+      continue;
+    }
     if (
       allow_prefilter &&
       typeof raw === "boolean" &&

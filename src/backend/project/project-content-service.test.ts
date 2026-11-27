@@ -1497,6 +1497,32 @@ describe("ProjectContentService", () => {
     await database.close();
   });
 
+  it("只修改工程存储设置时写入 meta 并保持条目", async () => {
+    const { database, service, lg_path } = await create_service();
+    await database.transaction(lg_path, (writer) =>
+      writer.set_items(lg_path, [create_persistent_item({ status: "PROCESSED", dst: "译文" })]),
+    );
+    const before = await database.get_all_items(lg_path);
+
+    const ack = await service.update_project_settings({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: " E:/out ",
+      project_backup_directory: "",
+    });
+
+    expect(ack).toMatchObject({
+      accepted: true,
+      changes: [{ source: "project_settings_update", updatedSections: ["project"] }],
+    });
+    expect(await database.get_all_meta(lg_path)).toMatchObject({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: "E:/out",
+      project_backup_directory: "",
+    });
+    expect(await database.get_all_items(lg_path)).toEqual(before);
+    await database.close();
+  });
+
   it("目标语言提交后通知失败时保留语言与修订，并要求重载", async () => {
     const publish = vi.fn(() => {
       throw new Error("publish failed");

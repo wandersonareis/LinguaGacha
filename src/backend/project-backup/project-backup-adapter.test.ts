@@ -13,8 +13,10 @@ describe("ProjectBackupAdapter", () => {
     const adapter = create_adapter(temp.path);
     const entry = await adapter.create(project, "manual");
     expect(entry).toMatchObject({ reason: "manual", app_version: "1.0.0" });
-    expect(adapter.directory_for(project)).toBe(adapter.directory_for(project));
-    expect(adapter.directory_for(project)).toContain(path.join(temp.path, "backups", "projects"));
+    expect(await adapter.directory_for(project)).toBe(await adapter.directory_for(project));
+    expect(await adapter.directory_for(project)).toContain(
+      path.join(temp.path, "backups", "projects"),
+    );
     expect((await adapter.list(project)).map((item) => item.file)).toEqual([entry!.file]);
 
     write_project(temp.path, "demo.lg", "changed");
@@ -37,7 +39,7 @@ describe("ProjectBackupAdapter", () => {
       code: "project.snapshot_not_found",
     });
 
-    const backup_path = path.join(adapter.directory_for(project), entry!.file);
+    const backup_path = path.join(await adapter.directory_for(project), entry!.file);
     fs.writeFileSync(backup_path, "broken");
     await expect(
       adapter.restore(project, entry!.file, async () => undefined),
@@ -60,6 +62,7 @@ describe("ProjectBackupAdapter", () => {
       {
         interval_ms: 0,
         database: {
+          get_all_meta: async () => ({}),
           export_snapshot: async () => {
             throw new Error("export failed");
           },
@@ -99,7 +102,10 @@ function create_adapter(
   overrides: {
     enabled?: boolean;
     interval_ms?: number;
-    database?: { export_snapshot: (source: string, target: string) => Promise<void> };
+    database?: {
+      get_all_meta: () => Promise<Record<string, unknown>>;
+      export_snapshot: (source: string, target: string) => Promise<void>;
+    };
   } = {},
 ): ProjectBackupAdapter {
   return new ProjectBackupAdapter({
@@ -107,6 +113,7 @@ function create_adapter(
       get_user_data_path: (...parts: string[]) => path.join(root, "backups", ...parts.slice(1)),
     },
     database: overrides.database ?? {
+      get_all_meta: async () => ({}),
       export_snapshot: async (source, target) => {
         fs.copyFileSync(source, target);
       },

@@ -149,6 +149,8 @@ npm test -- --project renderer <测试文件路径...>
 
 FFX 格式变化运行 `src/backend/ffx-format`；格式门面或来源发现接入变化追加对应文件测试。
 
+工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`；界面变化追加 `project-storage-setting-dialog.test.tsx`。
+
 ## 🧪 平台与运行环境验证
 
 ### GUI、宿主与文件清理

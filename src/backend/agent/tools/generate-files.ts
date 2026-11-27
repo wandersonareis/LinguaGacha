@@ -48,7 +48,9 @@ export const WORKSPACE_GET_OUTPUT_PATHS_REQUEST_SCHEMA = Type.Object(
 export type WorkspaceGetOutputPathsRequest = Static<
   typeof WORKSPACE_GET_OUTPUT_PATHS_REQUEST_SCHEMA
 >;
-export type WorkspaceGetOutputPathsPort = (directory?: string) => TranslationOutputPaths;
+export type WorkspaceGetOutputPathsPort = (
+  directory?: string,
+) => TranslationOutputPaths | Promise<TranslationOutputPaths>;
 
 /** 脚本参数在宿主边界收窄，目录存在性由生成服务校验。 */
 export async function execute_get_output_paths_request(
@@ -63,5 +65,5 @@ export async function execute_get_output_paths_request(
     throw new Error("Invalid get_output_paths request.");
   if (!read_paths) throw new Error("Output paths unavailable.");
   signal.throwIfAborted();
-  return read_paths(request.directory);
+  return await read_paths(request.directory);
 }
