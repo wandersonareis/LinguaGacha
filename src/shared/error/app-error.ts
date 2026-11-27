@@ -90,6 +90,16 @@ export const APP_ERROR_DEFINITIONS = {
     status: 409,
     severity: "expected",
   },
+  "project.in_use": {
+    message: "This project is already open in another LinguaGacha instance.",
+    status: 423,
+    severity: "expected",
+  },
+  "project.lock_unavailable": {
+    message: "Unable to secure a lock for this project.",
+    status: 423,
+    severity: "warning",
+  },
   "data.revision_conflict": {
     message: "The data was modified by another operation.",
     status: 409,

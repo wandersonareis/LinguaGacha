@@ -31,6 +31,9 @@ lerna-debug.log*
 __pycache__
 .ruff_cache
 
+# Native
+/native/file-lock/build
+
 # app
 /log
 /tmp
@@ -39,6 +42,7 @@ __pycache__
 /userdata
 /.claude
 /.agents
+/.kilo
 
 *.lg
 /*.log

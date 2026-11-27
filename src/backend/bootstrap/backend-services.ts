@@ -7,6 +7,7 @@ import { PROJECT_FILE_EXTENSION } from "../../shared/project/project-file";
 import type { SettingsSnapshotResponse } from "../../shared/settings";
 import type { ProjectTaskInput } from "../project/project-task-input";
 import { ProjectRegistry } from "../project/project-registry";
+import { ProjectFileLock } from "../project/project-file-lock";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
@@ -97,6 +98,7 @@ export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecy
   id: string;
   path: string;
   log: LogWriter;
+  lock: ProjectFileLock; // 打开周期内跨实例独占同一 .lg。
   gate: ProjectOperationGate;
   cache: ProjectCache;
   writes: ProjectWriteStore;
@@ -454,10 +456,33 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     );
   }
 
-  /** 先完成工程持有的服务装配，再对外登记新的打开周期。 */
+  /** 先取得跨实例独占，再装配工程服务；装配失败时释放尚未接管的锁。 */
   private async install_project(
     project_path: string,
     snapshot: ProjectDataSnapshot,
+    last_agent_round_started_at?: number,
+  ): Promise<OpenProject<Agent>> {
+    const lock = await ProjectFileLock.acquire(project_path, {
+      data_root: this.options.paths.get_user_data_root_dir(),
+      on_compromised: ({ location, error }) =>
+        this.logManager
+          .scope({ project_path })
+          .warning(`Project lock at ${location} was removed; continuing without it.`, { error }),
+    });
+    try {
+      return await this.build_project(project_path, snapshot, lock, last_agent_round_started_at);
+    } catch (error) {
+      // 装配失败不进入打开周期，锁不能留到进程退出。
+      await lock.release().catch(() => {});
+      throw error;
+    }
+  }
+
+  /** 装配工程持有的服务，锁由调用方取得并交给打开周期。 */
+  private async build_project(
+    project_path: string,
+    snapshot: ProjectDataSnapshot,
+    lock: ProjectFileLock,
     last_agent_round_started_at?: number,
   ): Promise<OpenProject<Agent>> {
     const id = randomUUID();
@@ -505,6 +530,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       id,
       path: project_path,
       log: project_log,
+      lock,
       gate,
       cache,
       writes,
@@ -620,6 +646,11 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     try {
       await this.options.database.close_project(project.path);
     } finally {
+      try {
+        await project.lock.release();
+      } catch (error) {
+        project.log.warning("Failed to release the project lock.", { error });
+      }
       this.projects.remove(project);
       this.publish_runtime();
     }
