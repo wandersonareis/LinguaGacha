@@ -8,6 +8,7 @@ import type { SettingsSnapshotResponse } from "../../shared/settings";
 import type { ProjectTaskInput } from "../project/project-task-input";
 import { ProjectRegistry } from "../project/project-registry";
 import { ProjectFileLock } from "../project/project-file-lock";
+import { ProjectBackupAdapter, type ProjectBackupReason } from "../project/project-backup-adapter";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
@@ -78,6 +79,11 @@ export interface BackendServicesOptions {
   publishEvent: (topic: string, payload: JsonRecord) => void; // 公开事件的传输方式归入口层选择。
   openOutputFolder: OutputFolderOpener; // GUI 专用副作用，CLI 注入空实现
   workerExecution: BackendWorkerExecution; // 入口层注入的 Backend worker 执行配置
+
+  enableProjectBackups?: boolean; // 独立备份模块默认开启，测试或 CLI 可关闭
+  projectBackupIntervalHours?: number; // 定时备份间隔，默认 6 小时
+  projectBackupLimit?: number; // 普通备份保留数量，默认 20
+  projectBackupDirectory?: string; // 自定义备份根目录，默认 userdata/backups/projects
 }
 
 export interface BackendAppServices {
@@ -149,6 +155,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly gameFont: GameFontService;
   public readonly model: ModelService;
   public readonly logManager: LogManager;
+  public readonly projectBackups: ProjectBackupAdapter; // 独立备份模块的薄适配层
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
 
   public constructor(private readonly options: BackendServicesOptions) {
@@ -160,6 +167,20 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.publish_event = options.publishEvent;
     const { paths, metadata, database, appSettingService, workerExecution } = options;
     this.logManager = options.logManager;
+    this.projectBackups = new ProjectBackupAdapter({
+      paths,
+      database,
+      metadata,
+      log: this.logManager,
+      enabled: options.enableProjectBackups ?? true,
+      ...(options.projectBackupIntervalHours === undefined
+        ? {}
+        : { interval_ms: options.projectBackupIntervalHours * 60 * 60 * 1000 }),
+      ...(options.projectBackupLimit === undefined ? {} : { limit: options.projectBackupLimit }),
+      ...(options.projectBackupDirectory === undefined
+        ? {}
+        : { root_directory: options.projectBackupDirectory }),
+    });
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
@@ -229,6 +250,18 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       if (opened !== undefined) {
         await opened.cache.recover();
         return this.project_snapshot(opened);
+      }
+      // 用户确认升级时先留保护点；备份失败只告警，不阻断打开。
+      if (body.confirmed_target_app_version !== undefined) {
+        try {
+          await this.projectBackups.create(project_path, "before-project-migration", {
+            protected: true,
+          });
+        } catch (error) {
+          this.logManager
+            .scope({ project_path })
+            .warning("Project backup before migration failed.", { error });
+        }
       }
       const snapshot = await this.lifecycle.load_project(
         project_path,
@@ -316,6 +349,94 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       await this.dispose_project(project);
       return this.list_projects();
     });
+  }
+
+  /** 用户手动备份；导出使用只读一致快照，不占用项目写租约。 */
+  public async create_project_backup(body: JsonRecord): Promise<JsonRecord> {
+    return this.globalGate.run_lifecycle(async () => {
+      const project = this.projects.require(body.projectId);
+      const backup = await this.projectBackups.create(project.path, "manual", {
+        protected: body.protected === true,
+      });
+      return {
+        backup,
+        ...(await this.projectBackups.describe(project.path)),
+        backups: await this.projectBackups.list(project.path),
+      };
+    });
+  }
+
+  public async list_project_backups(body: JsonRecord): Promise<JsonRecord> {
+    const project = this.projects.require(body.projectId);
+    return {
+      ...(await this.projectBackups.describe(project.path)),
+      backups: await this.projectBackups.list(project.path),
+    };
+  }
+
+  /**
+   * 恢复完整备份：先写安全备份，再关闭工程、替换文件并重新安装。
+   * 替换失败时 `replace_project_file` 保留原文件，本方法重新打开原工程。
+   */
+  public async restore_project_backup(body: JsonRecord): Promise<JsonRecord> {
+    return this.globalGate.run_lifecycle(async () => {
+      const project = this.projects.require(body.projectId);
+      if (project.gate.busy) throw new AppError("runtime.busy");
+      const file = body.file;
+      if (typeof file !== "string")
+        throw new AppError("request.validation_failed", { public_details: { field: "file" } });
+
+      const safety = await this.projectBackups.create(project.path, "before-restore", {
+        protected: true,
+        dedup: false,
+      });
+      const materialized = await this.projectBackups.materialize(project.path, file);
+      let disposed = false;
+      try {
+        await this.dispose_project(project);
+        disposed = true;
+        await this.options.database.replace_project_file(materialized.path, project.path);
+        const snapshot = await this.lifecycle.load_project(project.path, undefined);
+        const restored = await this.install_project(project.path, snapshot);
+        return {
+          ...this.project_snapshot(restored),
+          restored: file,
+          safety_backup: safety?.file ?? null,
+        };
+      } catch (error) {
+        if (disposed) await this.reopen_after_failed_restore(project.path);
+        throw error;
+      } finally {
+        materialized.cleanup();
+      }
+    });
+  }
+
+  /** GUI 定时检查器调用；到期与内容变化判断由 backup-kit 负责。 */
+  public async run_scheduled_backups(): Promise<void> {
+    for (const project of this.projects.values()) {
+      await this.projectBackups.scheduled(project.path);
+    }
+  }
+
+  /** 风险操作前的保护点；同内容复用已有备份，失败由调用方决定是否继续。 */
+  public async create_safety_backup(
+    project_path: string,
+    reason: ProjectBackupReason,
+  ): Promise<void> {
+    await this.projectBackups.create(project_path, reason);
+  }
+
+  /** 恢复失败后尽量恢复原工程；失败只记录，不覆盖原始错误。 */
+  private async reopen_after_failed_restore(project_path: string): Promise<void> {
+    try {
+      const snapshot = await this.lifecycle.load_project(project_path, undefined);
+      await this.install_project(project_path, snapshot);
+    } catch (error) {
+      this.logManager
+        .scope({ project_path })
+        .warning("Project reopen after failed restore failed.", { error });
+    }
   }
 
   /** 已打开工程改名结束旧打开周期。文件与最近记录一同提交。 */

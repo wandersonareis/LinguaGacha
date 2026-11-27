@@ -123,4 +123,51 @@ describe("BackendServices", () => {
     expect(result.error).toBeInstanceOf(AggregateError);
     expect((result.error as AggregateError).errors).toEqual([dispose_failure]);
   });
+
+  it("备份接口转交独立模块，恢复只接纳空闲工程", async () => {
+    const services = new BackendServices(create_backend_services_options());
+    const project = { id: "p1", path: "E:/demo.lg", gate: { busy: false } };
+    services.projects.add(project as never);
+    const busy = { id: "p2", path: "E:/busy.lg", gate: { busy: true } };
+    services.projects.add(busy as never);
+
+    const create = vi.spyOn(services.projectBackups, "create").mockResolvedValue({
+      file: "2026-01-01_manual.lg.zip",
+    } as never);
+    const describe = vi
+      .spyOn(services.projectBackups, "describe")
+      .mockResolvedValue({ directory: "E:/backups", latest: null, count: 0 });
+    const list = vi.spyOn(services.projectBackups, "list").mockResolvedValue([]);
+
+    await expect(services.create_project_backup({ projectId: "p1" })).resolves.toEqual({
+      backup: { file: "2026-01-01_manual.lg.zip" },
+      directory: "E:/backups",
+      latest: null,
+      count: 0,
+      backups: [],
+    });
+    expect(create).toHaveBeenCalledWith("E:/demo.lg", "manual", { protected: false });
+    await expect(services.list_project_backups({ projectId: "p1" })).resolves.toEqual({
+      directory: "E:/backups",
+      latest: null,
+      count: 0,
+      backups: [],
+    });
+
+    await expect(
+      services.restore_project_backup({ projectId: "p2", file: "x.lg.zip" }),
+    ).rejects.toMatchObject({ code: "runtime.busy" });
+    await expect(services.restore_project_backup({ projectId: "p1" })).rejects.toMatchObject({
+      code: "request.validation_failed",
+    });
+    expect(describe).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("风险操作保护点复用独立备份入口", async () => {
+    const services = new BackendServices(create_backend_services_options());
+    const create = vi.spyOn(services.projectBackups, "create").mockResolvedValue(null);
+    await services.create_safety_backup("E:/demo.lg", "before-batch-translation");
+    expect(create).toHaveBeenCalledWith("E:/demo.lg", "before-batch-translation");
+  });
 });

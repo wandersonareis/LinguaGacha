@@ -57,6 +57,7 @@ export class GuiBackendBootstrap {
   private package_sources: AgentPackageSources | null = null; // 跨工程切换保留，应用关闭时释放。
   private images: AgentImageService | null = null; // 关闭 Gateway 前取消模型图片准备，排空正在受理的发送请求
   private gateway: ApiGatewayServer | null = null;
+  private backup_timer: ReturnType<typeof setInterval> | null = null; // 定时备份的轻量检查器
   private start_promise: Promise<GuiBackendBootstrapStartResult> | null = null; // stop 等待在途启动后再释放资源
   private stop_promise: Promise<void> | null = null; // 并发 stop 共用一次清理，清理期间拒绝 start
 
@@ -117,6 +118,7 @@ export class GuiBackendBootstrap {
         workerExecution: this.options.workerExecution,
       });
       this.services = services;
+      this.start_scheduled_backups(services);
       const images = new AgentImageService(this.options.imageHost);
       this.images = images;
       // runner 与 catalog 共用同一 AppPathService，避免重复维护可写数据根的选择。
@@ -261,8 +263,26 @@ export class GuiBackendBootstrap {
     }
   }
 
+  /** 定时检查用户备份；读取导出不占项目写租约，长任务期间也能执行。 */
+  private start_scheduled_backups(services: BackendServices<AgentService>): void {
+    if (this.backup_timer !== null) return;
+    this.backup_timer = setInterval(
+      () => {
+        void services.run_scheduled_backups().catch(() => {
+          // 服务内部按项目记录告警；这里只防止未处理的 Promise。
+        });
+      },
+      15 * 60 * 1000,
+    );
+    (this.backup_timer as { unref?: () => void }).unref?.();
+  }
+
   /** 单项清理失败不跳过后续资源，最终由调用方统一汇总。 */
   private async dispose_runtime(failures: unknown[]): Promise<void> {
+    if (this.backup_timer !== null) {
+      clearInterval(this.backup_timer);
+      this.backup_timer = null;
+    }
     if (this.state === "stopped" && this.resources === null) return;
     this.state = "stopping";
     for (const project of this.services?.projects.values() ?? []) project.agent?.cancel_uploads();

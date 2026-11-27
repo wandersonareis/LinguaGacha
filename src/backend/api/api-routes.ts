@@ -95,6 +95,15 @@ export function register_api_routes(context: ApiRouteContext): void {
   );
   context.postJson("/api/session/project/open", (body) => services.open_project(body));
   context.postJson("/api/session/project/create", (body) => services.create_project(body));
+  context.postJson("/api/session/project/backup/create", (body) =>
+    services.create_project_backup(body),
+  );
+  context.postJson("/api/session/project/backup/list", (body) =>
+    services.list_project_backups(body),
+  );
+  context.postJson("/api/session/project/backup/restore", (body) =>
+    services.restore_project_backup(body),
+  );
 
   context.app.get("/api/session/projects", (request) => request.json(ok(services.list_projects())));
   context.postJson("/api/agent/reset", (body) => chat(body).reset());
@@ -346,9 +355,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/list-available", (body) => models.list_available_models(body));
   context.postJson("/api/models/test", (body) => models.test_model(body));
 
-  context.postJson("/api/batch-translation/start", (body) =>
-    project(body).batchTranslation.start(request_data(body)),
-  );
+  context.postJson("/api/batch-translation/start", async (body) => {
+    const target = project(body);
+    // 写入前先留保护点；同内容复用已有备份，失败则取消本次启动。
+    await services.create_safety_backup(target.path, "before-batch-translation");
+    return target.batchTranslation.start(request_data(body));
+  });
   context.postJson("/api/batch-task/stop", async (body) => {
     const ids = body["run_ids"];
     if (
