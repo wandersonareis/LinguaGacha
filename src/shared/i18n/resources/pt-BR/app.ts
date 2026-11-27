@@ -313,6 +313,7 @@ export const pt_br_app = {
     request_failed: "Falha na requisição: {ERROR} …",
     request_key_failed: "Falha na requisição - Key {KEY}: {ERROR}",
     request_timeout: "Tempo limite da requisição de rede esgotado",
+    request_retry_exhausted: "Solicitação encerrada após {COUNT} tentativas sem resposta de rede",
     batch_translation_ended: "Tarefa de tradução em lote encerrada …",
     batch_request_ended: "Tarefa de requisições em lote encerrada …",
     api_test_key: "Chave em teste:",

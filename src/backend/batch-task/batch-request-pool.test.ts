@@ -429,6 +429,43 @@ describe("BatchRequestPool", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("连续十次没有任何 HTTP 响应时终止逻辑请求并报告重试耗尽", async () => {
+    const request = vi.fn(async () => response({ timeout: true }));
+    const retry_exhausted_message = vi.fn((attempts: number) => `exhausted ${attempts}`);
+    const { session, failures } = setup(request, "A", undefined, 120_000, undefined, {
+      retry_exhausted_message,
+    });
+    const result = session.request(body(), new AbortController().signal).catch((error) => error);
+    // 每次失败按 15/30/60 秒冷却推进，给足时间覆盖全部重试。
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(await result).toMatchObject({ code: "model.provider_failed", message: "exhausted 10" });
+    expect(request).toHaveBeenCalledTimes(10);
+    expect(failures).toHaveBeenCalledTimes(10);
+    expect(retry_exhausted_message).toHaveBeenCalledWith(10);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("恢复请求拿到 HTTP 响应后清零终止计数", async () => {
+    let count = 0;
+    const request = vi.fn(async () => {
+      count += 1;
+      // 九次无响应后服务端返回 500，说明链路可达，终止计数应清零而不是继续累计。
+      if (count < 10) return response({ timeout: true });
+      if (count === 10)
+        return response({ http_status: 500, request_error: log_error_from_message("server") });
+      return response();
+    });
+    const retry_exhausted_message = vi.fn((attempts: number) => `exhausted ${attempts}`);
+    const { session } = setup(request, "A", undefined, 120_000, undefined, {
+      retry_exhausted_message,
+    });
+    const result = session.request(body(), new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(await result).toMatchObject({ response_result: "ok" });
+    expect(retry_exhausted_message).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("网络恢复即重置退避与连续不可用计数，内容错误由调用者处理", async () => {
     let count = 0;
     const { session, state } = setup(async () =>
@@ -662,6 +699,10 @@ function setup(
   threshold = { concurrency_limit: 8, rpm_limit: 0 },
   timeout_ms = 120_000,
   pool = new BatchRequestPool(),
+  overrides: Partial<{
+    timeout_error: () => ReturnType<typeof log_error_from_message>;
+    retry_exhausted_message: (attempts: number) => string;
+  }> = {},
 ) {
   const state = vi.fn<(state: BatchTaskRequestState) => void>();
   const failures = vi.fn();
@@ -676,6 +717,7 @@ function setup(
         request({ ...body, model: { ...model, api_key: key } }, signal),
       on_state: state,
       on_failure: failures,
+      ...overrides,
     }),
   };
 }

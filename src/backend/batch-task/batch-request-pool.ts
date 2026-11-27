@@ -16,6 +16,8 @@ import {
 
 const KEY_COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const;
 const HTTP_TOO_MANY_REQUESTS = 429;
+/** 连续没有取得 HTTP 响应的逻辑请求达到该次数后终止，任一响应会清零。 */
+const RETRY_LIMIT = 10;
 type RequestLimits = ReturnType<typeof resolve_request_limits>;
 type RequestUsage = Pick<
   Required<LLMRequestFacts>,
@@ -35,6 +37,8 @@ interface RunOptions {
   timeout_ms: number;
   on_state: (state: BatchTaskRequestState) => void;
   on_failure: (key_index: number, error: LogError) => void;
+  timeout_error?: () => LogError;
+  retry_exhausted_message?: (attempts: number) => string;
 }
 
 interface SessionOptions<Input, Result extends LLMRequestFacts> extends RunOptions {
@@ -59,6 +63,8 @@ type RequestRun = {
   queue: PendingRequest[];
   on_state: RunOptions["on_state"];
   on_failure: RunOptions["on_failure"];
+  timeout_error?: RunOptions["timeout_error"];
+  retry_exhausted_message?: RunOptions["retry_exhausted_message"];
   state?: BatchTaskRequestState;
 };
 
@@ -67,6 +73,7 @@ type PendingRequest = {
   abort: () => void;
   reject: (error: unknown) => void;
   usage: RequestUsage;
+  failures: number; // 连续没有取得 HTTP 响应的次数，任一响应会清零。
   attempt: (key: string) => Promise<{
     result: LLMRequestFacts;
     item_failure: boolean;
@@ -150,6 +157,10 @@ class RequestBucket {
       queue: [],
       on_state,
       on_failure,
+      ...(options.timeout_error === undefined ? {} : { timeout_error: options.timeout_error }),
+      ...(options.retry_exhausted_message === undefined
+        ? {}
+        : { retry_exhausted_message: options.retry_exhausted_message }),
     };
     this.runs.add(run);
     return {
@@ -162,6 +173,7 @@ class RequestBucket {
             signal,
             reject,
             usage: { input_tokens: 0, reasoning_tokens: 0, output_tokens: 0, usage_complete: true },
+            failures: 0,
             attempt: async (key) => {
               const result = await dispatch(input, key, signal);
               on_attempt?.(result);
@@ -348,14 +360,27 @@ class RequestBucket {
       if (pending.signal.aborted || result.cancelled) {
         resolve(pending.usage, true);
       } else if (result.timeout || result.request_error !== undefined) {
-        run.on_failure(key_index, result.request_error ?? log_error_from_message("模型请求超时。"));
+        run.on_failure(
+          key_index,
+          result.request_error ?? run.timeout_error?.() ?? log_error_from_message("模型请求超时。"),
+        );
+        // 任一 HTTP 响应都说明链路可达，只有完全没有响应才累积终止阈值。
+        pending.failures =
+          result.http_status === undefined && result.http_received_at === undefined
+            ? pending.failures + 1
+            : 0;
+        const retry_exhausted = pending.failures >= RETRY_LIMIT;
         if (
           result.retryable === false ||
+          retry_exhausted ||
           (this.oauth && key.failures >= KEY_COOLDOWN_STEPS_MS.length)
         ) {
           if (!item_failure)
             throw create_provider_error(
-              result.request_error?.message ?? "Model request timed out.",
+              retry_exhausted
+                ? (run.retry_exhausted_message?.(pending.failures) ??
+                    "Model request failed after repeated retries.")
+                : (result.request_error?.message ?? "Model request timed out."),
               result.http_status,
               { retryable: false, failure: result.request_error },
             );

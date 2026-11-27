@@ -324,6 +324,7 @@ export const de_de_app = {
     request_failed: "Anfrage fehlgeschlagen: {ERROR} …",
     request_key_failed: "Anfrage fehlgeschlagen - Key {KEY}: {ERROR}",
     request_timeout: "Zeitüberschreitung bei der Netzwerkanfrage",
+    request_retry_exhausted: "Anfrage nach {COUNT} Wiederholungen ohne Netzwerkantwort abgebrochen",
     batch_translation_ended: "Stapelübersetzung beendet …",
     batch_request_ended: "Stapelanfragen beendet …",
     api_test_key: "Teste Schlüssel:",

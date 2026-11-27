@@ -310,6 +310,7 @@ export const en_us_app = {
     request_failed: "Request failed: {ERROR} …",
     request_key_failed: "Request failed - Key {KEY}: {ERROR}",
     request_timeout: "Network request timed out",
+    request_retry_exhausted: "Request aborted after {COUNT} retries without a network response",
     batch_translation_ended: "Batch translation task ended …",
     batch_request_ended: "Batch request task ended …",
     api_test_key: "Testing key:",
