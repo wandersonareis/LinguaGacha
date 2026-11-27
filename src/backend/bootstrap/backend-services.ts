@@ -404,7 +404,10 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
           safety_backup: safety?.file ?? null,
         };
       } catch (error) {
-        if (disposed) await this.reopen_after_failed_restore(project.path);
+        // dispose 可能已经移出登记但随后抛错；只要工程已不在登记中就尝试重开。
+        if (disposed || this.projects.find(project.path) === undefined) {
+          await this.reopen_after_failed_restore(project.path);
+        }
         throw error;
       } finally {
         materialized.cleanup();
