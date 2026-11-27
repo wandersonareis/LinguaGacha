@@ -8,6 +8,7 @@ import { ko_kr_agent_runtime } from "./agent-runtime";
 import { ko_kr_app } from "./app";
 import { ko_kr_function_settings_page } from "./function-settings-page";
 import { ko_kr_batch_translation } from "./batch-translation";
+import { ko_kr_backups_page } from "./backups-page";
 import { ko_kr_custom_prompt_page } from "./custom-prompt-page";
 import { ko_kr_glossary_page } from "./glossary-page";
 import { ko_kr_log_window_page } from "./log-window-page";
@@ -33,6 +34,7 @@ export const ko_kr_messages = {
   app: ko_kr_app,
   function_settings_page: ko_kr_function_settings_page,
   batch_translation: ko_kr_batch_translation,
+  backups_page: ko_kr_backups_page,
   custom_prompt_page: ko_kr_custom_prompt_page,
   glossary_page: ko_kr_glossary_page,
   toolbox_page: ko_kr_toolbox_page,

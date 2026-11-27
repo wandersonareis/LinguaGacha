@@ -4,6 +4,7 @@ import { zh_cn_game_font_page } from "./game-font-page";
 import { zh_cn_translation_transfer_page } from "./translation-transfer-page";
 import { zh_cn_toolbox_page } from "./toolbox-page";
 import { zh_cn_batch_translation } from "./batch-translation";
+import { zh_cn_backups_page } from "./backups-page";
 import { zh_cn_agent_page } from "./agent-page";
 import { zh_cn_agent_runtime } from "./agent-runtime";
 import { zh_cn_app } from "./app";
@@ -48,4 +49,5 @@ export const zh_cn_messages = {
   text_replacement_page: zh_cn_text_replacement_page,
   workbench_page: zh_cn_workbench_page,
   batch_translation: zh_cn_batch_translation,
+  backups_page: zh_cn_backups_page,
 } as const;

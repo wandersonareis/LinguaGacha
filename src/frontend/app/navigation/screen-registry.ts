@@ -14,6 +14,7 @@ import { TextReplacementPage } from "@frontend/pages/text-replacement-page/page"
 import { ToolboxPage } from "@frontend/pages/toolbox-page/page";
 import { TranslationTransferPage } from "@frontend/pages/translation-transfer-page/page";
 import { FilesPage } from "@frontend/pages/files-page/page";
+import { BackupsPage } from "@frontend/pages/backups-page/page";
 import type { ScreenRegistry } from "@frontend/app/navigation/types";
 
 // 将通用替换页面固定为译前替换入口，供路由表直接消费。
@@ -46,6 +47,10 @@ export const SCREEN_REGISTRY: ScreenRegistry = {
   files: {
     component: FilesPage,
     title_key: "app.workspace.files",
+  },
+  backups: {
+    component: BackupsPage,
+    title_key: "backups_page.title",
   },
   "function-settings": {
     component: FunctionSettingsPage,

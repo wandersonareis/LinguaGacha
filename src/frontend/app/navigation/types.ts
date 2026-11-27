@@ -7,6 +7,7 @@ export type RouteId =
   | "agent"
   | "proofreading"
   | "files"
+  | "backups"
   | "function-settings"
   | "glossary"
   | "text-preserve"

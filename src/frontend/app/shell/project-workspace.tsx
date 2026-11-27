@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   X,
   Zap,
+  Archive,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -85,6 +86,7 @@ function get_workspace_tool_groups({
       routeItems: [
         { id: "proofreading", icon: BookOpenCheck, badge: <ProofreadingProgressBadge /> },
         { id: "files", icon: LayoutDashboard, badge: <Badge>{file_count}</Badge> },
+        { id: "backups", icon: Archive },
       ],
       settingItems: [],
     },
