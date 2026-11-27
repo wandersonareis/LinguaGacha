@@ -30,7 +30,8 @@ import {
 } from "../../shared/project/project-asset-paths";
 import path from "node:path";
 
-import { type Item, type ItemFileType, type ItemStatus } from "../../domain/item";
+import { create_item, type Item, type ItemFileType, type ItemStatus } from "../../domain/item";
+import { FFXFormat } from "../ffx-format";
 import { ASSFormat } from "./subtitle/ass-ssa-format";
 import { KVJSONFormat } from "./kvjson/kvjson-format";
 import { MDV2Format } from "./markdown/md-v2-format";
@@ -80,6 +81,7 @@ export class FileFormatService {
   private readonly trans: TRANSFormat;
   private readonly renpy_rpy: RenpyRpyFormat;
   private readonly epub: EPUBFormat;
+  private readonly ffx: FFXFormat;
   private readonly games: Record<GameFileType, GameFormat>;
 
   /**
@@ -110,6 +112,11 @@ export class FileFormatService {
     this.trans = new TRANSFormat();
     this.renpy_rpy = new RenpyRpyFormat();
     this.epub = new EPUBFormat(config);
+    this.ffx = new FFXFormat(config.target_language, {
+      decode_text: decode_text_content,
+      write_text: (file_path, content) => this.native_fs.write_file(file_path, content),
+      write_binary: (file_path, content) => this.native_fs.write_file(file_path, content),
+    });
   }
 
   /**
@@ -131,6 +138,22 @@ export class FileFormatService {
       (file_type === "NONE" ? undefined : file_type) ??
       SOURCE_FILE_TYPES.get(extension) ??
       undefined;
+    // FFX Resources：已保存身份或扩展名直接分发；JSON/XLSX 在内容识别处再尝试。
+    if (
+      type === "FFX_JSON" ||
+      type === "FFX_CSV" ||
+      type === "FFX_XLSX" ||
+      type === "FFX_STRINGS" ||
+      type === "FFX_PO" ||
+      (type === undefined &&
+        (extension === ".csv" || extension === ".strings" || extension === ".po"))
+    ) {
+      return await this.read_ffx(content, rel_path);
+    }
+    if (type === undefined && extension === ".json") {
+      const ffx = await this.read_ffx(content, rel_path);
+      if (ffx.file_type !== "NONE") return ffx;
+    }
     if (
       type === "KVJSON" ||
       type === "MESSAGEJSON" ||
@@ -161,6 +184,10 @@ export class FileFormatService {
     }
     if (type === "TRANS")
       return { file_type: type, ...this.trans.read_from_stream(content, rel_path) };
+    if (type === undefined && extension === ".xlsx") {
+      const ffx = await this.read_ffx(content, rel_path);
+      if (ffx.file_type !== "NONE") return ffx;
+    }
     if (type === "XLSX" || type === "WOLFXLSX" || (type === undefined && extension === ".xlsx"))
       return {
         ...(await this.xlsx.read_asset(
@@ -188,6 +215,15 @@ export class FileFormatService {
     return {
       file_type: format_type,
       items: await formats[format_type].read_from_stream(content, rel_path),
+    };
+  }
+
+  /** FFX 模块只产出自身条目形状，工程边界统一补齐身份和状态。 */
+  private async read_ffx(content: Uint8Array, rel_path: string): Promise<FileFormatReadResult> {
+    const result = await this.ffx.read_from_stream(content, rel_path);
+    return {
+      file_type: result.file_type as ItemFileType,
+      items: result.items.map((item) => create_item(item)),
     };
   }
 
@@ -497,6 +533,7 @@ export class FileFormatService {
         }
       }
     }
+    await this.ffx.write_to_path(items, paths, asset_reader);
     await this.xlsx.write_to_path(items, paths, asset_reader);
     await this.trans.write_to_path(items, paths, asset_reader);
     await this.renpy_rpy.write_to_path(items, paths, asset_reader);

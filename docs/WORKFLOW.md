@@ -147,6 +147,8 @@ npm test -- --project renderer <测试文件路径...>
 
 工程备份变化运行 `src/backend/backup-kit` 与 `project-backup-adapter.test.ts`；恢复编排或路由变化追加 `backend-services.test.ts` 与 `api-routes.test.ts`。
 
+FFX 格式变化运行 `src/backend/ffx-format`；格式门面或来源发现接入变化追加对应文件测试。
+
 ## 🧪 平台与运行环境验证
 
 ### GUI、宿主与文件清理

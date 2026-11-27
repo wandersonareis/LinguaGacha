@@ -40,6 +40,11 @@ export const ITEM_FILE_TYPES = [
   "GENERIC",
   "MEDIA",
   "IMAGE",
+  "FFX_JSON",
+  "FFX_CSV",
+  "FFX_XLSX",
+  "FFX_STRINGS",
+  "FFX_PO",
 ] as const;
 
 const ITEM_NAME_SCHEMA = Type.Union([Type.String(), Type.Null()]);

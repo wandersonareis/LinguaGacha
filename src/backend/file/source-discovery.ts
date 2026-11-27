@@ -29,6 +29,9 @@ export const SOURCE_FILE_TYPES: ReadonlyMap<string, ItemFileType | null> = new M
   [".image", "IMAGE"],
   [".json", null],
   [".xlsx", null],
+  [".csv", null],
+  [".strings", null],
+  [".po", null],
 ]);
 
 /** 显式选择检查候选祖先，递归扫描只检查当前目录，按保留名称停止下探。 */
