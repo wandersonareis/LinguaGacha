@@ -1,0 +1,65 @@
+# ffx-format
+
+宿主无关的 FFX Resources 文本格式模块。支持 JSON、CSV、XLSX、Strings（v1/v2）和 PO，
+负责识别、读取和写回，不依赖 LinguaGacha 的工程、数据库、日志或设置。
+
+## 边界
+
+- 输入：文件字节、工程内相对路径、宿主提供的文本解码与写文件端口。
+- 输出：模块自己的 `FfxItem`；宿主负责映射成工程条目。
+- 不负责：来源发现、运行门禁、缓存刷新、目标语言选择、导出调度。
+
+模块内只导入 `node:path`、`exceljs` 和本目录文件。磁盘写入和非 UTF-8 解码
+统一经过 `FfxFormatPorts`，便于测试和宿主替换。
+
+## 公开 API
+
+```ts
+import { FFXFormat } from "../ffx-format";
+
+const format = new FFXFormat(target_language, {
+  decode_text: decode_text_content,
+  write_text: (file, content) => native_fs.write_file(file, content),
+  write_binary: (file, content) => native_fs.write_file(file, content),
+});
+
+const parsed = await format.read_from_stream(content, "resources.json");
+await format.write_to_path(items, paths, asset_reader);
+```
+
+| 入口 | 用途 |
+|---|---|
+| `FFXFormat.read_from_stream` | 按扩展名/内容识别并返回 `{ items, file_type }` |
+| `FFXFormat.write_to_path` | 按文件类型分组写回译文目录 |
+| `read_ffx_json` / `write_ffx_json` | JSON（metadata/rows） |
+| `read_ffx_csv` / `write_ffx_csv` | CSV（8 或 10 列） |
+| `read_ffx_xlsx` / `write_ffx_xlsx` | XLSX（8 或 10 列） |
+| `read_ffx_strings` / `write_ffx_strings` | Strings v1/v2，保留引用与转义 |
+| `read_po_items` / `write_ffx_po` | gettext PO，保留注释、上下文和复数结构 |
+
+识别规则：
+
+- `.po` 必须包含 gettext `msgid`/`msgstr`。
+- `.json` 必须包含 `metadata`/`rows` 结构，否则交给宿主其它 JSON 处理。
+- `.csv` 和 `.strings` 由扩展名进入；`.xlsx` 由表头确认。
+- 已保存的 `FFX_*` 身份优先于内容推断。
+
+## 不变式
+
+- 源语言固定 `us`；JSON/CSV/XLSX 的目标列固定 `pt`。
+- `target_language` 只影响 PO 头，不改变其它格式的槽位。
+- 译文写回只接受 `PROCESSED` 状态；其余状态保留原资产。
+- 哈希在产物中带 `$` 前缀，在 `extra_field` 中保存纯十六进制。
+- 归档只改写原文对应字段，保留未知列、样式、注释和结构。
+- Strings 的每个块独立选择 v1/v2；未知版本直接拒绝。
+
+## 宿主接入
+
+薄适配层只做四件事：
+
+1. 把 FFX 类型加入工程的条目类型集合。
+2. 把 `.csv`/`.strings`/`.po` 加入来源发现扩展名，`.json`/`.xlsx` 保持内容识别。
+3. 在文件格式门面中先尝试 FFX，再回退到普通 JSON/XLSX。
+4. 在导出调度中调用 `write_to_path`，并把 `asset_reader` 与目标语言传入。
+
+这样文件格式门面、来源发现或导出调度调整时，FFX 模块通常不需要跟着改。
