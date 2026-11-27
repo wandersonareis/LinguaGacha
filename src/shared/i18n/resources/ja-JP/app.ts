@@ -112,6 +112,33 @@ export const ja_jp_app = {
         "プロジェクト全体でテキストが同じ項目は一度だけ翻訳し、<emphasis>訳文を再利用</emphasis>します。\n既定で有効です。",
     },
   },
+  project_storage: {
+    title: "プロジェクトの保存先",
+    description:
+      "このプロジェクトの訳文とバックアップの保存先を設定します。空欄はアプリの既定値に従います。",
+    mode: {
+      title: "訳文の出力先",
+      description: "プロジェクト設定はアプリの既定値より優先されます。",
+      inherit: "アプリの既定値に従う",
+      project: "プロジェクトと同じフォルダー",
+      fixed: "固定フォルダー",
+      manual: "書き出し時に選択",
+    },
+    fixed_path: {
+      title: "固定フォルダー",
+      description: "固定モードで訳文を書き込むフォルダーです。",
+      unset: "フォルダーが未選択です",
+    },
+    backup_directory: {
+      title: "バックアップ先",
+      description:
+        "プロジェクトのバックアップをこのフォルダーに保存します。空欄の場合は既定のバックアップ先を使用します。",
+      unset: "既定のバックアップ先を使用中",
+    },
+    action: { choose: "フォルダーを選択" },
+    reset: "アプリの既定値に戻す",
+    saved: "プロジェクトの保存設定を保存しました",
+  },
   close_confirm: {
     description: "アプリを終了しますか …?",
   },

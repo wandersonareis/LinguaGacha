@@ -109,6 +109,31 @@ export const zh_cn_app = {
         "整个项目中文本相同的条目只翻译一次，<emphasis>重复项会复用已翻译的译文</emphasis>\n默认启用",
     },
   },
+  project_storage: {
+    title: "工程存储",
+    description: "设置当前工程的译文与备份位置；留空表示沿用应用默认。",
+    mode: {
+      title: "译文保存位置",
+      description: "工程设置优先于应用默认。",
+      inherit: "沿用应用默认",
+      project: "工程文件同目录",
+      fixed: "固定目录",
+      manual: "每次手动选择",
+    },
+    fixed_path: {
+      title: "固定目录",
+      description: "固定模式下存放译文的目录。",
+      unset: "尚未选择目录",
+    },
+    backup_directory: {
+      title: "备份目录",
+      description: "工程备份写入该目录；留空时使用默认备份目录。",
+      unset: "使用默认备份目录",
+    },
+    action: { choose: "选择目录" },
+    reset: "恢复默认",
+    saved: "工程存储设置已保存",
+  },
   close_confirm: {
     description: "是否确认退出应用 …?",
   },

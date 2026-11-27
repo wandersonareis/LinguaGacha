@@ -111,6 +111,33 @@ export const en_us_app = {
         "Entries with identical text across the project share <emphasis>one translation</emphasis>.\nEnabled by default.",
     },
   },
+  project_storage: {
+    title: "Project storage",
+    description:
+      "Set where this project's translations and backups are stored. Empty values follow the app defaults.",
+    mode: {
+      title: "Translation output",
+      description: "Project settings override the app default.",
+      inherit: "Follow app default",
+      project: "Project folder",
+      fixed: "Fixed folder",
+      manual: "Choose on export",
+    },
+    fixed_path: {
+      title: "Fixed folder",
+      description: "Translations are written to this folder in fixed mode.",
+      unset: "No folder selected",
+    },
+    backup_directory: {
+      title: "Backup folder",
+      description:
+        "Project backups are written here. Leave empty to use the default backup folder.",
+      unset: "Using the default backup folder",
+    },
+    action: { choose: "Choose folder" },
+    reset: "Use app defaults",
+    saved: "Project storage settings saved",
+  },
   close_confirm: {
     description: "Confirm exiting the app …?",
   },

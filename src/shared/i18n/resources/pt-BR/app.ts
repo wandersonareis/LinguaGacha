@@ -113,6 +113,33 @@ export const pt_br_app = {
         "Entradas com texto idêntico em todo o projeto compartilham <emphasis>uma única tradução</emphasis>.\nAtivado por padrão.",
     },
   },
+  project_storage: {
+    title: "Armazenamento do projeto",
+    description:
+      "Define onde as traduções e os backups deste projeto ficam. Valores vazios seguem o padrão do aplicativo.",
+    mode: {
+      title: "Saída das traduções",
+      description: "As configurações do projeto prevalecem sobre o padrão do aplicativo.",
+      inherit: "Seguir o padrão do aplicativo",
+      project: "Pasta do projeto",
+      fixed: "Pasta fixa",
+      manual: "Escolher ao exportar",
+    },
+    fixed_path: {
+      title: "Pasta fixa",
+      description: "No modo fixo, as traduções são gravadas nesta pasta.",
+      unset: "Nenhuma pasta selecionada",
+    },
+    backup_directory: {
+      title: "Pasta de backups",
+      description:
+        "Os backups do projeto são gravados aqui. Deixe vazio para usar a pasta padrão de backups.",
+      unset: "Usando a pasta padrão de backups",
+    },
+    action: { choose: "Escolher pasta" },
+    reset: "Usar padrões do aplicativo",
+    saved: "Configurações de armazenamento salvas",
+  },
   close_confirm: {
     description: "Confirma o encerramento do aplicativo …?",
   },

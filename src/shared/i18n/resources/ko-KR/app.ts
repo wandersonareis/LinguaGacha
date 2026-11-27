@@ -110,6 +110,32 @@ export const ko_kr_app = {
         "프로젝트 전체에서 텍스트가 같은 항목은 한 번만 번역하고 <emphasis>번역문을 재사용</emphasis>합니다.\n기본적으로 사용합니다.",
     },
   },
+  project_storage: {
+    title: "프로젝트 저장소",
+    description:
+      "이 프로젝트의 번역문과 백업 저장 위치를 설정합니다. 비워 두면 앱 기본값을 따릅니다.",
+    mode: {
+      title: "번역문 출력 위치",
+      description: "프로젝트 설정이 앱 기본값보다 우선합니다.",
+      inherit: "앱 기본값 따르기",
+      project: "프로젝트 폴더",
+      fixed: "고정 폴더",
+      manual: "내보낼 때 선택",
+    },
+    fixed_path: {
+      title: "고정 폴더",
+      description: "고정 모드에서 번역문을 저장할 폴더입니다.",
+      unset: "선택한 폴더가 없습니다",
+    },
+    backup_directory: {
+      title: "백업 폴더",
+      description: "프로젝트 백업을 이 폴더에 저장합니다. 비워 두면 기본 백업 폴더를 사용합니다.",
+      unset: "기본 백업 폴더 사용 중",
+    },
+    action: { choose: "폴더 선택" },
+    reset: "앱 기본값 사용",
+    saved: "프로젝트 저장소 설정을 저장했습니다",
+  },
   close_confirm: {
     description: "앱을 종료할까요 …?",
   },

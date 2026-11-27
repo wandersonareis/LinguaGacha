@@ -115,6 +115,33 @@ export const de_de_app = {
         "Einträge mit identischem Text im gesamten Projekt teilen <emphasis>eine Übersetzung</emphasis>.\nStandardmäßig aktiviert.",
     },
   },
+  project_storage: {
+    title: "Projektspeicher",
+    description:
+      "Legt fest, wo Übersetzungen und Sicherungen dieses Projekts gespeichert werden. Leere Werte folgen den App-Standards.",
+    mode: {
+      title: "Ausgabe der Übersetzungen",
+      description: "Projekteinstellungen überschreiben den App-Standard.",
+      inherit: "App-Standard folgen",
+      project: "Projektordner",
+      fixed: "Fester Ordner",
+      manual: "Beim Export wählen",
+    },
+    fixed_path: {
+      title: "Fester Ordner",
+      description: "Im festen Modus werden Übersetzungen in diesem Ordner gespeichert.",
+      unset: "Kein Ordner ausgewählt",
+    },
+    backup_directory: {
+      title: "Sicherungsordner",
+      description:
+        "Projektsicherungen werden hier gespeichert. Leer lassen, um den Standard-Sicherungsordner zu verwenden.",
+      unset: "Standard-Sicherungsordner wird verwendet",
+    },
+    action: { choose: "Ordner wählen" },
+    reset: "App-Standards verwenden",
+    saved: "Projektspeicher-Einstellungen gespeichert",
+  },
   close_confirm: {
     description: "Anwendung wirklich beenden …?",
   },

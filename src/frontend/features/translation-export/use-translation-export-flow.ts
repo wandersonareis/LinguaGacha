@@ -140,7 +140,7 @@ export function useTranslationExportFlow(): TranslationExportFlow {
     const confirmed_state: TranslationExportReadyState = { ...current_state, step: "files" };
     const request_id = store.nextRequest();
     const project = project_ref.current;
-    const mode = settings_snapshot.translation_save_mode; // 只有手动模式由前端提供目录。
+    const mode = project.settings?.translation_save_mode ?? settings_snapshot.translation_save_mode; // 工程覆盖优先，只有手动模式由前端提供目录。
     apply_state({ phase: "exporting", previous: current_state });
     try {
       let output_directory: string | undefined;

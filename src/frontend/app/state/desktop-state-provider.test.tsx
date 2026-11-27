@@ -194,6 +194,9 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
       target_language: "ZH",
       mtool_optimizer_enable: false,
       skip_duplicate_source_text_enable: true,
+      translation_save_mode: null,
+      translation_fixed_path: "",
+      project_backup_directory: "",
     });
     project_ids = ["first"];
     await act(async () => {
