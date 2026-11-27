@@ -8,7 +8,10 @@ import type { SettingsSnapshotResponse } from "../../shared/settings";
 import type { ProjectTaskInput } from "../project/project-task-input";
 import { ProjectRegistry } from "../project/project-registry";
 import { ProjectFileLock } from "../project/project-file-lock";
-import { ProjectBackupAdapter, type ProjectBackupReason } from "../project/project-backup-adapter";
+import {
+  ProjectBackupAdapter,
+  type ProjectBackupReason,
+} from "../project-backup/project-backup-adapter";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
