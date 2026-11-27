@@ -145,6 +145,8 @@ npm test -- --project renderer <测试文件路径...>
 
 省略文件路径会运行整个对应项目。同一测试文件覆盖多个独立边界时，使用 `-t <用例名>` 选择受影响用例。只有共享启动、传输或收尾机制变化时才运行整文件。
 
+工程备份变化运行 `src/backend/backup-kit` 与 `project-backup-adapter.test.ts`；恢复编排或路由变化追加 `backend-services.test.ts` 与 `api-routes.test.ts`。
+
 ## 🧪 平台与运行环境验证
 
 ### GUI、宿主与文件清理
