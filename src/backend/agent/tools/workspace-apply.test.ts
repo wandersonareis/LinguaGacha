@@ -5,12 +5,28 @@ import { create_agent_workspace_apply_tool } from "./workspace-apply";
 import type { AgentWorkspacePort } from "../workspace/service";
 
 describe("workspace_apply", () => {
-  it("自动提交并返回服务回执，拒绝额外参数", async () => {
+  it("把审批请求交给统一端口后提交并返回回执，拒绝额外参数", async () => {
     const result = { status: "applied", changes: { items: { updated: 2 } } };
-    const apply_workspace = vi.fn<AgentWorkspacePort["apply_workspace"]>(async () => result);
+    const summary = {
+      items: 2,
+      glossary: 0,
+      textPreserve: 0,
+      preReplacement: 0,
+      postReplacement: 0,
+      prompts: 0,
+      knowledge: 0,
+      files: 0,
+    };
+    const before_write = vi.fn(async () => () => undefined);
+    const apply_workspace = vi.fn<AgentWorkspacePort["apply_workspace"]>(
+      async (request_approval) => {
+        await request_approval?.({ summary, preview: null, risk: null });
+        return result;
+      },
+    );
     const tool = create_agent_workspace_apply_tool({
       workspace: { apply_workspace },
-      approval: { read_mode: () => "auto", wait_for_decision: vi.fn() },
+      approval: { before_write },
     });
     expect(() =>
       validateToolArguments(tool, {
@@ -21,6 +37,11 @@ describe("workspace_apply", () => {
       } as ToolCall),
     ).toThrow();
     expect((await tool.execute({}, ...agent_tool_call("apply"))).details).toEqual(result);
-    expect(apply_workspace).toHaveBeenCalledWith(undefined);
+    expect(apply_workspace).toHaveBeenCalledWith(expect.any(Function));
+    expect(before_write).toHaveBeenCalledWith(
+      "apply",
+      { summary, preview: null, risk: null },
+      undefined,
+    );
   });
 });

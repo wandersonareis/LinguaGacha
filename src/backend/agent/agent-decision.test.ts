@@ -90,6 +90,7 @@ describe("AgentDecisionCoordinator", () => {
         knowledge: 0,
         prompts: 0,
       },
+      null,
       undefined,
     );
     expect(() =>

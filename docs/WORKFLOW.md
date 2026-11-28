@@ -151,6 +151,8 @@ FFX 格式变化运行 `src/backend/ffx-format`；格式门面或来源发现接
 
 工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`；界面变化追加 `project-storage-setting-dialog.test.tsx`。
 
+写入审批预览或风险阈值变化运行 `src/backend/agent-write-preview`、`agent-service.test.ts`、`workspace/service.test.ts` 与 `agent-decision.test.tsx`。
+
 ## 🧪 平台与运行环境验证
 
 ### GUI、宿主与文件清理

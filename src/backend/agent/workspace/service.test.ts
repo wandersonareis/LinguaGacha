@@ -157,7 +157,9 @@ describe("AgentWorkspaceService", () => {
       rejected: [],
     });
     expect(approve).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ knowledge: 1, items: 1 }),
+      expect.objectContaining({
+        summary: expect.objectContaining({ knowledge: 1, items: 1 }),
+      }),
     );
     expect(fixture.write_store).toHaveBeenCalledOnce();
   });
@@ -205,7 +207,9 @@ describe("AgentWorkspaceService", () => {
       });
       const result = await fixture.service.apply_workspace(approve);
       expect(approve).toHaveBeenCalledWith(
-        expect.objectContaining({ files: operation === "none" ? 3 : 4 }),
+        expect.objectContaining({
+          summary: expect.objectContaining({ files: operation === "none" ? 3 : 4 }),
+        }),
       );
       expect(fixture.apply_file_changes).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1291,14 +1295,18 @@ describe("AgentWorkspaceService", () => {
       revisions: { items: 2, proofreading: 2, quality: 2, knowledge: 0, prompts: 2 },
     });
     expect(request_approval).toHaveBeenCalledWith({
-      items: 1,
-      glossary: 1,
-      textPreserve: 0,
-      preReplacement: 0,
-      postReplacement: 0,
-      files: 0,
-      knowledge: 0,
-      prompts: 1,
+      summary: {
+        items: 1,
+        glossary: 1,
+        textPreserve: 0,
+        preReplacement: 0,
+        postReplacement: 0,
+        files: 0,
+        knowledge: 0,
+        prompts: 1,
+      },
+      preview: expect.objectContaining({ total: 1 }),
+      risk: expect.objectContaining({ total: 1 }),
     });
     expect(fixture.write_store).toHaveBeenCalledWith(
       expect.objectContaining({

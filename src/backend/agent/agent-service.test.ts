@@ -3353,13 +3353,18 @@ describe("AgentService", () => {
       }),
       apply_workspace: vi.fn(async (request_approval) => {
         await request_approval?.({
-          items: 1,
-          glossary: 0,
-          textPreserve: 0,
-          preReplacement: 0,
-          postReplacement: 0,
-          files: 0,
-          prompts: 0,
+          summary: {
+            items: 1,
+            glossary: 0,
+            textPreserve: 0,
+            preReplacement: 0,
+            postReplacement: 0,
+            files: 0,
+            knowledge: 0,
+            prompts: 0,
+          },
+          preview: null,
+          risk: null,
         });
         await wait_for_held_tool();
         return { status: "applied" };
