@@ -7,13 +7,15 @@
   "type": "module",
   "main": "build/dev/dist-electron/index.js",
   "scripts": {
-    "build": "npm run typecheck && electron-vite build --config buildtools/vite/electron.vite.config.ts && npm run build:native && node buildtools/resources/build.mjs && electron-builder --config buildtools/builder/electron-builder.config.ts",
+    "build": "npm run typecheck && npm run build:plugins && electron-vite build --config buildtools/vite/electron.vite.config.ts && npm run build:native && node buildtools/resources/build.mjs && electron-builder --config buildtools/builder/electron-builder.config.ts",
     "build:native": "node buildtools/native/build-file-lock.mjs",
+    "build:plugins": "node buildtools/plugin/build.mjs",
     "check": "node ./buildtools/check/index.mjs",
-    "dev": "npm run build:native && node buildtools/resources/build.mjs --development && electron-vite dev --config buildtools/vite/electron.vite.config.ts",
+    "dev": "npm run build:native && npm run build:plugins && node buildtools/resources/build.mjs --development && electron-vite dev --config buildtools/vite/electron.vite.config.ts",
     "format": "node ./buildtools/format-related-files.mjs",
     "lint": "oxlint . && oxlint --react-plugin -A all -D react/only-export-components src/frontend",
     "postinstall": "install-electron",
+    "pretest": "npm run build:plugins",
     "test": "vitest run --config buildtools/vitest/vitest.config.ts",
     "typecheck": "tsrs -b --fast false"
   },

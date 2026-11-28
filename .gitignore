@@ -34,6 +34,9 @@ __pycache__
 # Native
 /native/file-lock/build
 
+# Generated plugins
+/builtin/plugins/
+
 # app
 /log
 /tmp
