@@ -1,4 +1,4 @@
-import { AGENT_PENDING_WRITE_SUMMARY_FIELDS } from "@shared/agent";
+import { AGENT_PENDING_WRITE_SUMMARY_FIELDS, type AgentPendingWritePreview } from "@shared/agent";
 import { AgentTimelineStore } from "./agent-timeline-store";
 export type { AgentTimelineSlice } from "./agent-timeline-store";
 import { AppError } from "@shared/error";
@@ -1358,7 +1358,91 @@ function normalize_pending_decision(value: unknown): AgentPendingDecision | null
     summary[field] = count;
   }
   if (Object.values(summary).every((count) => count === 0)) return undefined;
-  return { kind: "write_approval", id, summary };
+  const preview = normalize_write_preview(value["preview"]);
+  return {
+    kind: "write_approval",
+    id,
+    summary,
+    ...(preview === null ? {} : { preview }),
+  };
+}
+
+/** 预览只用于展示；字段不合法时整块丢弃，授权仍按摘要进行。 */
+function normalize_write_preview(value: unknown): AgentPendingWritePreview | null {
+  if (!is_json_record(value)) return null;
+  const total = read_preview_count(value["total"]);
+  const file_total = read_preview_count(value["file_total"]);
+  const distinct_dst = read_preview_count(value["distinct_dst"]);
+  const noop = read_preview_count(value["noop"]);
+  const empty = read_preview_count(value["empty"]);
+  if (
+    total === null ||
+    file_total === null ||
+    distinct_dst === null ||
+    noop === null ||
+    empty === null
+  )
+    return null;
+  const files = Array.isArray(value["files"]) ? value["files"] : [];
+  const sample = Array.isArray(value["sample"]) ? value["sample"] : [];
+  return {
+    total,
+    file_total,
+    distinct_dst,
+    noop,
+    empty,
+    files: files.flatMap((entry) => {
+      if (!is_json_record(entry) || typeof entry["path"] !== "string") return [];
+      const count = read_preview_count(entry["count"]);
+      return count === null ? [] : [{ path: entry["path"], count }];
+    }),
+    sample: sample.flatMap((entry) => {
+      if (
+        !is_json_record(entry) ||
+        !Number.isSafeInteger(entry["item_id"]) ||
+        typeof entry["file_path"] !== "string" ||
+        typeof entry["src"] !== "string" ||
+        typeof entry["before"] !== "string" ||
+        typeof entry["after"] !== "string"
+      )
+        return [];
+      return [
+        {
+          item_id: entry["item_id"] as number,
+          file_path: entry["file_path"],
+          src: entry["src"],
+          before: entry["before"],
+          after: entry["after"],
+        },
+      ];
+    }),
+    top_dst: normalize_top_dst(value["top_dst"]),
+    cumulative: normalize_cumulative(value["cumulative"]),
+    truncated: value["truncated"] === true,
+  };
+}
+
+function normalize_cumulative(value: unknown): AgentPendingWritePreview["cumulative"] {
+  if (!is_json_record(value)) return null;
+  const total = read_preview_count(value["total"]);
+  const same_dst = read_preview_count(value["same_dst"]);
+  if (total === null || same_dst === null) return null;
+  return {
+    total,
+    same_dst,
+    top_dst: normalize_top_dst(value["top_dst"]),
+    risky: value["risky"] === true,
+  };
+}
+
+function normalize_top_dst(value: unknown): Readonly<{ text: string; count: number }> | null {
+  if (!is_json_record(value) || typeof value["text"] !== "string") return null;
+  const count = read_preview_count(value["count"]);
+  return count === null ? null : { text: value["text"], count };
+}
+
+function read_preview_count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 /** 问题投影复核选项数量、文本与身份唯一性。 */

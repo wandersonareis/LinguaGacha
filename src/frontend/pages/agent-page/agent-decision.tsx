@@ -12,6 +12,7 @@ import {
 import { ArrowRight, CircleQuestionMark, X } from "lucide-react";
 import type {
   AgentPendingDecision,
+  AgentPendingWritePreview,
   AgentPendingWriteSummary,
   AgentQuestionResponse,
   AgentWriteApprovalDecision,
@@ -62,6 +63,7 @@ const WRITE_DECISIONS = [
 ] as const satisfies readonly (readonly [AgentWriteApprovalDecision, LocaleKey])[];
 
 type QuestionDecision = Extract<AgentPendingDecision, { kind: "question" }>;
+type WriteDecision = Extract<AgentPendingDecision, { kind: "write_approval" }>;
 
 const OPEN_OVERLAY_SELECTOR =
   ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]):not([data-closed])';
@@ -150,6 +152,7 @@ export function AgentDecision({
         />
       ) : (
         <AgentWriteOptions
+          decision={decision}
           countdown={current_countdown}
           on_resolve={actions.resolveWriteApproval}
         />
@@ -247,22 +250,26 @@ function AgentQuestionOptions(props: {
 
 /** 审批选项提交当前批次的裁决，倒计时只标记默认选项。 */
 function AgentWriteOptions(props: {
+  decision: WriteDecision;
   countdown: AgentDecisionCountdownSnapshot;
   on_resolve: (decision: AgentWriteApprovalDecision) => void;
 }): JSX.Element {
   const { t } = useI18n();
 
   return (
-    <div className="agent-decision__options">
-      {WRITE_DECISIONS.map(([value, key], index) => (
-        <AgentDecisionAction
-          key={value}
-          ordinal={index + 1}
-          label={t(key)}
-          countdown={value === AGENT_WRITE_APPROVAL_DEFAULT ? props.countdown : null}
-          onClick={() => props.on_resolve(value)}
-        />
-      ))}
+    <div className="agent-write-approval">
+      <AgentWritePreview preview={props.decision.preview ?? null} />
+      <div className="agent-decision__options">
+        {WRITE_DECISIONS.map(([value, key], index) => (
+          <AgentDecisionAction
+            key={value}
+            ordinal={index + 1}
+            label={t(key)}
+            countdown={value === AGENT_WRITE_APPROVAL_DEFAULT ? props.countdown : null}
+            onClick={() => props.on_resolve(value)}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -422,6 +429,88 @@ function AgentWriteSummary(props: { summary: AgentPendingWriteSummary }): JSX.El
         );
       })}
     </ul>
+  );
+}
+
+/** 审批前展示有界样本、重复译文和本轮累计风险；完整清单留在工作区。 */
+function AgentWritePreview(props: {
+  preview: AgentPendingWritePreview | null;
+}): JSX.Element | null {
+  const { locale, t } = useI18n();
+  const preview = props.preview;
+  if (preview === null) return null;
+  const cumulative = preview.cumulative;
+  return (
+    <section className="agent-write-preview" aria-label={t("agent_page.approval.preview.title")}>
+      <div className="agent-write-preview__heading">
+        <strong>{t("agent_page.approval.preview.title")}</strong>
+        <span>
+          {t("agent_page.approval.preview.total", { COUNT: preview.total.toLocaleString(locale) })}
+        </span>
+      </div>
+      <p className="agent-write-preview__stats">
+        <span>{t("agent_page.approval.preview.files", { COUNT: String(preview.file_total) })}</span>
+        <span>
+          {t("agent_page.approval.preview.distinct", { COUNT: String(preview.distinct_dst) })}
+        </span>
+        {preview.noop > 0 ? (
+          <span>{t("agent_page.approval.preview.noop", { COUNT: String(preview.noop) })}</span>
+        ) : null}
+        {preview.empty > 0 ? (
+          <span>{t("agent_page.approval.preview.empty", { COUNT: String(preview.empty) })}</span>
+        ) : null}
+      </p>
+      {preview.top_dst !== null && preview.top_dst.count > 1 ? (
+        <p className="agent-write-preview__top">
+          {t("agent_page.approval.preview.top", {
+            TEXT: preview.top_dst.text,
+            COUNT: String(preview.top_dst.count),
+          })}
+        </p>
+      ) : null}
+      <ul className="agent-write-preview__samples">
+        {preview.sample.map((sample) => (
+          <li key={sample.item_id}>
+            <span className="agent-write-preview__file" title={sample.file_path}>
+              {sample.file_path}
+            </span>
+            <span className="agent-write-preview__src" title={sample.src}>
+              {sample.src}
+            </span>
+            <span className="agent-write-preview__change">
+              <span className="agent-write-preview__before" title={sample.before}>
+                {sample.before === "" ? "—" : sample.before}
+              </span>
+              <span aria-hidden="true">→</span>
+              <span className="agent-write-preview__after" title={sample.after}>
+                {sample.after === "" ? "—" : sample.after}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {preview.truncated ? (
+        <p className="agent-write-preview__truncated">
+          {t("agent_page.approval.preview.truncated", { COUNT: String(preview.sample.length) })}
+        </p>
+      ) : null}
+      {cumulative?.risky === true ? (
+        <div className="agent-write-preview__risk" role="note">
+          <strong>{t("agent_page.approval.cumulative.title")}</strong>
+          <p>
+            {t("agent_page.approval.cumulative.total", {
+              COUNT: cumulative.total.toLocaleString(locale),
+            })}
+          </p>
+          <p>
+            {t("agent_page.approval.cumulative.same", {
+              COUNT: cumulative.same_dst.toLocaleString(locale),
+            })}
+          </p>
+          <p>{t("agent_page.approval.cumulative.warning")}</p>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

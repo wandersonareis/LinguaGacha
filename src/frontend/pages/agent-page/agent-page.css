@@ -1444,6 +1444,145 @@
   font-variant-numeric: tabular-nums;
 }
 
+.agent-write-approval {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-write-preview {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-button);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  font-size: var(--ui-font-size-12);
+}
+
+.agent-write-preview__heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-write-preview__heading strong {
+  font-weight: 600;
+}
+
+.agent-write-preview__heading span {
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-11);
+}
+
+.agent-write-preview__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 0;
+  color: var(--muted-foreground);
+}
+
+.agent-write-preview__stats span {
+  white-space: nowrap;
+}
+
+.agent-write-preview__top {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-write-preview__samples {
+  display: flex;
+  max-height: 180px;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.agent-write-preview__samples li {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+}
+
+.agent-write-preview__samples li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.agent-write-preview__file,
+.agent-write-preview__src,
+.agent-write-preview__before,
+.agent-write-preview__after {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-write-preview__file {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--ui-font-size-11);
+}
+
+.agent-write-preview__src {
+  color: var(--muted-foreground);
+}
+
+.agent-write-preview__change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px;
+}
+
+.agent-write-preview__before {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+.agent-write-preview__after {
+  color: var(--primary);
+}
+
+.agent-write-preview__truncated {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-11);
+}
+
+.agent-write-preview__risk {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--destructive) 45%, transparent);
+}
+
+.agent-write-preview__risk strong {
+  color: var(--destructive);
+  font-weight: 600;
+}
+
+.agent-write-preview__risk p {
+  margin: 0;
+  font-size: var(--ui-font-size-11);
+}
+
 .agent-decision__prompt:focus {
   outline: none;
 }

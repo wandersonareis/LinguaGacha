@@ -185,6 +185,52 @@ describe("AgentDecision", () => {
     expect(on_resolve_write_approval).toHaveBeenCalledWith("allow_once");
   });
 
+  it("写入审批展示有界预览和本轮累计风险", async () => {
+    const decision: AgentPendingDecision = {
+      ...write_decision(),
+      preview: {
+        total: 12,
+        file_total: 2,
+        files: [
+          { path: "a.po", count: 8 },
+          { path: "b.po", count: 4 },
+        ],
+        distinct_dst: 1,
+        top_dst: { text: "Same text", count: 12 },
+        sample: [
+          {
+            item_id: 1,
+            file_path: "a.po",
+            src: "source 1",
+            before: "old 1",
+            after: "Same text",
+          },
+        ],
+        noop: 1,
+        empty: 2,
+        truncated: true,
+        cumulative: {
+          total: 120,
+          same_dst: 120,
+          top_dst: { text: "Same text", count: 120 },
+          risky: true,
+        },
+      },
+    };
+    await render_decision(root, decision);
+
+    const preview = container.querySelector(".agent-write-preview")!;
+    expect(preview.textContent).toContain("agent_page.approval.preview.title");
+    expect(preview.textContent).toContain("agent_page.approval.preview.total:12");
+    expect(preview.textContent).toContain("agent_page.approval.preview.noop:1");
+    expect(preview.textContent).toContain("agent_page.approval.preview.empty:2");
+    expect(preview.textContent).toContain("source 1");
+    expect(preview.textContent).toContain("old 1");
+    expect(preview.textContent).toContain("Same text");
+    expect(preview.textContent).toContain("agent_page.approval.cumulative.warning");
+    expect(container.querySelector(".agent-write-preview__risk")).not.toBeNull();
+  });
+
   it("默认选项打开的提示随倒计时更新", async () => {
     vi.useFakeTimers();
     const decision = question_decision();
