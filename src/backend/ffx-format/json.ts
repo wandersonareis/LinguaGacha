@@ -113,13 +113,7 @@ export function read_ffx_json(data: unknown, rel_path: string): FfxItem[] {
 }
 
 /** Atualiza as traduções do JSON original, preservando o restante do arquivo. */
-export async function write_ffx_json(
-  items: readonly FfxItem[],
-  rel_path: string,
-  translated_path: string,
-  original_text: string,
-  ports: FfxFormatPorts,
-): Promise<void> {
+export function render_ffx_json(items: readonly FfxItem[], original_text: string): string {
   const originalData = FfxJsonTool.parseStrict(original_text) as Record<string, unknown>;
 
   for (const item of items) {
@@ -159,8 +153,16 @@ export async function write_ffx_json(
     }
   }
 
-  await ports.write_text(
-    `${translated_path}/${rel_path}`,
-    FfxJsonTool.stringifyStrict(originalData, { indent: 2 }),
-  );
+  return FfxJsonTool.stringifyStrict(originalData, { indent: 2 });
+}
+
+/** Grava o JSON no diretório de tradução; o plugin usa render_ffx_json. */
+export async function write_ffx_json(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original_text: string,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_json(items, original_text));
 }

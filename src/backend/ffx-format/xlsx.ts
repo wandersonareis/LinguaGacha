@@ -140,17 +140,14 @@ export async function read_ffx_xlsx(content: Uint8Array, rel_path: string): Prom
   return items;
 }
 
-/** Atualiza as células do XLSX original, preservando o restante da planilha. */
-export async function write_ffx_xlsx(
+/** Renderiza o XLSX preservando o restante da planilha; o plugin devolve estes bytes. */
+export async function render_ffx_xlsx(
   items: readonly FfxItem[],
-  rel_path: string,
-  translated_path: string,
   original: Uint8Array,
-  ports: FfxFormatPorts,
-): Promise<void> {
+): Promise<Uint8Array> {
   const workbook = await read_workbook(new Uint8Array(original));
   const sheet = workbook.worksheets[0];
-  if (!sheet) return;
+  if (!sheet) return new Uint8Array(original);
 
   for (const item of items) {
     const translation = read_ffx_translation(item);
@@ -181,8 +178,21 @@ export async function write_ffx_xlsx(
     }
   }
 
+  const buffer = await workbook.xlsx.writeBuffer();
+  if (buffer === undefined) throw new Error("ExcelJS returned no workbook bytes.");
+  return new Uint8Array(buffer as ArrayBuffer);
+}
+
+/** Grava o XLSX no diretório de tradução; o plugin usa render_ffx_xlsx. */
+export async function write_ffx_xlsx(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original: Uint8Array,
+  ports: FfxFormatPorts,
+): Promise<void> {
   await ports.write_binary(
     path.join(translated_path, rel_path),
-    new Uint8Array((await workbook.xlsx.writeBuffer()) as ArrayBuffer),
+    await render_ffx_xlsx(items, original),
   );
 }

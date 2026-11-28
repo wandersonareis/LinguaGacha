@@ -59,13 +59,11 @@ export function read_ffx_strings(
 }
 
 /** Escreve o arquivo, preservando a versão de cada bloco. */
-export async function write_ffx_strings(
+export function render_ffx_strings(
   items: readonly FfxItem[],
   rel_path: string,
-  translated_path: string,
-  ports: FfxFormatPorts,
   options: StringsFormatOptions = {},
-): Promise<void> {
+): string {
   const allowV1 = options.allow_v1 ?? STRINGS_V1_ENABLED;
   const groups = new Map<string, { metadata: StringsMetadata; rows: StringsWriteRow[] }>();
 
@@ -103,5 +101,19 @@ export async function write_ffx_strings(
     );
   }
 
-  await ports.write_text(`${translated_path}/${rel_path}`, lines.join("\n"));
+  return lines.join("\n");
+}
+
+/** Grava o arquivo Strings no diretório de tradução; o plugin usa render_ffx_strings. */
+export async function write_ffx_strings(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  ports: FfxFormatPorts,
+  options: StringsFormatOptions = {},
+): Promise<void> {
+  await ports.write_text(
+    `${translated_path}/${rel_path}`,
+    render_ffx_strings(items, rel_path, options),
+  );
 }

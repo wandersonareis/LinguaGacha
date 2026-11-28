@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { spreadsheet_fixture } from "../../test/spreadsheet-fixture";
-import { FFXFormat } from "./ffx-format";
+import { FFXFormat } from "./format";
 import type { FfxFormatPorts } from "./ports";
 import { create_ffx_item } from "./types";
 

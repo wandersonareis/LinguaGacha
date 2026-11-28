@@ -133,12 +133,7 @@ export function read_ffx_csv(text: string, rel_path: string): FfxItem[] {
 }
 
 /** Escreve uma linha por item traduzido no formato atual de 10 colunas. */
-export async function write_ffx_csv(
-  items: readonly FfxItem[],
-  rel_path: string,
-  translated_path: string,
-  ports: FfxFormatPorts,
-): Promise<void> {
+export function render_ffx_csv(items: readonly FfxItem[]): string {
   const lines: string[] = [FFX_CSV_HEADER.join(",")];
 
   for (const item of items) {
@@ -165,7 +160,17 @@ export async function write_ffx_csv(
     lines.push(record.join(","));
   }
 
-  await ports.write_text(`${translated_path}/${rel_path}`, lines.join("\n"));
+  return lines.join("\n");
+}
+
+/** Grava o CSV no diretório de tradução; o plugin usa render_ffx_csv. */
+export async function write_ffx_csv(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_csv(items));
 }
 
 /** Decompõe uma linha CSV respeitando aspas RFC 4180. */

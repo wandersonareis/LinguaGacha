@@ -16,7 +16,6 @@ import { spreadsheet_fixture } from "../../test/spreadsheet-fixture";
 import { describe, expect, it, vi } from "vitest";
 
 import { NativeFs } from "../../native/native-fs";
-import { create_item } from "../../domain/item";
 import { write_zip } from "../../test/zip-fixture";
 import { FileFormatService } from "./file-format-service";
 import { create_renpy_fixture, compiled_fixture, extract_fixture } from "../../test/renpy-fixture";
@@ -205,93 +204,6 @@ describe("FileFormatService", () => {
     await expect(
       service.parse_asset("broken.json", Buffer.from("{"), "MESSAGEJSON"),
     ).rejects.toThrow(SyntaxError);
-  });
-
-  it("FFX Resources 按内容识别 JSON/CSV/XLSX/Strings/PO，并沿用已保存身份", async () => {
-    const service = create_service();
-    const json = Buffer.from(
-      JSON.stringify({
-        battle: {
-          metadata: { key: "battle" },
-          rows: [{ index: 0, hash: { us: "$a" }, text: { us: "Potion", pt: "Poção" } }],
-        },
-      }),
-    );
-    expect(await service.parse_asset("resources.json", json)).toMatchObject({
-      file_type: "FFX_JSON",
-      items: [{ src: "Potion", file_type: "FFX_JSON", tag: "battle" }],
-    });
-    expect(await service.parse_asset("saved.json", json, "FFX_JSON")).toMatchObject({
-      file_type: "FFX_JSON",
-    });
-    expect(
-      await service.parse_asset(
-        "resources.csv",
-        Buffer.from(
-          [
-            "key,id,name,index,lang,hash,text,divergent",
-            "battle,1,Potion,0,us,abc,Potion,false",
-            "battle,1,Potion,0,pt,def,Poção,false",
-          ].join("\n"),
-        ),
-      ),
-    ).toMatchObject({ file_type: "FFX_CSV", items: [{ src: "Potion" }] });
-    expect(
-      await service.parse_asset(
-        "resources.strings",
-        Buffer.from("/*key=battle row_count=1*/\nbattle:0:us║$abc = Potion"),
-      ),
-    ).toMatchObject({ file_type: "FFX_STRINGS", items: [{ src: "Potion" }] });
-    expect(
-      await service.parse_asset(
-        "battle.po",
-        Buffer.from(
-          [
-            'msgid ""',
-            'msgstr ""',
-            "",
-            "#: ffx/battle/btl/bika00_10/bika00_10.bin:0",
-            'msgctxt "bika00_10|0"',
-            'msgid "Whew!"',
-            'msgstr "Uau!"',
-          ].join("\n"),
-        ),
-      ),
-    ).toMatchObject({ file_type: "FFX_PO", items: [{ src: "Whew!", dst: "" }] });
-  });
-
-  it("FFX 条目按原资产写回译文目录", async () => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-ffx-write-"));
-    const native = new NativeFs();
-    const service = new FileFormatService(
-      new GameDirectoryOperations(native),
-      { target_language: "ZH" },
-      native,
-    );
-    const original = Buffer.from("/*key=battle row_count=1*/\nbattle:0:us║$abc = Potion");
-    await service.write_items(
-      [
-        create_item({
-          src: "Potion",
-          dst: "Poção",
-          status: "PROCESSED",
-          file_type: "FFX_STRINGS",
-          file_path: "resources.strings",
-          tag: "battle",
-          row: 0,
-          extra_field: JSON.stringify({
-            ffx_key: "battle",
-            ffx_translations: { us: { text: "Potion", hash: "abc" } },
-          }),
-        }),
-      ],
-      {
-        paths: { translated_path: temp.path, bilingual_path: temp.path },
-        source_files: [{ path: "resources.strings", file_type: "FFX_STRINGS" }],
-        asset_reader: () => original,
-      },
-    );
-    expect(fs.readFileSync(path.join(temp.path, "resources.strings"), "utf8")).toContain("Poção");
   });
 
   it("游戏独占输出目录，整批导出在首次写入前拒绝目录内的普通资产", async () => {

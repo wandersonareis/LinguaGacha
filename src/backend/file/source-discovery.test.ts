@@ -137,18 +137,6 @@ it("目录识别失败不会去重掉显式选择的正常散装入口", async (
   expect(entries[1]!.source_path).toBe(selected);
 });
 
-it("FFX 扩展名进入普通来源发现", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-ffx-"));
-  const native = new NativeFs();
-  for (const name of ["a.csv", "b.strings", "c.po"])
-    native.write_file_sync(path.join(temp.path, name), "x");
-  expect(
-    (await discover_sources([temp.path], native))
-      .map((entry) => path.basename(entry.rel_path))
-      .sort(),
-  ).toEqual(["a.csv", "b.strings", "c.po"]);
-});
-
 it("发现目录保留入口名称和文件名空格，过滤空输入并去重", async () => {
   using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-discovery-"));
   const left_dir = path.join(temp_dir.path, "left");

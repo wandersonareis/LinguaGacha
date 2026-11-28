@@ -149,6 +149,8 @@ npm test -- --project renderer <测试文件路径...>
 
 FFX 格式变化运行 `src/backend/ffx-format`；格式门面或来源发现接入变化追加对应文件测试。
 
+格式插件变化运行 `src/backend/plugin`，并先执行 `npm run build:plugins`；宿主隔离、清单或写回变化追加 FFX 插件集成测试与安全测试。
+
 工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`；界面变化追加 `project-storage-setting-dialog.test.tsx`。
 
 写入审批预览或风险阈值变化运行 `src/backend/agent-write-preview`、`agent-service.test.ts`、`workspace/service.test.ts` 与 `agent-decision.test.tsx`。

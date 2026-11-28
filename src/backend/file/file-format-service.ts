@@ -31,7 +31,8 @@ import {
 import path from "node:path";
 
 import { create_item, type Item, type ItemFileType, type ItemStatus } from "../../domain/item";
-import { FFXFormat } from "../ffx-format";
+import type { FormatPluginService, DiscoveredPlugin } from "../plugin";
+import type { PluginItem } from "../plugin/protocol";
 import { ASSFormat } from "./subtitle/ass-ssa-format";
 import { KVJSONFormat } from "./kvjson/kvjson-format";
 import { MDV2Format } from "./markdown/md-v2-format";
@@ -65,6 +66,7 @@ export class FileFormatService {
   }
 
   private readonly native_fs: NativeFs; // 文件发现与字幕写入复用的磁盘入口
+  private readonly target_language: string;
   // 格式处理器随服务实例固定，解析与写回始终复用同一组配置。
   private readonly image = new ImageFormat();
   private readonly generic = new GenericFormat();
@@ -81,7 +83,6 @@ export class FileFormatService {
   private readonly trans: TRANSFormat;
   private readonly renpy_rpy: RenpyRpyFormat;
   private readonly epub: EPUBFormat;
-  private readonly ffx: FFXFormat;
   private readonly games: Record<GameFileType, GameFormat>;
 
   /**
@@ -92,8 +93,10 @@ export class FileFormatService {
     config: FileFormatServiceConfig,
     native_fs: NativeFs = default_native_fs,
     private readonly game_prepare_execution?: GamePrepareExecution,
+    private readonly plugin_service?: FormatPluginService,
   ) {
     this.native_fs = native_fs;
+    this.target_language = config.target_language;
     this.games = Object.fromEntries(
       Object.entries(GAME_ENGINES).map(([type, engine]) => [
         type,
@@ -112,11 +115,6 @@ export class FileFormatService {
     this.trans = new TRANSFormat();
     this.renpy_rpy = new RenpyRpyFormat();
     this.epub = new EPUBFormat(config);
-    this.ffx = new FFXFormat(config.target_language, {
-      decode_text: decode_text_content,
-      write_text: (file_path, content) => this.native_fs.write_file(file_path, content),
-      write_binary: (file_path, content) => this.native_fs.write_file(file_path, content),
-    });
   }
 
   /**
@@ -138,21 +136,10 @@ export class FileFormatService {
       (file_type === "NONE" ? undefined : file_type) ??
       SOURCE_FILE_TYPES.get(extension) ??
       undefined;
-    // FFX Resources：已保存身份或扩展名直接分发；JSON/XLSX 在内容识别处再尝试。
-    if (
-      type === "FFX_JSON" ||
-      type === "FFX_CSV" ||
-      type === "FFX_XLSX" ||
-      type === "FFX_STRINGS" ||
-      type === "FFX_PO" ||
-      (type === undefined &&
-        (extension === ".csv" || extension === ".strings" || extension === ".po"))
-    ) {
-      return await this.read_ffx(content, rel_path);
-    }
-    if (type === undefined && extension === ".json") {
-      const ffx = await this.read_ffx(content, rel_path);
-      if (ffx.file_type !== "NONE") return ffx;
+    // 插件优先：已保存身份、独占扩展名或内容识别都在宿主侧隔离执行。
+    if (this.plugin_service !== undefined) {
+      const plugin = await this.plugin_for_asset(file_type, rel_path, content);
+      if (plugin !== undefined) return await this.read_plugin_asset(plugin, rel_path, content);
     }
     if (
       type === "KVJSON" ||
@@ -184,10 +171,6 @@ export class FileFormatService {
     }
     if (type === "TRANS")
       return { file_type: type, ...this.trans.read_from_stream(content, rel_path) };
-    if (type === undefined && extension === ".xlsx") {
-      const ffx = await this.read_ffx(content, rel_path);
-      if (ffx.file_type !== "NONE") return ffx;
-    }
     if (type === "XLSX" || type === "WOLFXLSX" || (type === undefined && extension === ".xlsx"))
       return {
         ...(await this.xlsx.read_asset(
@@ -218,12 +201,37 @@ export class FileFormatService {
     };
   }
 
-  /** FFX 模块只产出自身条目形状，工程边界统一补齐身份和状态。 */
-  private async read_ffx(content: Uint8Array, rel_path: string): Promise<FileFormatReadResult> {
-    const result = await this.ffx.read_from_stream(content, rel_path);
+  /** 已保存身份优先；新来源按内容识别顺序尝试，再回退独占扩展名。 */
+  private async plugin_for_asset(
+    file_type: string | undefined,
+    rel_path: string,
+    content: Uint8Array,
+  ): Promise<DiscoveredPlugin | undefined> {
+    const service = this.plugin_service;
+    if (service === undefined) return undefined;
+    if (file_type !== undefined && file_type !== "NONE")
+      return service.plugin_for_file_type(file_type);
+    const extension = path.extname(rel_path).toLowerCase();
+    for (const plugin of service.content_plugins(extension)) {
+      const supervisor = service.supervisor(plugin, this.target_language);
+      if (await supervisor.detect(rel_path, content)) return plugin;
+    }
+    return service.plugin_for_extension(extension);
+  }
+
+  /** 插件条目补齐工程身份；文件级格式身份由插件清单校验后决定。 */
+  private async read_plugin_asset(
+    plugin: DiscoveredPlugin,
+    rel_path: string,
+    content: Uint8Array,
+  ): Promise<FileFormatReadResult> {
+    const service = this.plugin_service!;
+    const result = await service.supervisor(plugin, this.target_language).read(rel_path, content);
     return {
       file_type: result.file_type as ItemFileType,
-      items: result.items.map((item) => create_item(item)),
+      items: result.items.map((item) =>
+        create_item({ ...item, file_type: result.file_type, file_path: rel_path }),
+      ),
     };
   }
 
@@ -251,7 +259,12 @@ export class FileFormatService {
     orders?: readonly GodotPackOrder[],
   ): Promise<DiscoveredSource[]> {
     return this.apply_godot_orders(
-      await discover_sources(source_paths, this.native_fs, signal),
+      await discover_sources(
+        source_paths,
+        this.native_fs,
+        signal,
+        this.plugin_service?.known_extensions() ?? [],
+      ),
       orders,
     );
   }
@@ -533,13 +546,58 @@ export class FileFormatService {
         }
       }
     }
-    await this.ffx.write_to_path(items, paths, asset_reader);
+    await this.write_plugins(items, context);
     await this.xlsx.write_to_path(items, paths, asset_reader);
     await this.trans.write_to_path(items, paths, asset_reader);
     await this.renpy_rpy.write_to_path(items, paths, asset_reader);
     await this.epub.write_to_path(items, paths, asset_reader);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Game assets could not be exported");
+  }
+
+  /** 插件写回与内置格式共用目标目录，失败进入统一聚合错误。 */
+  private async write_plugins(
+    items: Item[],
+    context: FileFormatServiceWriteContext,
+  ): Promise<void> {
+    const service = this.plugin_service;
+    if (service === undefined) return;
+    const grouped = new Map<DiscoveredPlugin, Map<string, Item[]>>();
+    for (const item of items) {
+      const plugin = service.plugin_for_file_type(item.file_type);
+      if (plugin === undefined) continue;
+      const files = grouped.get(plugin) ?? new Map<string, Item[]>();
+      const group = files.get(item.file_path) ?? [];
+      group.push(item);
+      files.set(item.file_path, group);
+      grouped.set(plugin, files);
+    }
+    for (const [plugin, files] of grouped) {
+      const supervisor = service.supervisor(plugin, this.target_language);
+      for (const [rel_path, group] of files) {
+        const asset = await context.asset_reader(rel_path);
+        if (asset === null) {
+          throw new AppError("file.not_found", { public_details: { file: rel_path } });
+        }
+        const written = await supervisor.write(
+          rel_path,
+          group.map(to_plugin_item),
+          new Uint8Array(asset),
+        );
+        if (written.translated !== undefined) {
+          await this.native_fs.write_file(
+            path.join(context.paths.translated_path, rel_path),
+            written.translated,
+          );
+        }
+        if (written.bilingual !== undefined) {
+          await this.native_fs.write_file(
+            path.join(context.paths.bilingual_path, rel_path),
+            written.bilingual,
+          );
+        }
+      }
+    }
   }
 
   /** 资产集合驱动 MESSAGEJSON 导出，零条目文件也完整保留源结构。 */
@@ -612,4 +670,19 @@ export class FileFormatService {
         return null;
     }
   }
+}
+
+/** 插件只接收公开业务字段；工程身份与目标路径由宿主在边界补齐。 */
+function to_plugin_item(item: Item): PluginItem {
+  return {
+    src: item.src,
+    dst: item.dst,
+    name_src: item.name_src,
+    name_dst: item.name_dst,
+    extra_field: item.extra_field,
+    tag: item.tag,
+    row: item.row,
+    file_type: item.file_type,
+    status: item.status,
+  };
 }

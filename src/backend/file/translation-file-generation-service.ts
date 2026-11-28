@@ -15,6 +15,7 @@ import type { ProjectDatabase } from "../database/database-operations";
 import type { LogWriter } from "../log/log-manager";
 import { AppSettingService } from "../app/app-setting-service";
 import { FileFormatService } from "./file-format-service";
+import type { FormatPluginService } from "../plugin";
 import { type Item, create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
@@ -59,6 +60,7 @@ export class TranslationFileGenerationService {
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
     private readonly log_manager?: Pick<LogWriter, "info" | "warning" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
+    private readonly plugin_service?: FormatPluginService, // 格式插件的隔离宿主
   ) {}
 
   /**
@@ -270,6 +272,8 @@ export class TranslationFileGenerationService {
       this.game_directory_operations,
       { target_language: config.target_language },
       this.native_fs,
+      undefined,
+      this.plugin_service,
     );
     await format_service.write_items(
       items,

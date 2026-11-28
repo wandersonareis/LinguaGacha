@@ -12,6 +12,8 @@ import {
   ProjectBackupAdapter,
   type ProjectBackupReason,
 } from "../project-backup/project-backup-adapter";
+import { FormatPluginService } from "../plugin";
+import { SOURCE_FILE_TYPES } from "../file/source-discovery";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
@@ -87,6 +89,13 @@ export interface BackendServicesOptions {
   projectBackupIntervalHours?: number; // 定时备份间隔，默认 6 小时
   projectBackupLimit?: number; // 普通备份保留数量，默认 20
   projectBackupDirectory?: string; // 自定义备份根目录，默认 userdata/backups/projects
+
+  pluginHostEntry?: string; // 已构建的插件宿主；缺省时尝试 builtin/plugins/plugin-host.mjs
+  pluginRoots?: readonly string[]; // 内置与用户插件根，按顺序优先
+  pluginStatePath?: string; // 插件启停状态文件
+  pluginNodeExecutable?: string; // 宿主进程可执行文件
+  pluginNodeArguments?: readonly string[]; // 权限与内存参数
+  pluginHardening?: boolean; // 默认启用 Node 权限模型
 }
 
 export interface BackendAppServices {
@@ -159,6 +168,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly model: ModelService;
   public readonly logManager: LogManager;
   public readonly projectBackups: ProjectBackupAdapter; // 独立备份模块的薄适配层
+  public readonly formatPlugins: FormatPluginService | null; // 格式插件隔离宿主
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
 
   public constructor(private readonly options: BackendServicesOptions) {
@@ -184,6 +194,33 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         ? {}
         : { root_directory: options.projectBackupDirectory }),
     });
+    const builtin_plugins = path.join(paths.get_builtin_root(), "plugins");
+    const plugin_host_entry =
+      options.pluginHostEntry ?? path.join(builtin_plugins, "plugin-host.mjs");
+    this.formatPlugins = default_native_fs.exists(plugin_host_entry)
+      ? new FormatPluginService({
+          plugins_roots: options.pluginRoots ?? [
+            builtin_plugins,
+            paths.get_user_data_path("plugins"),
+          ],
+          state_path: options.pluginStatePath ?? paths.get_user_data_path("plugins.json"),
+          host_entry: plugin_host_entry,
+          node_executable: options.pluginNodeExecutable ?? process.execPath,
+          ...(options.pluginNodeArguments === undefined
+            ? {}
+            : { node_arguments: options.pluginNodeArguments }),
+          ...(process.versions.electron === undefined
+            ? {}
+            : { node_env: { ELECTRON_RUN_AS_NODE: "1" } }),
+          hardening: options.pluginHardening ?? true,
+          log: (line) =>
+            this.logManager.info(line, {
+              source: "format-plugin",
+              targets: { console: false },
+            }),
+          reserved_extensions: [...SOURCE_FILE_TYPES.keys()],
+        })
+      : null;
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
@@ -212,6 +249,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.logManager,
       undefined,
       this.game_prepare_worker.run,
+      this.formatPlugins ?? undefined,
     );
     this.translationTransfer = new ProjectTranslationTransferService(
       database,
@@ -703,6 +741,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         project_path,
         openOutputFolder,
         project_log,
+        undefined,
+        this.formatPlugins ?? undefined,
       ),
       batchTasks: tasks,
       batchRequests: new BatchRequestService(
@@ -845,6 +885,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.planning_worker_pool.dispose(),
       this.compute_worker_client.dispose(),
       this.game_prepare_worker.dispose(),
+      this.formatPlugins?.dispose() ?? Promise.resolve(),
     ]);
     for (const result of worker_results) {
       if (result.status === "rejected") {

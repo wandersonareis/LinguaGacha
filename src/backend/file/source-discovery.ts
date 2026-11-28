@@ -29,9 +29,6 @@ export const SOURCE_FILE_TYPES: ReadonlyMap<string, ItemFileType | null> = new M
   [".image", "IMAGE"],
   [".json", null],
   [".xlsx", null],
-  [".csv", null],
-  [".strings", null],
-  [".po", null],
 ]);
 
 /** 显式选择检查候选祖先，递归扫描只检查当前目录，按保留名称停止下探。 */
@@ -131,9 +128,14 @@ export async function discover_sources(
   source_paths: readonly string[],
   fs: NativeFs,
   signal?: AbortSignal,
+  plugin_extensions: readonly string[] = [],
 ): Promise<DiscoveredSource[]> {
   const entries: DiscoveredSource[] = [],
     visited = new Set<string>();
+  const allowed_extensions = new Set([
+    ...SOURCE_FILE_TYPES.keys(),
+    ...plugin_extensions.map((extension) => extension.toLowerCase()),
+  ]);
   /** 每个物理来源只探测一次，普通目录按稳定顺序展开。 */
   async function visit(source_path: string, source_root: string): Promise<void> {
     signal?.throwIfAborted();
@@ -174,7 +176,7 @@ export async function discover_sources(
         return;
       }
       if (entry.source.kind === "file") {
-        if (!SOURCE_FILE_TYPES.has(path.extname(source_path).toLowerCase())) return;
+        if (!allowed_extensions.has(path.extname(source_path).toLowerCase())) return;
         entry.rel_path = fs.stat(source_root).isDirectory()
           ? path.relative(path.dirname(source_root), source_path)
           : path.basename(source_path);
