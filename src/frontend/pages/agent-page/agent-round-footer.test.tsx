@@ -76,6 +76,17 @@ it("仅当前回合订阅实时速度，历史均速不受断线或新回合速�
   expect(footers()[1]).toContain("42.25 T/S");
 });
 
+it("展示轮次模型标识，旧轮次没有模型时省略", async () => {
+  await render({ ...running, modelId: "gpt-5" });
+  expect(container.querySelector(".agent-round-footer__model")?.textContent).toContain("gpt-5");
+
+  await render({ ...running, modelId: null });
+  expect(container.querySelector(".agent-round-footer__model")).toBeNull();
+
+  await render(running);
+  expect(container.querySelector(".agent-round-footer__model")).toBeNull();
+});
+
 it("无数据和其他回合速度不显示分隔符，有效零值和失败结算正常展示", async () => {
   for (const speed of [null, { roundId: "other", tokensPerSecond: 100 }]) {
     state.speed = speed;

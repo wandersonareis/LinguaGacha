@@ -1249,6 +1249,9 @@ function normalize_entry(value: unknown): AgentEntry[] {
       return [{ ...base, delivery: "steer", status: "success", endedAt: ended_at }];
     }
     const average_speed = value["averageTokensPerSecond"];
+    // 模型标识只用于展示，未知值降级为 null 而不是丢弃整条轮次。
+    const model_id =
+      typeof value["modelId"] === "string" && value["modelId"] !== "" ? value["modelId"] : null;
     if (
       value["delivery"] !== "round" ||
       (ended_at !== null && (typeof ended_at !== "number" || !Number.isInteger(ended_at))) ||
@@ -1268,6 +1271,7 @@ function normalize_entry(value: unknown): AgentEntry[] {
         status,
         endedAt: ended_at,
         averageTokensPerSecond: average_speed,
+        ...(model_id === null ? {} : { modelId: model_id }),
       },
     ];
   }
