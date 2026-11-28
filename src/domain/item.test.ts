@@ -66,7 +66,7 @@ describe("条目数据契约", () => {
       id: 5,
       src: 123,
       name_src: "名",
-      file_type: "BROKEN",
+      file_type: "broken",
       file_path: "script.json",
       status: "BROKEN",
       row: 1.8,
