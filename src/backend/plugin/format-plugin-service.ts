@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { is_json_record } from "../../domain/json";
 import { ITEM_FILE_TYPES } from "../../domain/item";
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
@@ -97,9 +99,11 @@ export class FormatPluginService {
       file_types: readonly string[];
       detection: "extension" | "content";
       enabled: boolean;
+      builtin: boolean;
     }>;
     diagnostics: readonly FormatPluginDiagnostic[];
   } {
+    const builtin_root = this.options.plugins_roots[0];
     return {
       plugins: this.plugins.map((plugin) => ({
         id: plugin.manifest.id,
@@ -111,6 +115,7 @@ export class FormatPluginService {
         file_types: plugin.manifest.file_types,
         detection: plugin.manifest.detection ?? "extension",
         enabled: !this.disabled.has(plugin.manifest.id),
+        builtin: builtin_root !== undefined && is_inside(builtin_root, plugin.directory),
       })),
       diagnostics: this.diagnostics,
     };
@@ -204,4 +209,9 @@ export class FormatPluginService {
       return new Set();
     }
   }
+}
+
+function is_inside(root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }

@@ -859,6 +859,34 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /**
    * 组合根释放运行态资源。Bootstrap 关闭数据库和日志。
    */
+  /** 插件页只消费公开快照；宿主不可用时仍返回稳定空结构。 */
+  public formatPluginSnapshot(): JsonRecord {
+    if (this.formatPlugins === null)
+      return { available: false, plugins: [], diagnostics: [] };
+    return JSON.parse(
+      JSON.stringify({ available: true, ...this.formatPlugins.list() }),
+    ) as JsonRecord;
+  }
+
+  /** 启停只改变插件目录解释；被关闭插件的宿主会立即释放。 */
+  public async setFormatPluginEnabled(body: JsonRecord): Promise<JsonRecord> {
+    if (this.formatPlugins === null) throw new AppError("runtime.internal_invariant");
+    const id = body["id"];
+    const enabled = body["enabled"];
+    if (typeof id !== "string" || id === "" || typeof enabled !== "boolean")
+      throw new AppError("request.validation_failed", { public_details: { field: "id" } });
+    await this.formatPlugins.set_enabled(id, enabled);
+    return this.formatPluginSnapshot();
+  }
+
+  /** 插件目录由用户维护；打开前创建，避免首次使用时缺失。 */
+  public async openFormatPluginsFolder(): Promise<JsonRecord> {
+    const directory = this.options.paths.get_user_data_path("plugins");
+    default_native_fs.make_dir(directory);
+    await this.options.openOutputFolder(directory);
+    return { opened: true };
+  }
+
   public async dispose(): Promise<void> {
     const errors: unknown[] = [];
     const file_operations = this.stop_file_operations();

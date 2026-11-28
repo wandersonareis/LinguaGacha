@@ -58,6 +58,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/skills/enabled", (body) => context.skills.set_enabled(body));
   context.postJson("/api/skills/reorder", (body) => context.skills.reorder(body));
   context.postJson("/api/skills/tree", (body) => context.skills.tree(body));
+  context.postJson("/api/plugins/snapshot", () => services.formatPluginSnapshot());
+  context.postJson("/api/plugins/enabled", (body) => services.setFormatPluginEnabled(body));
+  context.postJson("/api/plugins/open-folder", () => services.openFormatPluginsFolder());
   context.postJson("/api/skills/file/read", (body) => context.skills.read_file(body));
   context.postJson("/api/skills/file/save", (body) => context.skills.save_file(body));
   context.postJson("/api/skills/file/change", (body) => context.skills.change_file(body));
