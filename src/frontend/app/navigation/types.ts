@@ -14,6 +14,7 @@ export type RouteId =
   | "pre-translation-replacement"
   | "post-translation-replacement"
   | "skills"
+  | "plugins"
   | "project-knowledge"
   | "custom-prompt"
   | "toolbox"

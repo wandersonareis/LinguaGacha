@@ -4,6 +4,7 @@ import { pt_br_game_font_page } from "./game-font-page";
 import { pt_br_translation_transfer_page } from "./translation-transfer-page";
 import { pt_br_toolbox_page } from "./toolbox-page";
 import { pt_br_batch_translation } from "./batch-translation";
+import { pt_br_plugins_page } from "./plugins-page";
 import { pt_br_backups_page } from "./backups-page";
 import { pt_br_agent_page } from "./agent-page";
 import { pt_br_agent_runtime } from "./agent-runtime";
@@ -52,4 +53,5 @@ export const pt_br_messages = {
   workbench_page: pt_br_workbench_page,
   batch_translation: pt_br_batch_translation,
   backups_page: pt_br_backups_page,
+  plugins_page: pt_br_plugins_page,
 } satisfies LocaleMessageSchema<typeof zh_cn_messages>;

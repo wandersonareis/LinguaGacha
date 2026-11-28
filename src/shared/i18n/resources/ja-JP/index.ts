@@ -8,6 +8,7 @@ import { ja_jp_agent_runtime } from "./agent-runtime";
 import { ja_jp_app } from "./app";
 import { ja_jp_function_settings_page } from "./function-settings-page";
 import { ja_jp_batch_translation } from "./batch-translation";
+import { ja_jp_plugins_page } from "./plugins-page";
 import { ja_jp_backups_page } from "./backups-page";
 import { ja_jp_custom_prompt_page } from "./custom-prompt-page";
 import { ja_jp_glossary_page } from "./glossary-page";
@@ -35,6 +36,7 @@ export const ja_jp_messages = {
   function_settings_page: ja_jp_function_settings_page,
   batch_translation: ja_jp_batch_translation,
   backups_page: ja_jp_backups_page,
+  plugins_page: ja_jp_plugins_page,
   custom_prompt_page: ja_jp_custom_prompt_page,
   glossary_page: ja_jp_glossary_page,
   toolbox_page: ja_jp_toolbox_page,

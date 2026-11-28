@@ -1,0 +1,128 @@
+.plugins-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.plugins-page__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.plugins-page__heading {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugins-page__title {
+  margin: 0;
+  font-size: var(--ui-font-size-18);
+  font-weight: 600;
+}
+
+.plugins-page__description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-13);
+}
+
+.plugins-page__actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.plugins-page__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugins-page__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-card);
+}
+
+.plugins-page__item-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plugins-page__item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-font-size-14);
+}
+
+.plugins-page__item-description,
+.plugins-page__item-meta {
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugins-page__empty {
+  margin: 0;
+  padding: 24px;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-13);
+  text-align: center;
+}
+
+.plugins-page__diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--destructive) 45%, transparent);
+  border-radius: var(--ui-radius-card);
+}
+
+.plugins-page__diagnostics h3 {
+  margin: 0;
+  color: var(--destructive);
+  font-size: var(--ui-font-size-13);
+}
+
+.plugins-page__diagnostics ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ui-font-size-12);
+}
+
+.plugins-page__diagnostics li {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.plugins-page__diagnostics code,
+.plugins-page__diagnostics span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

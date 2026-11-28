@@ -1,4 +1,5 @@
 import { SkillsPage } from "@frontend/pages/skills-page/page";
+import { PluginsPage } from "@frontend/pages/plugins-page/page";
 import { ProjectKnowledgeEditor } from "@frontend/pages/project-knowledge-page/page";
 import { createElement } from "react";
 
@@ -30,6 +31,7 @@ function PostTranslationReplacementScreen(): ReturnType<typeof createElement> {
 // 导航 route 到页面组件与标题 key 的唯一映射。
 export const SCREEN_REGISTRY: ScreenRegistry = {
   skills: { component: SkillsPage, title_key: "app.workspace.skills" },
+  plugins: { component: PluginsPage, title_key: "plugins_page.title" },
   "project-knowledge": { component: ProjectKnowledgeEditor, title_key: "knowledge_page.knowledge" },
   model: {
     component: ModelPage,

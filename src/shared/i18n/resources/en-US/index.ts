@@ -4,6 +4,7 @@ import { en_us_game_font_page } from "./game-font-page";
 import { en_us_translation_transfer_page } from "./translation-transfer-page";
 import { en_us_toolbox_page } from "./toolbox-page";
 import { en_us_batch_translation } from "./batch-translation";
+import { en_us_plugins_page } from "./plugins-page";
 import { en_us_backups_page } from "./backups-page";
 import { en_us_agent_page } from "./agent-page";
 import { en_us_agent_runtime } from "./agent-runtime";
@@ -52,4 +53,5 @@ export const en_us_messages = {
   workbench_page: en_us_workbench_page,
   batch_translation: en_us_batch_translation,
   backups_page: en_us_backups_page,
+  plugins_page: en_us_plugins_page,
 } satisfies LocaleMessageSchema<typeof zh_cn_messages>;
