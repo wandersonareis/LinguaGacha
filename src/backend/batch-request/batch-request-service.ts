@@ -322,6 +322,7 @@ export class BatchRequestService {
                 level: failure === null ? "info" : "error",
                 content: build_batch_request_result_log({
                   request_id: entry.id,
+                  model_id: config.model_id,
                   started_at,
                   payload,
                   result,

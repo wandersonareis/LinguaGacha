@@ -9,6 +9,7 @@ const t = create_text_resolver("en-US");
 function result_log(input: Partial<Parameters<typeof build_batch_request_result_log>[0]>) {
   return build_batch_request_result_log({
     request_id: "one",
+    model_id: "test-model",
     started_at: Date.now(),
     payload: undefined,
     result: undefined,

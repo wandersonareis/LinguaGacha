@@ -746,8 +746,10 @@ export class AgentService {
           previous.status = "running";
           previous.endedAt = null;
           previous.averageTokensPerSecond = null;
+          // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
+          previous.modelId = chat.model?.id ?? null;
         });
-        chat.log.begin_run(round.id, "continue");
+        chat.log.begin_run(round.id, "continue", chat.model?.id ?? null);
         return () => this.drive(chat, run, accepted);
       }
     });

@@ -153,6 +153,8 @@ FFX 格式变化运行 `src/backend/ffx-format`；格式门面或来源发现接
 
 写入审批预览或风险阈值变化运行 `src/backend/agent-write-preview`、`agent-service.test.ts`、`workspace/service.test.ts` 与 `agent-decision.test.tsx`。
 
+轮次模型展示或日志模型标识变化运行 `agent-chat-data.test.ts`、`agent-chat.test.ts`、`agent-runtime-log.test.ts`、`agent-round-footer.test.tsx` 与对应批量日志测试。
+
 ## 🧪 平台与运行环境验证
 
 ### GUI、宿主与文件清理

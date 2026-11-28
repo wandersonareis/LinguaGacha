@@ -378,6 +378,9 @@ export class TranslationWorkUnitRunner {
       status = this.t(app_language, "app.log.translation_response_partially_invalid");
     }
     const summary = [
+      `${this.t(app_language, "app.log.model_id")} - ${String(
+        read_json_record(context.request.model)["model_id"] ?? "",
+      )}`,
       this.t(app_language, "app.log.task_result", {
         TIME: ((ended_at - context.start_time) / 1000).toFixed(2),
         STATUS: status,

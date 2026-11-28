@@ -1017,3 +1017,13 @@ it("工具图片经真实存储关闭重开后仍可读取", async () => {
     await database.close();
   }
 });
+
+it("新轮次固定本次使用的模型标识", async () => {
+  const { chat, provider } = await create_chat();
+  provider.setResponses([fauxAssistantMessage("ok")]);
+  await talk(chat, "hello");
+  const round = chat.entries.find(
+    (entry) => entry.kind === "user_message" && entry.delivery === "round",
+  );
+  expect(round).toMatchObject({ modelId: provider.getModel().id });
+});

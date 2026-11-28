@@ -20,6 +20,7 @@ function message_text(content: unknown): string {
 /** 服务提供已经结算的事实，正文组织不接管批次状态或文件发布。 */
 export function build_batch_request_result_log(input: {
   request_id: string;
+  model_id: string; // 每条请求记录服务它的模型，避免只靠任务启动日志定位
   started_at: number;
   payload: JsonRecord | undefined;
   result: (LLMRequestFacts & { response: JsonRecord | null }) | undefined;
@@ -51,6 +52,7 @@ export function build_batch_request_result_log(input: {
     started_at: new Date(input.started_at).toISOString(),
     ended_at: new Date(ended_at).toISOString(),
     summary: [
+      `${t("app.log.model_id")} - ${input.model_id}`,
       t("app.log.task_result", {
         STATUS:
           input.error === null
