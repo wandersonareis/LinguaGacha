@@ -31,6 +31,10 @@ import { isDeepStrictEqual } from "node:util";
 import { AgentChat, type AgentExecution, type AgentSubmitOptions } from "./agent-chat";
 
 import { resolve_app_locale } from "../../domain/app-language";
+import {
+  format_agent_response_language_directive,
+  resolve_agent_response_language,
+} from "./agent-response-language";
 import { is_json_record, type JsonRecord, type JsonSnapshot } from "../../domain/json";
 import {
   AGENT_CHAT_EVENT_TOPIC,
@@ -1156,6 +1160,12 @@ export class AgentService {
     const models = createModels();
     const chat_id = this.chat_id; // 工具和运行日志固定使用创建时的对话身份。
     const log = new AgentRuntimeLog(this.log_manager.scope({ chat_id }), chat_id);
+    // 回复语言在创建会话时固定：后续请求只复用这段字符串，不按轮次重读设置。
+    // 切换语言需要新建会话；用户仍可在单条输入中临时指定其他语言。人格覆盖保持按请求读取。
+    const response_language_directive = format_agent_response_language_directive(
+      resolve_agent_response_language(this.settings.read_setting().app_language),
+    );
+    const base_system_prompt = `${resources.baseSystemPrompt}\n\n${response_language_directive}`;
     const chat = await AgentChat.open({
       documentKey,
       storage: await this.store.open_storage(),
@@ -1168,7 +1178,7 @@ export class AgentService {
       systemPrompt: () => {
         const override = this.settings.read_setting().agent_personality;
         return insert_agent_personality(
-          resources.baseSystemPrompt,
+          base_system_prompt,
           typeof override === "string" ? override : resources.defaultPersonality,
         );
       },

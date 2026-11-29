@@ -44,6 +44,7 @@ import * as workspace_tools from "./tools/workspace-run";
 import { ProjectOperationGate, GlobalOperationGate } from "../runtime-operation-gate";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
+import { format_agent_response_language_directive } from "./agent-response-language";
 
 const builtin_catalog = create_pi_model_catalog_fixture();
 const next_model_catalog = create_pi_model_catalog_fixture([
@@ -847,6 +848,26 @@ describe("AgentService", () => {
         else expect(prompt).not.toContain("custom-personality-fixture");
       }
     }
+  });
+
+  it("回复语言在会话创建时固定，中途切换设置不改变已有会话，新会话才生效", async () => {
+    const first = await create_service({ app_language: "PT" });
+    await first.service.send_message({ text: "继续任务", attachments: [] });
+    await wait_for_idle(first.service);
+    const prompt_pt = fake_agent_state.system_prompts.at(-1)!;
+    expect(prompt_pt).toContain(format_agent_response_language_directive("PT (Português)"));
+
+    first.set_app_language("EN");
+    await first.service.send_message({ text: "再继续任务", attachments: [] });
+    await wait_for_idle(first.service);
+    expect(fake_agent_state.system_prompts.at(-1)).toBe(prompt_pt);
+
+    const second = await create_service({ app_language: "EN" });
+    await second.service.send_message({ text: "新会话", attachments: [] });
+    await wait_for_idle(second.service);
+    expect(fake_agent_state.system_prompts.at(-1)).toContain(
+      format_agent_response_language_directive("EN (English)"),
+    );
   });
 
   it("命令只回执最后事件 revision，且公开事件 revision 严格递增", async () => {
@@ -3261,11 +3282,13 @@ describe("AgentService", () => {
       }),
     },
     catalog = builtin_catalog,
+    app_language: initial_app_language = "ZH",
   }: {
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     images?: Parameters<typeof AgentService.open>[0]["images"];
     catalog?: PiModelCatalogReader;
+    app_language?: AppLanguage;
   } = {}): Promise<{
     workspace: AgentWorkspacePort;
     service: AgentService;
@@ -3286,7 +3309,7 @@ describe("AgentService", () => {
     let agent_model_id: "active" | "next" = "active";
     let batch_model_id: string | null = null;
     let media_model_id: string | null = null;
-    let app_language: AppLanguage = "ZH";
+    let app_language: AppLanguage = initial_app_language;
     let personality: string | null = null;
     let approval_mode: AgentApprovalMode = "manual";
     const settings = {
