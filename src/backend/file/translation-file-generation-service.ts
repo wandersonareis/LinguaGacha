@@ -35,7 +35,7 @@ const FILE_GENERATION_LOG_SOURCE = "translation-generation"; // 各入口共用�
 
 type GenerationTarget = Readonly<{
   paths: GeneratedFilePaths;
-  writeback_path?: string; // 提供目录时才生成 Agent 写回输入，且不预建空双语目录。
+  writeback_path?: string; // 提供目录时才生成 Agent 写回输入。
 }>;
 
 export type OutputFolderOpener = (output_path: string) => Promise<void>;
@@ -266,8 +266,7 @@ export class TranslationFileGenerationService {
     const writeback_files = assets
       .filter((asset) => requires_agent_generation(asset.file_type))
       .map((asset) => asset.path);
-    this.native_fs.make_dir(paths.translated_path);
-    if (writeback_path === undefined) this.native_fs.make_dir(paths.bilingual_path);
+    this.native_fs.make_dir(paths.translated_path); // 双语目录由各格式按需创建，无双语成果时不留空目录。
     const format_service = new FileFormatService(
       this.game_directory_operations,
       { target_language: config.target_language },

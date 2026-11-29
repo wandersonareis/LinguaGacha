@@ -319,6 +319,64 @@ describe("TranslationFileGenerationService", () => {
     expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
   });
 
+  it("GUI 译文生成只为原生双语格式输出双语，仅单语资产时不创建双语目录", async () => {
+    const project_dir = path.join(temp_dir, "gui");
+    fs.mkdirSync(project_dir);
+    const assets = {
+      "novel.txt": { content: Buffer.from("小说"), file_type: "TXT" },
+      "notes.md": { content: Buffer.from("# Title\n"), file_type: "MD_V2" },
+    };
+    const items = [
+      create_item({
+        file_path: "novel.txt",
+        file_type: "TXT",
+        src: "原文",
+        dst: "译文",
+        status: "PROCESSED",
+      }),
+      create_item({
+        file_path: "notes.md",
+        file_type: "MD_V2",
+        src: "Title",
+        dst: "标题",
+        status: "PROCESSED",
+      }),
+    ];
+    const mixed_project = path.join(project_dir, "mixed.lg");
+    const mixed_service = new TranslationFileGenerationService(
+      create_generation_gate(),
+      { check_section_revisions: async () => {} },
+      new GameDirectoryOperations(),
+      create_database(items, assets),
+      create_setting_service(),
+      mixed_project,
+      async () => {},
+    );
+    const mixed = await mixed_service.generate_files({
+      expected_section_revisions: { files: 0 },
+      project_path: mixed_project,
+    });
+    expect(fs.readdirSync(mixed.output_path).sort()).toEqual(["notes.md", "novel.txt"]);
+    expect(fs.readdirSync(mixed.bilingual_output_path).sort()).toEqual(["novel.txt"]);
+
+    const mono_project = path.join(project_dir, "mono.lg");
+    const mono_service = new TranslationFileGenerationService(
+      create_generation_gate(),
+      { check_section_revisions: async () => {} },
+      new GameDirectoryOperations(),
+      create_database([items[1]!], { "notes.md": assets["notes.md"]! }),
+      create_setting_service(),
+      mono_project,
+      async () => {},
+    );
+    const mono = await mono_service.generate_files({
+      expected_section_revisions: { files: 0 },
+      project_path: mono_project,
+    });
+    expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
+    expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
+  });
+
   it("普通生成报告排除的通用与视频资产，暂存生成隔离写回输入", async () => {
     const project_path = path.join(temp_dir, "mixed.lg");
     const records = [{ message: "こんにちは", locator: { offset: 2 } }];
