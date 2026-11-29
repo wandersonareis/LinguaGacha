@@ -1,14 +1,13 @@
-import { EmptyAgentConversation } from "@frontend/pages/agent-page/agent-conversation";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
-import { AgentInputDraft } from "./session/agent/agent-input-draft";
-import { read_project_language_preference } from "@frontend/features/project-lifecycle/project-language-preference";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
+import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { AppButton } from "@frontend/widgets/app-button";
 import {
   type JSX,
   useEffect,
@@ -28,13 +27,8 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import {
-  api_fetch,
-  check_github_release_update,
-  GITHUB_REPOSITORY_URL,
-  open_external_url,
-  type GithubReleaseUpdate,
-} from "@frontend/app/desktop/desktop-api";
+import { api_fetch, open_external_url } from "@frontend/app/desktop/desktop-api";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
   summarize_task_snapshot_for_diagnostics,
@@ -54,13 +48,18 @@ import { AppTitlebar } from "@frontend/app/shell/app-titlebar";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { LogWindowPage } from "@frontend/pages/log-window-page/page";
 import { read_update_release, type UpdateDialogState } from "@frontend/app/app-shell-state";
-import type { DesktopUpdateDownloadProgress, DesktopUpdateDownloadResult } from "@gui/bridge-types";
+import type {
+  DesktopUpdateDownloadProgress,
+  DesktopUpdateDownloadResult,
+  DesktopUpdateInfo,
+} from "@gui/bridge-types";
 import {
   normalize_app_language,
   resolve_system_app_language,
   resolve_app_locale,
   type AppLanguage,
 } from "@domain/app-language";
+import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
 const LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY = "lg-log-window-app-language"; // 日志窗口不启动主运行态，首屏语言用独立缓存兜底
 const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
@@ -101,16 +100,6 @@ function AppContent(): JSX.Element {
     active_project?.get_active_route ?? GET_DEFAULT_PROJECT_ROUTE,
   );
   const selected_route = global_route ?? project_route;
-  // 新建草稿属于主窗口，进入全局页或打开其它工程时仍由窗口持有。
-  const [new_project_input] = useState(() => ({
-    revision: 0,
-    draft: new AgentInputDraft(null),
-    read_history: (): readonly string[] => [],
-    replace_history: () => {},
-  }));
-  const [new_project_languages, set_new_project_languages] = useState(
-    read_project_language_preference,
-  );
   // 请求只交给指定工程或无工程草稿，离开目标流程时清除。
   const [pending_agent_input, set_pending_agent_input] = useState<{
     projectId: string | null;
@@ -121,7 +110,6 @@ function AppContent(): JSX.Element {
     pending_agent_input !== null && pending_agent_input.projectId === (active_project_id ?? null)
       ? pending_agent_input.request
       : null;
-  const app_version = window.desktopApp.appVersion;
   const [update_dialog_state, set_update_dialog_state] = useState<UpdateDialogState>({
     phase: "idle",
   });
@@ -138,7 +126,7 @@ function AppContent(): JSX.Element {
   useEffect(() => {
     let is_disposed = false;
 
-    void check_github_release_update(app_version).then((release_update) => {
+    void window.desktopApp.checkUpdate().then((release_update) => {
       if (!is_disposed && release_update !== null) {
         set_update_dialog_state({
           phase: "confirming",
@@ -150,7 +138,7 @@ function AppContent(): JSX.Element {
     return () => {
       is_disposed = true;
     };
-  }, [app_version]);
+  }, []);
 
   useEffect(() => {
     document.title = app_title;
@@ -316,11 +304,7 @@ function AppContent(): JSX.Element {
       });
       try {
         const result = await window.desktopApp.downloadUpdate(
-          {
-            latest_version: release.latest_version,
-            release_url: release.release_url,
-            windows_zip_urls: release.windows_zip_urls,
-          },
+          { latest_version: release.latest_version },
           handle_update_download_progress,
         );
         handle_update_download_result(release, result);
@@ -368,7 +352,7 @@ function AppContent(): JSX.Element {
    * 把 main 返回的下载结果转换为 renderer 弹窗状态或发布页回退。
    */
   function handle_update_download_result(
-    release: GithubReleaseUpdate,
+    release: DesktopUpdateInfo,
     result: DesktopUpdateDownloadResult,
   ): void {
     if (result.status === "fallback_to_release_page") {
@@ -482,11 +466,7 @@ function AppContent(): JSX.Element {
                   </ProjectSessionProvider>
                 </ProjectScopeContext>
               ) : (
-                <EmptyAgentConversation
-                  input_state={new_project_input}
-                  languages={new_project_languages}
-                  on_languages_change={set_new_project_languages}
-                />
+                <EmptyWorkspaceState />
               )
             ) : initial_state_status === "error" ? (
               <AppContentState
@@ -532,10 +512,50 @@ function AppContent(): JSX.Element {
         before_open={() => prepare_page_leave(view_scope())}
         show_project={show_project}
       >
+        <EnsureTemporaryProject />
         <OpenProjectAttention />
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
+  );
+}
+
+/** 每次进入零工程阶段只尝试创建一次；失败后由空态保留人工恢复入口。 */
+function EnsureTemporaryProject(): null {
+  const { open_projects } = useDesktopState();
+  const lifecycle = useProjectLifecycle();
+  const attempted_empty_state = useRef(false); // 同一零工程阶段失败后等待用户手动恢复。
+  useEffect(() => {
+    if (open_projects.length > 0) {
+      attempted_empty_state.current = false;
+      return;
+    }
+    if (lifecycle.busy || attempted_empty_state.current) return;
+    attempted_empty_state.current = true;
+    lifecycle.request_create({ silent: true });
+  }, [lifecycle, open_projects.length]);
+  return null;
+}
+
+/** 自动创建失败时保留两个生命周期入口，不维护第二套草稿。 */
+function EmptyWorkspaceState(): JSX.Element {
+  const { t } = useI18n();
+  const lifecycle = useProjectLifecycle();
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-muted-foreground">
+      <PackageOpen className="size-8" aria-hidden="true" />
+      <p>{t("app.workspace.projects_empty")}</p>
+      <div className="flex gap-2">
+        <AppButton variant="outline" onClick={() => lifecycle.request_create()}>
+          <FilePlus aria-hidden="true" />
+          {t("project.create.title")}
+        </AppButton>
+        <AppButton variant="outline" onClick={() => lifecycle.request_open()}>
+          <FolderOpen aria-hidden="true" />
+          {t("project.open.title")}
+        </AppButton>
+      </div>
+    </div>
   );
 }
 

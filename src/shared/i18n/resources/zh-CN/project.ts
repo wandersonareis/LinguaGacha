@@ -1,7 +1,8 @@
 export const zh_cn_project = {
+  temporary: { name: "未命名" },
   language: {
     short: {
-      ALL: "任意",
+      ALL: "全部",
       ZH: "中",
       "ZH-HANT": "繁",
       EN: "英",

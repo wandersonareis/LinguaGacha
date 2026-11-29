@@ -107,6 +107,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/session/project/backup/restore", (body) =>
     services.restore_project_backup(body),
   );
+  context.postJson("/api/session/project/create-temporary", (body) =>
+    services.create_temporary_project(body),
+  );
+  context.postJson("/api/session/project/save-temporary", (body) =>
+    services.save_temporary_project(body),
+  );
 
   context.app.get("/api/session/projects", (request) => request.json(ok(services.list_projects())));
   context.postJson("/api/agent/reset", (body) => chat(body).reset());

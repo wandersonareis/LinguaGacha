@@ -12,6 +12,7 @@ import {
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
+  IPC_CHANNEL_UPDATE_CHECK_RELEASE,
   IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS,
   IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE,
   IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER,
@@ -23,6 +24,7 @@ import {
   type DesktopUpdateDownloadIpcRequest,
   type DesktopUpdateDownloadProgress,
   type DesktopUpdateDownloadResult,
+  type DesktopUpdateInfo,
   type DesktopUpdateLaunchRequest,
   type DesktopUpdateLaunchResult,
   type ResolvedThemeMode,
@@ -42,6 +44,7 @@ export type DesktopIpcHandlerOptions = {
   ) => void; // 诊断载荷由 main 注册器统一清洗，IPC 层只保持 sender 归属
   readAppLanguage: () => Promise<unknown>; // 原生系统对话框文案必须跟随当前应用语言
   updateService: {
+    check_update: () => Promise<DesktopUpdateInfo | null>;
     download_release: (
       request: DesktopUpdateDownloadIpcRequest,
       report_progress: (progress: DesktopUpdateDownloadProgress) => void,
@@ -94,6 +97,10 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
       throw new TypeError("A file path is required.");
     await stat(targetPath);
     shell.showItemInFolder(targetPath);
+  });
+
+  ipcMain.handle(IPC_CHANNEL_UPDATE_CHECK_RELEASE, async () => {
+    return await options.updateService.check_update();
   });
 
   // 更新包下载和进度只在 main 执行，renderer 通过 request_id 消费自身那一次进度。
@@ -173,7 +180,7 @@ function build_glossary_import_file_filters(t: TextResolver): Electron.FileFilte
 }
 
 /**
- * 术语导出沿用导入格式集合，调用方再决定具体后缀。
+ * 保存对话框只选择共享基名，不决定最终导出格式。
  */
 function build_glossary_export_file_filters(t: TextResolver): Electron.FileFilter[] {
   return [

@@ -6,6 +6,7 @@ import type {
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
   DesktopUpdateDownloadResult,
+  DesktopUpdateInfo,
   DesktopUpdateLaunchRequest,
   DesktopUpdateLaunchResult,
   ResolvedThemeMode,
@@ -26,6 +27,7 @@ export interface DesktopBridgeApi {
   reportRendererDiagnostics: (payload: DesktopRendererDiagnosticsPayload) => void; // renderer 崩溃前的轻量黑匣子面包屑留在 main，避免依赖崩溃瞬间 HTTP 上报
   revealPath: (targetPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>; // 外链统一交给 main，再由系统外部处理程序处理
+  checkUpdate: () => Promise<DesktopUpdateInfo | null>; // main 独占双源检查和内部下载快照
   downloadUpdate: (
     request: DesktopUpdateDownloadRequest,
     on_progress: (progress: DesktopUpdateDownloadProgress) => void,
@@ -36,7 +38,7 @@ export interface DesktopBridgeApi {
   pickSourceFilePaths: () => Promise<DesktopPathPickResult>; // 来源文件入口允许多选，格式识别留给后端
   pickDirectory: (default_path?: string) => Promise<DesktopPathPickResult>; // 目录选择可带入默认路径，最终路径由 main 确认
   pickGlossaryImportFilePath: () => Promise<DesktopPathPickResult>; // 术语导入导出只暴露路径选择，具体格式读写由业务流程处理
-  pickGlossaryExportPath: (default_name: string) => Promise<DesktopPathPickResult>; // 术语导出路径由 main 保存对话框确认，序列化格式由业务流程按后缀决定
+  pickGlossaryExportPath: (default_name: string) => Promise<DesktopPathPickResult>; // main 确认共享基名，业务同步写出 JSON 与 XLSX
   pickPromptImportFilePath: () => Promise<DesktopPathPickResult>; // Prompt 导入导出只暴露纯文本路径选择，不让 renderer 触碰 Node 文件 API
   pickPromptExportFilePath: () => Promise<DesktopPathPickResult>; // Prompt 导出路径由 main 保存对话框确认，renderer 不直接访问文件系统
   pickGameFontFilePath: () => Promise<DesktopPathPickResult>; // 修改游戏字体只开放后端可读取内部名称的字体格式

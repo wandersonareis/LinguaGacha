@@ -5,15 +5,13 @@ import type { AppPathService } from "../../app/app-path-service";
 import type { InferenceConfiguration } from "../inference/runtime";
 import { default_native_fs } from "../../../native/native-fs";
 import { Supervisor, type SupervisedProcessResult } from "../../../native/supervisor";
-import { resolve_workspace_runtime_entry } from "../../../native/workspace-runtime";
-import { WorkspaceProxy } from "../../network/workspace-proxy";
-import type { ProxyResolver } from "../../network/proxy-route";
+import { apply_local_proxy_env, LocalProxyServer } from "../../../native/local-proxy";
+import type { ProxyResolver } from "../../../native/proxy-route";
 import { AppError } from "../../../shared/error";
 import { read_agent_process_output, type AgentProcessOutput } from "../process-output";
 import type { UvConfiguration } from "../uv/types";
 import type { WorkspaceResource } from "../workspace/runtime/protocol";
 import { wait_for_operation } from "../wait-for-operation";
-import { prepare_aria2 } from "./aria2";
 import { WorkspaceResourceLeases } from "./resource-leases";
 
 /** 本次执行的两路日志与时限，日志路径相对于工作区。 */
@@ -42,7 +40,10 @@ export class AgentExecutionError extends Error {
 /** 共享环境准备只执行一次，每次运行分别拥有代理和进程树。 */
 export class AgentExecutionRuntime {
   public readonly nodeExecutable: string;
-  public readonly runtimeDirectory: string; // 随应用版本固定的运行资源。
+  public readonly binDirectory: string; // 随包原生工具与命令包装器。
+  public readonly agentRuntimeDirectory: string; // bootstrap、Worker 与公开 `@lg/*`。
+  public readonly agentNodeSeedDirectory: string; // 首次初始化用户 Node 环境的模板。
+  public readonly agentNpmCliDirectory: string; // 随应用固定版本的 npm 实现。
   public readonly fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用。
   public readonly nodeRoot: string; // 跨应用更新保留的用户 npm 工程。
   public readonly inference: InferenceConfiguration; // 宿主固定媒体路径，根脚本通过 IPC 接收。
@@ -50,7 +51,6 @@ export class AgentExecutionRuntime {
   private readonly leases = new WorkspaceResourceLeases();
   private readonly run_leases = new WeakMap<Supervisor, Set<() => void>>(); // 进程树回收后才归还遗留资源。
   private readonly preparation_lock: string;
-  private readonly aria2Directory: string; // 应用管理的共享命令目录。
   private readonly lifetime = new AbortController();
   private readonly active_runs = new Set<Promise<unknown>>();
   private preparation: Promise<void> | undefined; // 成功后复用，失败后的下一条脚本可重新准备。
@@ -59,7 +59,10 @@ export class AgentExecutionRuntime {
   /** 冻结本实例的发布目录和数据根，执行期间不重新选择环境。 */
   public constructor(
     private readonly options: {
-      runtimeDirectory: string;
+      binDirectory: string;
+      agentRuntimeDirectory: string;
+      agentNodeSeedDirectory: string;
+      agentNpmCliDirectory: string;
       fontsDirectory: string;
       executablePath?: string;
       electronVersion?: string;
@@ -70,30 +73,27 @@ export class AgentExecutionRuntime {
         | "get_agent_python_root_dir"
         | "get_agent_models_dir"
         | "get_agent_media_cache_dir"
-        | "get_user_data_path"
       >;
       proxyResolver: ProxyResolver;
     },
   ) {
     this.nodeExecutable = path.resolve(options.executablePath ?? process.execPath);
-    this.runtimeDirectory = path.resolve(options.runtimeDirectory);
+    this.binDirectory = path.resolve(options.binDirectory);
+    this.agentRuntimeDirectory = path.resolve(options.agentRuntimeDirectory);
+    this.agentNodeSeedDirectory = path.resolve(options.agentNodeSeedDirectory);
+    this.agentNpmCliDirectory = path.resolve(options.agentNpmCliDirectory);
     this.fontsDirectory = path.resolve(options.fontsDirectory);
     this.nodeRoot = path.resolve(options.paths.get_agent_node_root_dir());
     this.inference = Object.freeze({
       modelsDirectory: path.resolve(options.paths.get_agent_models_dir()),
       cacheDirectory: path.resolve(options.paths.get_agent_media_cache_dir()),
-      runtimeDirectory: this.runtimeDirectory,
+      binDirectory: this.binDirectory,
+      agentRuntimeDirectory: this.agentRuntimeDirectory,
     });
     this.preparation_lock = options.paths.get_agent_preparation_lock_path();
-    this.aria2Directory = options.paths.get_user_data_path("bin", "aria2");
     this.uv = Object.freeze({
       pythonRoot: path.resolve(options.paths.get_agent_python_root_dir()),
-      uvExecutable: path.join(
-        this.runtimeDirectory,
-        "bin",
-        `${process.platform}-${process.arch}`,
-        process.platform === "win32" ? "uv.exe" : "uv",
-      ),
+      uvExecutable: path.join(this.binDirectory, process.platform === "win32" ? "uv.exe" : "uv"),
     });
   }
 
@@ -158,7 +158,7 @@ export class AgentExecutionRuntime {
         { cause: error },
       );
     }
-    const owner = await Supervisor.acquire(this.runtimeDirectory, undefined, signal);
+    const owner = await Supervisor.acquire(this.binDirectory, undefined, signal);
     return await this.with_supervisor(owner, async (env) => {
       signal.throwIfAborted();
       return await action(owner, env, signal);
@@ -190,7 +190,7 @@ export class AgentExecutionRuntime {
     return default_native_fs.write_file(path.join(workspace, relative), content);
   }
 
-  /** 启动准备程序和 aria2 部署共享同一跨进程锁。 */
+  /** 启动准备程序在跨进程锁内更新共享 Node 环境。 */
   private async prepare_environment(): Promise<void> {
     const signal = this.lifetime.signal;
     const logs = await default_native_fs.make_temp_dir(path.join(os.tmpdir(), "lg-prepare-"));
@@ -204,16 +204,15 @@ export class AgentExecutionRuntime {
       const owner = await this.acquire_preparation_lock(signal);
       await this.with_supervisor(owner, async (env) => {
         signal.throwIfAborted();
-        prepare_aria2(this.runtimeDirectory, this.aria2Directory);
         const result = await owner.launch(
           {
             executable: this.nodeExecutable,
             args: [
-              resolve_workspace_runtime_entry(this.runtimeDirectory, "prepare"),
-              this.runtimeDirectory,
+              path.join(this.agentRuntimeDirectory, "prepare.mjs"),
+              this.agentNodeSeedDirectory,
               this.nodeRoot,
             ],
-            cwd: this.runtimeDirectory,
+            cwd: this.agentRuntimeDirectory,
             env,
             stdout: path.join(logs, request.stdoutPath),
             stderr: path.join(logs, request.stderrPath),
@@ -236,7 +235,7 @@ export class AgentExecutionRuntime {
     const retry_interval_ms = 250;
     for (;;) {
       try {
-        return await Supervisor.acquire(this.runtimeDirectory, this.preparation_lock, signal);
+        return await Supervisor.acquire(this.binDirectory, this.preparation_lock, signal);
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== "runtime.busy") throw error;
         try {
@@ -264,43 +263,26 @@ export class AgentExecutionRuntime {
     };
   }
 
-  /** 目标、代理和监管程序沿同一顺序结算，清理故障保留执行主因。 */
+  /** 目标、代理和监管程序沿同一顺序结算，最后归还进程树遗留占用。 */
   private async with_supervisor<T>(
     owner: Supervisor,
     action: (env: NodeJS.ProcessEnv) => Promise<T>,
   ): Promise<T> {
-    let proxy: WorkspaceProxy | undefined;
-    let failure: unknown;
-    let value: T | undefined;
     const leases = new Set<() => void>();
     this.run_leases.set(owner, leases);
     try {
-      proxy = await WorkspaceProxy.start(this.options.proxyResolver);
-      value = await action(this.environment(proxy.url));
-    } catch (error) {
-      failure = error;
-    }
-    {
-      const errors: unknown[] = [];
-      // 代理连接先关闭，跨实例租约最后释放。
-      for (const resource of [proxy, owner]) {
-        try {
-          await resource?.close();
-        } catch (error) {
-          errors.push(error);
-        }
+      return await LocalProxyServer.with_server(this.options.proxyResolver, (proxy) =>
+        action(this.environment(proxy.url)),
+      );
+    } finally {
+      try {
+        await owner.close();
+      } finally {
+        // 监管程序确认进程树结束后，跨实例租约才可供下一次执行使用。
+        this.run_leases.delete(owner);
+        for (const release of leases) release();
       }
-      this.run_leases.delete(owner);
-      for (const release of leases) release();
-      if (errors.length > 0)
-        throw new AggregateError(
-          [...(failure === undefined ? [] : [failure]), ...errors],
-          "Agent execution operation cleanup failed.",
-          failure === undefined ? undefined : { cause: failure },
-        );
     }
-    if (failure !== undefined) throw failure;
-    return value as T;
   }
 
   /** 进程收尾后读取日志，避免把仍在写入的输出当作最终回执。 */
@@ -317,11 +299,11 @@ export class AgentExecutionRuntime {
 
   /** 隔离宿主 npm 配置，让共享工程的 npmrc 拥有后续配置选择。 */
   private environment(proxy: string): NodeJS.ProcessEnv {
-    const env = { ...process.env };
+    const env = apply_local_proxy_env(process.env, proxy);
     // npm run dev 的父进程会注入 cache/prefix，继承它们会压过共享工程的 npmrc。
     for (const name of Object.keys(env)) {
       if (
-        /^(?:https?_proxy|all_proxy|no_proxy|node_options|npm_config_(?:userconfig|globalconfig|cache|prefix|proxy|https_proxy|noproxy))$/iu.test(
+        /^(?:node_options|npm_config_(?:userconfig|globalconfig|cache|prefix|proxy|https_proxy|noproxy))$/iu.test(
           name,
         )
       )
@@ -329,7 +311,6 @@ export class AgentExecutionRuntime {
     }
     const version = this.options.electronVersion ?? process.versions.electron;
     if (!version) throw new Error("Electron version is required for the Agent Node environment.");
-    const bin = path.join(this.runtimeDirectory, "bin", `${process.platform}-${process.arch}`);
     const global_bin = path.join(
       this.nodeRoot,
       "global",
@@ -338,18 +319,15 @@ export class AgentExecutionRuntime {
     const path_key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
     return {
       ...env,
-      [path_key]: [this.aria2Directory, bin, global_bin, env[path_key] ?? ""].join(path.delimiter),
+      [path_key]: [this.binDirectory, global_bin, env[path_key] ?? ""].join(path.delimiter),
       ELECTRON_RUN_AS_NODE: "1",
+      NODE_USE_ENV_PROXY: "1",
       NODE_OPTIONS: "",
       LG_NODE_ROOT: this.nodeRoot,
       LG_NODE_EXECUTABLE: this.nodeExecutable,
-      LG_NPM_CLI_ROOT: path.join(this.runtimeDirectory, "npm/bin"),
+      LG_NPM_CLI_ROOT: path.join(this.agentNpmCliDirectory, "bin"),
       npm_config_userconfig: path.join(this.nodeRoot, "npmrc"),
       npm_config_globalconfig: path.join(this.nodeRoot, "global.npmrc"),
-      HTTP_PROXY: proxy,
-      http_proxy: proxy,
-      HTTPS_PROXY: proxy,
-      https_proxy: proxy,
       npm_package_config_node_gyp_target: version,
       npm_package_config_node_gyp_arch: process.arch,
       npm_package_config_node_gyp_dist_url: "https://electronjs.org/headers",

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 
-import JSZip from "jszip";
+import { ZipBuffer, ZipEntry, createZipArchiveSync } from "node:zlib";
 
 import { BackupKitError } from "./errors";
 import type { BackupFileSystem } from "./types";
@@ -9,8 +9,6 @@ import type { BackupFileSystem } from "./types";
 /** 备份文件同时兼容旧版未压缩 `.lg` 和压缩包 `.lg.zip`。 */
 export const BACKUP_SOURCE_SUFFIX = ".lg";
 export const BACKUP_ARCHIVE_SUFFIX = ".lg.zip";
-
-const DEFAULT_COMPRESSION_LEVEL = 6;
 
 export function is_backup_file(file: string): boolean {
   return file.endsWith(BACKUP_SOURCE_SUFFIX) || file.endsWith(BACKUP_ARCHIVE_SUFFIX);
@@ -41,46 +39,45 @@ export function backup_file_name(created_at: Date, reason: string): string {
   return `${stamp}_${sanitize_reason(reason)}${BACKUP_ARCHIVE_SUFFIX}`;
 }
 
-/** 归档只承载一个 `.lg`；DEFLATE 通常把 SQLite 文件降到原来的十分之一左右。 */
+/** 归档只承载一个 `.lg`；deflate 默认级别通常把 SQLite 文件降到原来的十分之一左右。 */
 export async function write_backup_archive(
   fs: BackupFileSystem,
   source_lg_path: string,
   target_archive_path: string,
-  compression_level = DEFAULT_COMPRESSION_LEVEL,
 ): Promise<void> {
-  const zip = new JSZip();
-  zip.file(path.basename(source_lg_path), fs.read_file(source_lg_path));
-  const buffer = await zip.generateAsync({
-    type: "nodebuffer",
-    compression: "DEFLATE",
-    compressionOptions: { level: compression_level },
-  });
-  fs.write_file_atomic(target_archive_path, buffer);
+  const archive = createZipArchiveSync([
+    ZipEntry.createSync(path.basename(source_lg_path), fs.read_file(source_lg_path)),
+  ]);
+  fs.write_file_atomic(target_archive_path, Buffer.concat([...archive]));
 }
 
-/** 取出归档内的 `.lg`；缺失条目按损坏备份处理。 */
+/** 取出归档内的 `.lg`；缺失条目或损坏归档都按损坏备份处理。 */
 export async function read_backup_archive(
   fs: BackupFileSystem,
   archive_path: string,
   target_lg_path: string,
 ): Promise<void> {
-  let zip: JSZip;
+  let content: Buffer;
   try {
-    zip = await JSZip.loadAsync(fs.read_file(archive_path));
-  } catch (cause) {
-    throw new BackupKitError("backup.corrupt", "The backup archive could not be read.", { cause });
-  }
-  const entry = Object.values(zip.files).find(
-    (candidate) => !candidate.dir && candidate.name.endsWith(BACKUP_SOURCE_SUFFIX),
-  );
-  if (entry === undefined) {
-    throw new BackupKitError(
-      "backup.corrupt",
-      "The backup archive does not contain a project file.",
+    const archive = new ZipBuffer(fs.read_file(archive_path));
+    const entry = [...archive.values()].find(
+      (candidate) => candidate.isFile && candidate.name.endsWith(BACKUP_SOURCE_SUFFIX),
     );
+    if (entry === undefined) {
+      throw new BackupKitError(
+        "backup.corrupt",
+        "The backup archive does not contain a project file.",
+      );
+    }
+    content = entry.contentSync();
+  } catch (error) {
+    if (error instanceof BackupKitError) throw error;
+    throw new BackupKitError("backup.corrupt", "The backup archive could not be read.", {
+      cause: error,
+    });
   }
   try {
-    fs.write_file_atomic(target_lg_path, await entry.async("nodebuffer"));
+    fs.write_file_atomic(target_lg_path, content);
   } catch (cause) {
     throw new BackupKitError("backup.corrupt", "The backup archive could not be extracted.", {
       cause,

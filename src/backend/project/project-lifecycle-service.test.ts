@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ProjectDatabase } from "../database/database-operations";
 import type { MutableJsonRecord } from "../../domain/json";
 import { LogWriter } from "../log/log-manager";
@@ -61,7 +61,7 @@ describe("ProjectLifecycleService", () => {
   const signal = new AbortController().signal;
   const cleanup_paths: string[] = []; // 生命周期测试会创建真实临时文件，统一登记清理避免污染用户工作区
 
-  it("默认工程名支持文件、目录和多路径，根目录与空来源使用空名", () => {
+  it("默认工程名支持文件、目录和多路径，根目录多文件回退首文件名", () => {
     const root = create_temp_dir();
     const folder = path.join(root, "Game.v1.2");
     fs.mkdirSync(folder);
@@ -78,7 +78,7 @@ describe("ProjectLifecycleService", () => {
           path.join(path.parse(root).root, "missing-a.txt"),
           path.join(path.parse(root).root, "missing-b.txt"),
         ],
-        "",
+        "missing-a",
       ],
       [[], ""],
     ] as const) {
@@ -190,12 +190,6 @@ describe("ProjectLifecycleService", () => {
     const root = create_temp_dir();
     const project_path = path.join(root, "current.lg");
     const source = write_file(path.join(root, "source.txt"), "こんにちは\nこんにちは");
-    const trans = write_file(
-      path.join(root, "game.trans"),
-      JSON.stringify({
-        project: { gameEngine: "kag", files: { chapter: { data: [["こんにちは", ""]] } } },
-      }),
-    );
     const game = path.join(root, "game");
     const exe = write_file(path.join(game, "GamePro.exe"));
     fs.writeFileSync(path.join(game, "dialogue.json"), "{");
@@ -213,7 +207,7 @@ describe("ProjectLifecycleService", () => {
       const { snapshot: created_snapshot } = await service.create_project_commit(
         {
           path: project_path,
-          source_paths: [source, trans, exe],
+          source_paths: [source, exe],
         },
         signal,
       );
@@ -222,7 +216,6 @@ describe("ProjectLifecycleService", () => {
         glossary_enable: true,
         "migration.asset_file_type_complete": true,
       });
-      expect(created_snapshot.files["game.trans"]).toMatchObject({ game_engine: "kag" });
       expect(created_snapshot.files["game.wolfrpg"]).toMatchObject({ file_type: "WOLFRPG" });
       expect(created_snapshot.items).toEqual(
         expect.arrayContaining([expect.objectContaining({ src: "原文", file_type: "WOLFRPG" })]),
@@ -284,7 +277,7 @@ describe("ProjectLifecycleService", () => {
     vi.spyOn(database, "transaction").mockImplementation((project, callback) =>
       transaction(project, (writer) => {
         const result = callback(writer);
-        vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+        vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
           throw failure;
         });
         return result;
@@ -486,20 +479,22 @@ describe("ProjectLifecycleService", () => {
     }
   });
 
-  it("create-commit 目标工程已存在时追加时间戳写入新路径", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 2, 3, 4, 5));
+  it("create-commit 目标工程重名时使用首个可用递增序号", async () => {
     const database = new ProjectDatabase("1.0.0");
     try {
       const app_root = create_temp_dir();
       const project_path = write_file(path.join(app_root, "created.lg"), "old-project");
-      const resolved_project_path = path.join(app_root, "created_20260602_030405.lg");
+      const second_project_path = path.join(app_root, "created_2.lg");
+      const third_project_path = path.join(app_root, "created_3.lg");
       const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
       const service = create_service({
         app_root,
         database,
       });
 
+      expect(service.resolve_create_project_path(project_path)).toBe(second_project_path);
+      write_file(second_project_path, "old-second-project");
+      expect(service.resolve_create_project_path(project_path)).toBe(third_project_path);
       await expect(
         service.create_project_commit(
           {
@@ -509,53 +504,14 @@ describe("ProjectLifecycleService", () => {
           signal,
         ),
       ).resolves.toMatchObject({
-        path: resolved_project_path,
+        path: third_project_path,
       });
 
       expect(fs.readFileSync(project_path, "utf-8")).toBe("old-project");
-      expect(fs.existsSync(resolved_project_path)).toBe(true);
+      expect(fs.readFileSync(second_project_path, "utf-8")).toBe("old-second-project");
+      expect(fs.existsSync(third_project_path)).toBe(true);
     } finally {
       await database.close();
-      vi.useRealTimers();
-    }
-  });
-
-  it("create-commit 时间戳路径也存在时追加递增序号", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 2, 3, 4, 5));
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      const app_root = create_temp_dir();
-      const project_path = write_file(path.join(app_root, "created.lg"), "old-project");
-      const timestamped_project_path = write_file(
-        path.join(app_root, "created_20260602_030405.lg"),
-        "old-timestamp",
-      );
-      const resolved_project_path = path.join(app_root, "created_20260602_030405_2.lg");
-      const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
-      const service = create_service({
-        app_root,
-        database,
-      });
-
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(source_path)],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: resolved_project_path,
-      });
-
-      expect(fs.readFileSync(project_path, "utf-8")).toBe("old-project");
-      expect(fs.readFileSync(timestamped_project_path, "utf-8")).toBe("old-timestamp");
-      expect(fs.existsSync(resolved_project_path)).toBe(true);
-    } finally {
-      await database.close();
-      vi.useRealTimers();
     }
   });
 
@@ -781,7 +737,7 @@ describe("ProjectLifecycleService", () => {
         signal,
       );
       expect(result["source_operation"]).toEqual({ saved_assets: 1, directory_changes: [] });
-      const archive = await read_zip_fixture(
+      const archive = read_zip_fixture(
         (await database.read_asset_content(project_path, "game.rpgmaker"))!,
       );
       expect(zip_text(archive, "js/plugins/bad.js")).toEqual(fs.readFileSync(source, "utf8"));

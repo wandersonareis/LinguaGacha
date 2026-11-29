@@ -53,7 +53,8 @@ beforeEach(async () => {
   bind_inference({
     modelsDirectory: "/models",
     cacheDirectory: "/cache",
-    runtimeDirectory: "/runtime",
+    binDirectory: "/bin",
+    agentRuntimeDirectory: "/agent-runtime",
   });
 });
 

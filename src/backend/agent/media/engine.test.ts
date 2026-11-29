@@ -25,7 +25,8 @@ beforeEach(async () => {
   bind_inference({
     modelsDirectory: "/models",
     cacheDirectory: "/cache/media",
-    runtimeDirectory: "/runtime",
+    binDirectory: "/bin",
+    agentRuntimeDirectory: "/agent-runtime",
   });
   fake.created.mockClear();
   fake.close.mockReset().mockResolvedValue(undefined);

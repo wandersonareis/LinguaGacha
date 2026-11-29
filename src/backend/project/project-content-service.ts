@@ -389,7 +389,6 @@ export class ProjectContentService {
         rel_path: file.rel_path,
         file_type: file.file_type,
         sort_index,
-        ...(file.game_engine === undefined ? {} : { game_engine: file.game_engine }),
       };
       for (const item of file.parsed_items) {
         id += 1;
@@ -422,7 +421,7 @@ export class ProjectContentService {
             throw new AppErrors.AppError("file.not_found", {
               public_details: { file: draft.rel_path },
             });
-          const before = await read_image_package(oldContent, draft.rel_path, {
+          const before = read_image_package(oldContent, draft.rel_path, {
             stored: true,
           });
           const after = draft.image!; // 新包在解析入口已校验，复用结果避免再次展开大包。

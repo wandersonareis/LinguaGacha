@@ -38,7 +38,6 @@ export class BackupKit {
   private readonly export_source: BackupKitOptions["export_source"];
   private readonly now: () => Date;
   private readonly app_version: () => string;
-  private readonly compression_level: number | undefined;
 
   public constructor(options: BackupKitOptions) {
     this.source_path = path.resolve(options.source_path);
@@ -47,7 +46,6 @@ export class BackupKit {
     this.export_source = options.export_source;
     this.now = options.now ?? (() => new Date());
     this.app_version = options.app_version ?? (() => "");
-    this.compression_level = options.compression_level;
   }
 
   /** 创建或复用同一内容指纹的备份；关闭时返回 null。 */
@@ -100,12 +98,7 @@ export class BackupKit {
     try {
       await this.export_source(this.source_path, temporary_lg_path);
       digest = digest_lg(this.fs, temporary_lg_path);
-      await write_backup_archive(
-        this.fs,
-        temporary_lg_path,
-        temporary_archive_path,
-        this.compression_level,
-      );
+      await write_backup_archive(this.fs, temporary_lg_path, temporary_archive_path);
       this.replace_file(temporary_archive_path, target_path);
     } catch (cause) {
       throw new BackupKitError("backup.export_failed", "The project backup could not be created.", {

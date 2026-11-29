@@ -17,12 +17,15 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
     const workspace = path.join(root, "workspace");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     const executable =
       process.env.LINGUAGACHA_TEST_ELECTRON ??
       (createRequire(import.meta.url)("electron") as string);
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.resolve("public/fonts"),
       executablePath: executable,
       electronVersion: createRequire(import.meta.url)("electron/package.json").version as string,
@@ -32,7 +35,6 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
         get_agent_media_cache_dir: () => path.join(root, "cache/media"),
         get_agent_python_root_dir: () => path.join(root, "python"),
         get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
-        get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
       },
       proxyResolver: { resolveProxy: async () => "DIRECT" },
     });
@@ -93,7 +95,6 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
           get_agent_builtin_skill_dir: () => path.join(root, "builtin"),
         },
         execution,
-        proxyResolver: { resolveProxy: async () => "DIRECT" },
       });
       const result = await runner.run(
         {

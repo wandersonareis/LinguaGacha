@@ -9,7 +9,15 @@ import type {
 } from "../../shared/backend-runtime";
 import { run_backend_runtime, type BackendRuntimePort } from "./backend-runtime";
 
-const RUNTIME_DIRECTORY = "E:/runtime";
+const RESOURCES = {
+  builtinRoot: "E:/app.asar/builtin",
+  fontsDirectory: "E:/app/fonts",
+  binDirectory: "E:/app/bin",
+  backendParsersDirectory: "E:/app/backend-parsers",
+  agentNodeSeedDirectory: "E:/app/agent-node-seed",
+  agentNpmCliDirectory: "E:/app/agent-npm-cli",
+  agentRuntimeDirectory: "E:/app/agent-runtime",
+} as const;
 
 const runtime_mocks = vi.hoisted(() => {
   const start = vi.fn();
@@ -56,10 +64,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app/builtin",
+      resources: { ...RESOURCES, builtinRoot: "E:/app/builtin" },
       moduleUrl: import.meta.url,
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
     const { imageTextHost } = runtime_mocks.constructor_options[0] as {
@@ -95,10 +101,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app/builtin",
+      resources: { ...RESOURCES, builtinRoot: "E:/app/builtin" },
       moduleUrl: import.meta.url,
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
     const { imageHost } = runtime_mocks.constructor_options[0] as { imageHost: AgentImageHost };
@@ -162,10 +166,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app.asar/builtin",
+      resources: RESOURCES,
       moduleUrl: "file:///E:/app/dist-electron/backend-runtime-worker-entry.js",
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
 
@@ -179,7 +181,7 @@ describe("run_backend_runtime", () => {
     });
     const bootstrap_options = runtime_mocks.constructor_options[0] as {
       appRoot: string;
-      builtinRoot: string;
+      resources: typeof RESOURCES;
       proxyResolver: { resolveProxy: (url: string) => Promise<string> };
       openDirectory: (path: string) => Promise<void>;
       pickSavePath: (name: string) => Promise<string | null>;
@@ -187,7 +189,7 @@ describe("run_backend_runtime", () => {
     expect(bootstrap_options).toMatchObject({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app.asar/builtin",
+      resources: RESOURCES,
     });
     const proxy = bootstrap_options.proxyResolver.resolveProxy("https://example.com");
     const proxy_request = get_host_request(port, "resolve_proxy");
@@ -247,10 +249,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app.asar/builtin",
+      resources: RESOURCES,
       moduleUrl: import.meta.url,
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
     const bootstrap_options = runtime_mocks.constructor_options[0] as {
@@ -281,10 +281,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app.asar/builtin",
+      resources: RESOURCES,
       moduleUrl: import.meta.url,
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
     const bootstrap_options = runtime_mocks.constructor_options[0] as {
@@ -307,10 +305,8 @@ describe("run_backend_runtime", () => {
     await run_backend_runtime({
       defaultAppLanguage: "JA",
       appRoot: "E:/app",
-      builtinRoot: "E:/app.asar/builtin",
+      resources: RESOURCES,
       moduleUrl: import.meta.url,
-      workspaceRuntimeDirectory: RUNTIME_DIRECTORY,
-      fontsDirectory: "E:/app/fonts",
       port,
     });
 

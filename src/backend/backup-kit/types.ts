@@ -33,7 +33,6 @@ export type BackupKitOptions = Readonly<{
   fs: BackupFileSystem;
   now?: () => Date;
   app_version?: () => string;
-  compression_level?: number;
 }>;
 
 export type BackupCreateOptions = Readonly<{

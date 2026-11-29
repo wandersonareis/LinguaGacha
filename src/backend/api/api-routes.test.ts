@@ -74,6 +74,8 @@ const POST_PATHS = new Set([
   "/api/session/project/backup/create",
   "/api/session/project/backup/list",
   "/api/session/project/backup/restore",
+  "/api/session/project/create-temporary",
+  "/api/session/project/save-temporary",
   "/api/workbench/snapshot",
   "/api/project/translation-stats",
   "/api/project/knowledge/read",

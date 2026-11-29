@@ -10,7 +10,7 @@
 - 不负责：关闭数据库、替换项目文件、刷新缓存、创建定时器、读取用户设置。
   这些都由宿主的薄适配层决定。
 
-模块内只允许导入 `node:crypto`、`node:path`、`jszip` 和本目录文件。
+模块内只允许导入 `node:crypto`、`node:path`、`node:zlib` 和本目录文件。
 磁盘访问统一经过 `BackupFileSystem`，方便测试和宿主替换。
 
 ## 公开 API

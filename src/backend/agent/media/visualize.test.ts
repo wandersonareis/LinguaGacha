@@ -13,12 +13,15 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
   async () => {
     const root = path.resolve(process.env.LINGUAGACHA_VISUALIZE_REPORT!);
     const workspace = path.join(root, "workspace");
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
     await cp(path.resolve("public/fonts"), path.join(root, "fonts"), { recursive: true });
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.join(root, "fonts"),
       executablePath:
         process.env.LINGUAGACHA_TEST_ELECTRON ??
@@ -30,13 +33,11 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
         get_agent_media_cache_dir: () => path.join(root, "cache/media"),
         get_agent_python_root_dir: () => path.join(root, "python"),
         get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
-        get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
       },
       proxyResolver: { resolveProxy: async () => "DIRECT" },
     });
     const runner = new AgentWorkspaceRunner({
       execution,
-      proxyResolver: { resolveProxy: async () => "DIRECT" },
       paths: {
         get_agent_user_skill_dir: () => path.join(root, "skills"),
         get_agent_builtin_skill_dir: () => path.join(root, "builtin"),
