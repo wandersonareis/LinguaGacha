@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { ZipBuffer, ZipEntry, createZipArchiveSync } from "node:zlib";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { default_native_fs } from "../../native/native-fs";
@@ -87,6 +89,35 @@ describe("BackupKit", () => {
     });
     expect(fs.readFileSync(source, "utf-8")).toBe("legacy");
     expect(fs.existsSync(legacy)).toBe(true);
+  });
+
+  it("旧版 deflate 归档仍可恢复，新备份写入 zstd 条目", async () => {
+    using temp = create_temp();
+    // 体量需大于压缩头开销，条目才不会回退 store。
+    const legacy_text = "宿命の剣は魔法の王国を語る。".repeat(20_000);
+    const source = write_source(temp.path, "project.lg", legacy_text);
+    const directory = path.join(temp.path, "backups");
+    fs.mkdirSync(directory, { recursive: true });
+    // 手工构造 jszip/node:zlib 时代的 deflate 归档，读取须按条目方法透明解压。
+    const legacy_archive = path.join(directory, "2026-01-01T00-00-00-000Z_manual.lg.zip");
+    fs.writeFileSync(
+      legacy_archive,
+      Buffer.concat([
+        ...createZipArchiveSync([ZipEntry.createSync("project.lg", Buffer.from(legacy_text), {
+          method: "deflate",
+        })]),
+      ]),
+    );
+    const kit = create_kit(temp.path, source);
+    await kit.restore(path.basename(legacy_archive), async (staged_path) => {
+      fs.copyFileSync(staged_path, source);
+    });
+    expect(fs.readFileSync(source, "utf-8")).toBe(legacy_text);
+
+    const created = await kit.create();
+    const archive_bytes = fs.readFileSync(path.join(directory, created!.file));
+    const entry = [...new ZipBuffer(archive_bytes).values()].find((candidate) => candidate.isFile);
+    expect(entry!.method).toBe(93); // zstd 条目（方法 93）：新备份统一 zstd，旧版 deflate(8) 仅保留读取兼容。
   });
 
   it("拒绝越界文件名和损坏归档", async () => {

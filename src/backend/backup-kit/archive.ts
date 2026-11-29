@@ -39,14 +39,17 @@ export function backup_file_name(created_at: Date, reason: string): string {
   return `${stamp}_${sanitize_reason(reason)}${BACKUP_ARCHIVE_SUFFIX}`;
 }
 
-/** 归档只承载一个 `.lg`；deflate 默认级别通常把 SQLite 文件降到原来的十分之一左右。 */
+/** 归档只承载一个 `.lg`；新备份统一 zstd：压缩比与速度均优于 deflate，缩短写前备份的阻塞时间。 */
 export async function write_backup_archive(
   fs: BackupFileSystem,
   source_lg_path: string,
   target_archive_path: string,
 ): Promise<void> {
   const archive = createZipArchiveSync([
-    ZipEntry.createSync(path.basename(source_lg_path), fs.read_file(source_lg_path)),
+    // 读取按条目方法透明解压，旧版 deflate 归档仍可恢复；待存量备份淘汰后可移除该兼容读取。
+    ZipEntry.createSync(path.basename(source_lg_path), fs.read_file(source_lg_path), {
+      method: "zstd",
+    }),
   ]);
   fs.write_file_atomic(target_archive_path, Buffer.concat([...archive]));
 }
