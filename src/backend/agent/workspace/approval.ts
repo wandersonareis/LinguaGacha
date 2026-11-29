@@ -1,7 +1,4 @@
-import type {
-  AgentPendingWritePreview,
-  AgentPendingWriteSummary,
-} from "../../../shared/agent";
+import type { AgentPendingWritePreview, AgentPendingWriteSummary } from "../../../shared/agent";
 
 /** 工作区在授权前给出的完整风险计数，供 Agent 会话累计。 */
 export type AgentWorkspaceWriteRisk = Readonly<{

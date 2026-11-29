@@ -14,6 +14,7 @@ const GET_PATHS = new Set([
   "/api/agent/tool-image",
   "/api/agent/uploads/:id",
   "/api/health",
+  "/api/session/projects",
   "/api/events/stream",
   "/api/agent/snapshot",
   "/api/models/selection",
@@ -27,11 +28,15 @@ const POST_PATHS = new Set([
   "/api/models/auth/logout",
   "/api/agent/personality/read",
   "/api/agent/personality/save",
+  "/api/agent/skills",
   "/api/skills/delete",
   "/api/skills/snapshot",
   "/api/skills/enabled",
   "/api/skills/reorder",
   "/api/skills/tree",
+  "/api/plugins/snapshot",
+  "/api/plugins/enabled",
+  "/api/plugins/open-folder",
   "/api/skills/file/read",
   "/api/skills/file/save",
   "/api/skills/file/change",
@@ -61,16 +66,16 @@ const POST_PATHS = new Set([
   "/api/session/project/manifest",
   "/api/session/project/snapshot",
   "/api/session/project/close",
+  "/api/session/project/rename",
   "/api/session/project/preview",
-  "/api/session/source-files/summary",
   "/api/session/project/default-name",
   "/api/session/project/open",
   "/api/session/project/create",
-  "/api/session/project/snapshots",
-  "/api/session/project/snapshot/restore",
-  "/api/session/project/snapshot/rollback",
-  "/api/session/project/scheduled-backups",
-  "/api/session/project/scheduled-backups/restore",
+  "/api/session/project/backup/create",
+  "/api/session/project/backup/list",
+  "/api/session/project/backup/restore",
+  "/api/session/project/create-temporary",
+  "/api/session/project/save-temporary",
   "/api/workbench/snapshot",
   "/api/project/translation-stats",
   "/api/project/knowledge/read",
@@ -113,9 +118,6 @@ const POST_PATHS = new Set([
   "/api/toolbox/translation-transfer/apply",
   "/api/settings/app",
   "/api/settings/update",
-  "/api/settings/directory/available",
-  "/api/formats/catalog",
-  "/api/formats/set-enabled",
   "/api/settings/recent-projects/add",
   "/api/settings/recent-projects/remove",
   "/api/models/snapshot",
@@ -145,11 +147,17 @@ describe("register_api_routes", () => {
     expect(new Set(all_paths).size).toBe(all_paths.length);
   });
 
-  it("GET 路由返回 Agent、模型选择和目录快照", () => {
+  it("GET 路由返回指定对话、模型选择和目录快照", async () => {
     const fixture = create_route_fixture();
     const json = (value: unknown) => value; // 保留原始响应对象以验证公开载荷。
 
-    expect(read_get_handler(fixture.get, "/api/agent/snapshot")({ json })).toEqual({
+    const get_snapshot = read_get_handler(fixture.get, "/api/agent/snapshot") as unknown as (
+      request: Request,
+    ) => Promise<Response>;
+    const response = await get_snapshot(
+      new Request("http://127.0.0.1/api/agent/snapshot?projectId=project"),
+    );
+    expect(await response.json()).toEqual({
       ok: true,
       data: {
         revision: 0,
@@ -189,7 +197,7 @@ describe("register_api_routes", () => {
       ),
     );
 
-    expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("chat-1", "tool:1:c1", "2");
+    expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("tool:1:c1", "2");
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -197,15 +205,35 @@ describe("register_api_routes", () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
   });
 
+  it("批量任务停止只发送确认的批次，并返回同一工程快照", async () => {
+    const fixture = create_route_fixture();
+    const stop = read_post_handler(fixture.post_json, "/api/batch-task/stop");
+    expect(read_post_handler(fixture.post_json, "/api/batch-task/snapshot")({})).toEqual({
+      batch_tasks: fixture.batch_task_snapshot,
+    });
+    await expect(stop({ run_ids: ["translation", "request"] })).resolves.toEqual({
+      accepted: true,
+      batch_tasks: fixture.batch_task_snapshot,
+    });
+    await expect(stop({ run_ids: ["", 1] })).rejects.toMatchObject({
+      code: "request.validation_failed",
+    });
+    expect(fixture.stop_tasks).toHaveBeenCalledExactlyOnceWith(["translation", "request"]);
+  });
+
   it("POST 路由把任务与 Agent 命令原样转交组合根", async () => {
     const fixture = create_route_fixture();
     const task = { task_type: "translation" };
     const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
 
-    expect(read_post_handler(fixture.post_json, "/api/batch-translation/start")(task)).toEqual({
-      accepted: true,
-    });
+    await expect(
+      read_post_handler(fixture.post_json, "/api/batch-translation/start")(task),
+    ).resolves.toEqual({ accepted: true });
     expect(fixture.start_task).toHaveBeenCalledWith(task);
+    expect(fixture.create_safety_backup).toHaveBeenCalledWith(
+      "E:/demo.lg",
+      "before-batch-translation",
+    );
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/message")(message),
     ).resolves.toEqual({ revision: 7 });
@@ -255,10 +283,6 @@ describe("register_api_routes", () => {
     expect(fixture.input_command).toHaveBeenCalledWith("revise", revision);
     expect(read_post_handler(fixture.post_json, "/api/agent/stop")({})).toEqual({ revision: 7 });
     expect(fixture.stop).toHaveBeenCalledWith();
-    await expect(read_post_handler(fixture.post_json, "/api/agent/reset")({})).resolves.toEqual({
-      revision: 7,
-    });
-    expect(fixture.reset).toHaveBeenCalledWith();
   });
 
   it("POST 路由从组合根读取统一运行时快照", () => {
@@ -269,26 +293,12 @@ describe("register_api_routes", () => {
     });
   });
 
-  it("来源摘要与默认名称路由将路径原样转交生命周期服务", () => {
-    const fixture = create_route_fixture();
-    const request = { source_paths: ["E:/source"] };
-
-    expect(read_post_handler(fixture.post_json, "/api/session/source-files/summary")(request)).toBe(
-      fixture.source_file_summary,
-    );
-    expect(fixture.summarize_source_files).toHaveBeenCalledWith(request);
-    expect(
-      read_post_handler(fixture.post_json, "/api/session/project/default-name")(request),
-    ).toEqual({ project_name: "source" });
-    expect(fixture.get_default_project_name).toHaveBeenCalledWith(request);
-  });
-
-  it("设置更新只调用组合根提供的受保护写入口", () => {
+  it("应用设置响应提供快照与空工程回执", () => {
     const fixture = create_route_fixture();
 
     expect(
       read_post_handler(fixture.post_json, "/api/settings/update")({ app_language: "ZH" }),
-    ).toEqual({ settings: { app_language: "ZH" } });
+    ).toEqual({ settings: { app_language: "ZH" }, accepted: true, changes: [] });
     expect(fixture.update_settings).toHaveBeenCalledWith({ app_language: "ZH" });
   });
 
@@ -297,6 +307,26 @@ describe("register_api_routes", () => {
     const request = { project_path: "E:/demo.lg", output_directory: "E:/output" };
     read_post_handler(fixture.post_json, "/api/translation/files/generate")(request);
     expect(fixture.generate_files).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
+  it("备份路由转交工程身份和文件名", () => {
+    const fixture = create_route_fixture();
+    const create_body = { projectId: "p1" };
+    const list_body = { projectId: "p2" };
+    const restore_body = { projectId: "p3", file: "2026-01-01_manual.lg.zip" };
+
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/create")(create_body),
+    ).toEqual({ backup: { file: "manual.lg.zip" }, projectId: "p1" });
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/list")(list_body),
+    ).toEqual({ backups: [], projectId: "p2" });
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/restore")(restore_body),
+    ).toEqual({ restored: restore_body.file });
+    expect(fixture.create_project_backup).toHaveBeenCalledWith(create_body);
+    expect(fixture.list_project_backups).toHaveBeenCalledWith(list_body);
+    expect(fixture.restore_project_backup).toHaveBeenCalledWith(restore_body);
   });
 
   it("组合选模载荷原样转交唯一选模入口", () => {
@@ -324,6 +354,8 @@ function create_route_fixture() {
   const get = vi.fn();
   const post_json = vi.fn();
   const start_task = vi.fn(() => ({ accepted: true }));
+  const batch_task_snapshot = { revision: 7, activity: null, tasks: [] };
+  const stop_tasks = vi.fn(async () => true);
   const acknowledgement = { revision: 7 };
   const input_command = vi.fn(async () => acknowledgement);
   const input_command_status = vi.fn(() => acknowledgement);
@@ -339,12 +371,19 @@ function create_route_fixture() {
   const update_settings = vi.fn((request: JsonRecord) => ({ settings: request }));
   const generate_files = vi.fn();
   const select_model = vi.fn((request: JsonRecord) => ({ selected: request }));
+  const create_project_backup = vi.fn((body: JsonRecord) => ({
+    backup: { file: "manual.lg.zip" },
+    projectId: body.projectId,
+  }));
+  const list_project_backups = vi.fn((body: JsonRecord) => ({
+    backups: [],
+    projectId: body.projectId,
+  }));
+  const restore_project_backup = vi.fn((body: JsonRecord) => ({ restored: body.file }));
+  const create_safety_backup = vi.fn(async () => undefined);
   const copy_model = vi.fn();
-  const source_file_summary = { source_file_count: 1, format_hit_counts: { txt: 1 } };
-  const summarize_source_files = vi.fn(() => source_file_summary);
-  const get_default_project_name = vi.fn(() => ({ project_name: "source" }));
   const agent = {
-    get_snapshot: vi.fn(() => ({
+    read_snapshot: vi.fn(async () => ({
       revision: 0,
       state: "idle",
       pendingDecision: null,
@@ -354,6 +393,7 @@ function create_route_fixture() {
       doing: null,
       context: { tokens: null, compactable: false, limits: null },
     })),
+    assert_chat_identity: vi.fn(),
     read_tool_image,
     input_command,
     input_command_status,
@@ -368,16 +408,20 @@ function create_route_fixture() {
   } as unknown as AgentService;
   const services = {
     modelCatalog: { get_snapshot: () => catalog_snapshot },
-    app: {
-      metadata: {},
-      settings: {},
-      updateSettings: update_settings,
-      checkDirectory: vi.fn(() => ({ available: true })),
-    },
-    project: {
-      lifecycle: { summarize_source_files, get_default_project_name },
-      summary: {},
-      content: {},
+    create_project_backup,
+    list_project_backups,
+    restore_project_backup,
+    create_safety_backup,
+    app: { metadata: {}, settings: { update_app_settings: update_settings } },
+    lifecycle: {},
+    projects: {
+      require: (_projectId: string) => ({
+        path: "E:/demo.lg",
+        agent,
+        batchTranslation: { start: start_task },
+        batchTasks: { build_snapshot: () => batch_task_snapshot, request_stop: stop_tasks },
+        generation: { generate_files },
+      }),
     },
     proofreading: { query: {}, commands: {} },
     quality: { statistics: {}, rules: {}, prompts: {} },
@@ -394,16 +438,16 @@ function create_route_fixture() {
     runtime: {
       getSnapshot: vi.fn(() => ({ runtime: { revision: 0, owner: null } })),
     },
-  } as unknown as BackendServices;
+  } as unknown as BackendServices<AgentService>;
 
   register_api_routes({
     app: { get } as unknown as Hono,
     services,
-    agent,
     personality: { read: vi.fn(), save: vi.fn() },
     skills: {
       delete: vi.fn(),
       snapshot: vi.fn(),
+      read_reference_skills: vi.fn(),
       set_enabled: vi.fn(),
       tree: vi.fn(),
       read_file: vi.fn(),
@@ -434,15 +478,18 @@ function create_route_fixture() {
     resolve_write_approval,
     reorder_queued_messages,
     update_queued_message,
-    source_file_summary,
-    get_default_project_name,
-    summarize_source_files,
     start_task,
+    batch_task_snapshot,
+    stop_tasks,
     stop,
     update_settings,
     generate_files,
     select_model,
     copy_model,
+    create_project_backup,
+    list_project_backups,
+    restore_project_backup,
+    create_safety_backup,
   };
 }
 

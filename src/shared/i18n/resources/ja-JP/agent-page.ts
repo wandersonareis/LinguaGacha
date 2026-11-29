@@ -1,7 +1,6 @@
 import type { zh_cn_agent_page } from "../zh-CN/agent-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_agent_page = {
-  project_required: "まずプロジェクトファイルを作成または開いてください …",
   document: {
     conversation: "会話",
     open: "開く",
@@ -22,9 +21,8 @@ export const ja_jp_agent_page = {
     translation_description:
       "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
     media_description:
-      "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していない点にご注意ください。gemini と doubao-seed-lite を推奨します。</emphasis>",
+      "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。</emphasis>",
     follow: "メインモデルに従う",
-    follow_translation: "翻訳モデルに従う",
   },
   title: "AGENT",
   thinking: "思考過程",
@@ -54,11 +52,10 @@ export const ja_jp_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "翻訳対象のファイルやフォルダーをドラッグして、ワンクリックで翻訳 …!",
     placeholder: "タスクを入力するか、@ でスキルや指示を選択 …",
+    empty_project_placeholder: "翻訳したいファイルやフォルダーをここにドロップ …",
     edit_assistant_placeholder: "モデルの返信を編集 …",
     newline: "改行",
-    drop_files: "ドロップしてファイルを追加",
   },
   mention: {
     files: {
@@ -118,9 +115,6 @@ export const ja_jp_agent_page = {
     tooltip: "書き込み権限の承認モード",
     title: "プロジェクトデータを書き込み中",
     summary: {
-      mass_change: "一括書き込みを検出しました。確認してください",
-      mass_items: "今回の項目数: {count}",
-      same_dst: "同じ訳文: {count}",
       files: "ファイル {count} 件",
       items: "項目データ {count} 件",
       glossary: "用語ルール {count} 件",
@@ -131,29 +125,28 @@ export const ja_jp_agent_page = {
       prompts: "カスタムプロンプト {count} 件",
     },
     preview: {
-      cumulative: "今回: {count} 件 · 同じ訳: {same}",
-      top_dst: '同じ訳: {count} → "{text}"',
-      stats: "{total} 件 · {distinct} 種類 · {files} ファイル",
-      noop: "{count} 件変更なし",
-      empty: "{count} 件空",
-      file_list: "ファイル: {files}",
-      show_sample: "サンプルを表示 ({shown}/{total})",
-      hide_sample: "サンプルを隠す",
-      sample_id: "ID",
-      sample_file: "ファイル",
-      sample_before: "変更前",
-      sample_after: "変更後",
-      empty_value: "(空)",
+      title: "今回の書き込みプレビュー",
+      total: "実際の変更 {COUNT} 件",
+      files: "対象ファイル {COUNT} 件",
+      distinct: "異なる訳文 {COUNT} 種",
+      noop: "変更なし {COUNT} 件",
+      empty: "空の訳文 {COUNT} 件",
+      top: "最多重複: {TEXT}（{COUNT} 回）",
+      truncated: "先頭 {COUNT} 件のみ表示しています",
+    },
+    cumulative: {
+      title: "このラウンドの累計書き込み",
+      total: "このラウンドで {COUNT} 件を書き込みました",
+      same: "同じ訳文が {COUNT} 回出現しています",
+      warning: "大量の書き込みです。訳文が意図どおりか確認してください。",
     },
     reject: "拒否",
     allow_once: "今回の書き込みを許可",
   },
   decision: {
-    paused_remaining: "一時停止中 · 残り {time}",
     remaining: "残り {time}",
     custom: "カスタム",
     custom_placeholder: "回答を入力 …",
-    cancel: "この質問をキャンセル",
   },
   compaction: {
     running: "コンテキストを圧縮中",
@@ -168,7 +161,6 @@ export const ja_jp_agent_page = {
     send: "送信",
     stop: "停止",
     applying: "プロジェクトの変更を適用中です。完了するまで停止できません",
-    new_task: "新しいタスク",
     add_file: "ファイルを追加",
     common_instructions: "よく使う指示",
     continue: "続ける",
@@ -192,7 +184,6 @@ export const ja_jp_agent_page = {
   },
   confirm: {
     fork: "この返信から分岐して新しい会話を作成しますか？",
-    new_task: "新しい会話タスクを始めますか …?",
     thinking_off:
       "モデルの思考をオフにすると AGENT のタスク遂行能力が大きく低下します。続けますか …?",
   },
@@ -220,7 +211,6 @@ export const ja_jp_agent_page = {
     continue: "続行できませんでした。再試行してください …",
     queue_send: "メッセージを今すぐ送信できませんでした。キューに保持されています …",
     stop: "停止できませんでした。再試行してください …",
-    reset: "新しいタスクを作成できませんでした。再試行してください …",
     approval_mode: "書き込みの承認モードを更新できませんでした。再試行してください …",
     compact: "コンテキストを圧縮できませんでした。再試行してください …",
   },
@@ -228,5 +218,12 @@ export const ja_jp_agent_page = {
     restoring: "セッションを復元中",
     runtime_busy: "別のタスクが実行中です",
     settling: "現在のタスクを終了中",
+  },
+  star_prompt: {
+    action: "✨ スターをちょうだい ( •̀ ᗜ •́ )つ✮",
+    description:
+      "あなたの小さなスター ✨ は LinguaGacha にとってとても大切です …!\n使いやすいと感じたら、GitHub プロジェクトページで Star を点けてね …!",
+    never_remind: "今後表示しない",
+    open_github: "GitHub へ移動",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

@@ -46,7 +46,10 @@ describe("ProjectFileLock", () => {
     using temp = create_temp();
     const blocker = path.join(temp.path, "blocker");
     fs.writeFileSync(blocker, "");
-    const options = { data_root: path.join(blocker, "data"), temp_root: path.join(temp.path, "temp") };
+    const options = {
+      data_root: path.join(blocker, "data"),
+      temp_root: path.join(temp.path, "temp"),
+    };
     const project = write_project(temp.path, "demo.lg");
     const first = await ProjectFileLock.acquire(project, options);
     try {

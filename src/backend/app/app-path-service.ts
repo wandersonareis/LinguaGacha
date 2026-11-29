@@ -1,5 +1,6 @@
 import { TRANSLATION_PROMPT } from "../../domain/prompt";
 import { random_id } from "../../shared/utils/identifier";
+import { validate_file_name } from "../../shared/utils/file-name";
 import os from "node:os";
 import path from "node:path";
 import * as AppErrors from "../../shared/error";
@@ -19,8 +20,7 @@ const USER_DATA_DIR_NAME = "userdata";
 const BERSERKER_DIR_NAME = "berserker";
 const SKILLS_DIR_NAME = "skills";
 const AGENT_WORKSPACE_DIR_NAME = "workspace";
-const PLUGIN_DIR_NAME = "plugins";
-const PLUGIN_STATE_FILE_NAME = "plugins.json";
+const TEMP_DIR_NAME = "temp";
 const LOG_DIR_NAME = "log";
 const TEMPLATE_DIR_NAME = "template";
 const PRESET_DIR_NAME = "preset";
@@ -47,6 +47,7 @@ export function resolve_preset_file(
   if (
     !has_valid_part_count ||
     (source !== "builtin" && source !== "user") ||
+    file_name.includes("\0") ||
     path.win32.basename(file_name) !== file_name || // 同时识别两种路径分隔符和盘符。
     !file_name.toLowerCase().endsWith(options.extension)
   ) {
@@ -58,6 +59,23 @@ export function resolve_preset_file(
     ? (find_existing_preset_path(candidate, native_fs) ?? candidate)
     : candidate;
   return { source, file_name, file_path };
+}
+
+/** 新预设的主干先规范并校验，再定位目标。传入文件系统可复用已有的等价拼写。 */
+export function resolve_new_user_preset_file(
+  name: string,
+  extension: ".json" | ".txt",
+  directory: string,
+  native_fs?: NativeFs,
+): { file_name: string; file_path: string } {
+  const stem = name.trim().normalize("NFC");
+  validate_file_name(stem);
+  const file_name = stem + extension;
+  const candidate = path.join(directory, file_name);
+  const file_path = native_fs
+    ? (find_existing_preset_path(candidate, native_fs) ?? candidate)
+    : candidate;
+  return { file_name, file_path };
 }
 
 /** 规范路径缺失时才扫描原目录，兼容磁盘保留的等价文件名。 */
@@ -155,6 +173,11 @@ export class AppPathService {
     return this.get_user_data_path(AGENT_WORKSPACE_DIR_NAME);
   }
 
+  /** 返回不跨 GUI Backend 启动保留的临时数据根。 */
+  public get_temp_dir(): string {
+    return this.get_user_data_path(TEMP_DIR_NAME);
+  }
+
   /** 所有工程共用普通 npm 工程，系统锁文件位于工程目录之外。 */
   public get_agent_node_root_dir(): string {
     return this.get_user_data_path("node");
@@ -176,7 +199,7 @@ export class AppPathService {
   }
 
   /** 保留 node.lock 的物理身份，让不同应用版本继续共享同一租约与 Windows Job。 */
-  public get_agent_execution_lock_path(): string {
+  public get_agent_preparation_lock_path(): string {
     return this.get_user_data_path("node.lock");
   }
 
@@ -241,16 +264,6 @@ export class AppPathService {
    */
   public get_agent_user_skill_dir(): string {
     return this.get_user_data_path(SKILLS_DIR_NAME);
-  }
-
-  /** 返回格式插件根目录；插件目录由用户维护，不随应用版本覆盖。 */
-  public get_format_plugin_root_dir(): string {
-    return this.get_user_data_path(PLUGIN_DIR_NAME);
-  }
-
-  /** 返回格式插件启停状态文件，和插件目录同属用户数据。 */
-  public get_format_plugin_state_path(): string {
-    return this.get_user_data_path(PLUGIN_STATE_FILE_NAME);
   }
 
   /**

@@ -1,5 +1,4 @@
-// Plataformas sem bloqueio de exclusão nativo carregam um módulo vazio;
-// o wrapper TypeScript trata a ausência das funções como "sem guard".
+// 没有原生删除保护的平台加载空模块；TypeScript 包装层把缺少函数视为“无 guard”。
 #include <node_api.h>
 
 namespace {

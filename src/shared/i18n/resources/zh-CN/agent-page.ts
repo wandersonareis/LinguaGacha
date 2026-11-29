@@ -1,5 +1,4 @@
 export const zh_cn_agent_page = {
-  project_required: "请首先创建或者打开工程文件 …",
   document: {
     conversation: "对话",
     open: "打开",
@@ -21,7 +20,6 @@ export const zh_cn_agent_page = {
     media_description:
       "音视频识别时使用的模型，由主控模型判断使用时机\n<emphasis>请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite</emphasis>",
     follow: "跟随主控模型",
-    follow_translation: "跟随翻译模型",
   },
   title: "AGENT",
   thinking: "思考过程",
@@ -51,11 +49,10 @@ export const zh_cn_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "请拖入作为翻译目标的文件或文件夹，一键翻译 …!",
     placeholder: "描述任务，或输入 @ 选择技能或指令 …",
+    empty_project_placeholder: "请把要翻译的文件或文件夹拖到这里 …",
     edit_assistant_placeholder: "修改模型回复 …",
     newline: "换行",
-    drop_files: "松开以添加文件",
   },
   mention: {
     files: {
@@ -113,9 +110,6 @@ export const zh_cn_agent_page = {
     tooltip: "写入权限审批模式",
     title: "正在写入工程数据",
     summary: {
-      mass_change: "检测到批量写入，请确认",
-      mass_items: "本批条目 {count} 条",
-      same_dst: "相同译文 {count} 条",
       files: "文件 {count} 个",
       items: "条目数据 {count} 条",
       glossary: "术语规则 {count} 条",
@@ -126,29 +120,28 @@ export const zh_cn_agent_page = {
       prompts: "自定义提示词 {count} 条",
     },
     preview: {
-      cumulative: "本轮：{count} 条 · 相同译文：{same}",
-      top_dst: '相同译文：{count} → "{text}"',
-      stats: "{total} 条 · {distinct} 个不同值 · {files} 个文件",
-      noop: "{count} 条无变化",
-      empty: "{count} 条为空",
-      file_list: "文件：{files}",
-      show_sample: "查看样本（{shown}/{total}）",
-      hide_sample: "隐藏样本",
-      sample_id: "ID",
-      sample_file: "文件",
-      sample_before: "原值",
-      sample_after: "新值",
-      empty_value: "（空）",
+      title: "本次写入预览",
+      total: "实际变化 {COUNT} 条",
+      files: "涉及 {COUNT} 个文件",
+      distinct: "{COUNT} 种译文",
+      noop: "{COUNT} 条未变化",
+      empty: "{COUNT} 条空译文",
+      top: "重复最多：{TEXT}（{COUNT} 次）",
+      truncated: "仅显示前 {COUNT} 条",
+    },
+    cumulative: {
+      title: "本轮累计写入",
+      total: "本轮已写入 {COUNT} 条",
+      same: "其中同一译文出现 {COUNT} 次",
+      warning: "这是大批量写入，请确认译文是否符合预期。",
     },
     reject: "拒绝",
     allow_once: "允许本次写入",
   },
   decision: {
-    paused_remaining: "已暂停 · 剩余时间 {time}",
     remaining: "剩余时间 {time}",
     custom: "自定义",
     custom_placeholder: "输入自定义答案 …",
-    cancel: "取消本次提问",
   },
   compaction: {
     running: "正在压缩上下文",
@@ -163,7 +156,6 @@ export const zh_cn_agent_page = {
     send: "发送",
     stop: "停止",
     applying: "正在应用工程修改，完成前不可停止",
-    new_task: "新任务",
     add_file: "添加文件",
     common_instructions: "指令",
     continue: "继续",
@@ -183,7 +175,6 @@ export const zh_cn_agent_page = {
   },
   confirm: {
     fork: "是否确认从此回复处分叉创建新对话？",
-    new_task: "是否确认开始新的对话任务 …?",
     thinking_off: "模型思考关闭时 AGENT 任务智能会显著下降，是否确认继续执行 …?",
   },
   status: { running: "正在处理", success: "已完成", error: "失败", stopped: "已停止" },
@@ -210,7 +201,6 @@ export const zh_cn_agent_page = {
     continue: "继续失败 …",
     queue_send: "立即发送消息失败 …",
     stop: "停止失败 …",
-    reset: "新任务创建失败 …",
     approval_mode: "写入请求审批模式更新失败 …",
     compact: "上下文压缩失败 …",
   },
@@ -218,5 +208,12 @@ export const zh_cn_agent_page = {
     restoring: "正在恢复会话",
     runtime_busy: "其它任务正在运行",
     settling: "正在结束当前任务",
+  },
+  star_prompt: {
+    action: "✨ 帮我点星啦 ( •̀ ᗜ •́ )つ✮",
+    description:
+      "你的小星星 ✨ 对于 LinguaGacha 来说很重要 …!\n要是觉得还称手，请在 GitHub 项目主页点亮 Star …!",
+    never_remind: "不再提醒",
+    open_github: "跳转到 GitHub",
   },
 } as const;

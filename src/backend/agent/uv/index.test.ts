@@ -4,12 +4,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UV_INDEXES } from "./runtime";
+import type { WorkspaceRequest } from "../workspace/runtime/protocol";
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn }));
 
 let root = "";
-const call = vi.fn(async () => "mirror"); // 宿主返回的对话默认源
+let package_source: "mirror" | "official";
+const call = vi.fn(async (request: WorkspaceRequest) => {
+  if (request.kind === "acquire_resource") return 1;
+  if (request.kind === "release_resource") return null;
+  return package_source;
+});
 
 /** 每个用例重新加载模块，绑定独立的 uv 配置与宿主请求通道。 */
 async function load_uv() {
@@ -18,7 +24,6 @@ async function load_uv() {
   const { bind_workspace_requests } = await import("../workspace/runtime/request-channel");
   bind_uv({
     pythonRoot: root,
-    runtimeDirectory: path.join(root, "app"),
     uvExecutable: "application-uv",
   });
   bind_workspace_requests({ call });
@@ -28,6 +33,7 @@ async function load_uv() {
 beforeEach(() => {
   vi.resetModules();
   call.mockClear();
+  package_source = "mirror";
   root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-uv-"));
   spawn.mockReset().mockImplementation(() => {
     const child = new EventEmitter();
@@ -73,14 +79,20 @@ it("固定工程并隔离宿主 Python 配置，保留应用代理", async () =>
     expect(env[key]).toBeUndefined();
 });
 
-it("预置包声明每个根脚本只准备一次，失败后允许重试", async () => {
-  let prepare_attempts = 0;
+it("旧 lg-runtime 声明只摘除一次，失败后允许重试，注释与只读干净工程不抢锁", async () => {
+  const project = path.join(root, "project");
+  fs.mkdirSync(project);
+  fs.writeFileSync(
+    path.join(project, "pyproject.toml"),
+    '[project]\ndependencies = ["lg-runtime"]\n[tool.uv.sources]\nlg-runtime = { path = "missing", editable = true }\n',
+  );
+  let removal_attempts = 0;
   spawn.mockImplementation((_file, args: string[]) => {
     const child = new EventEmitter();
     queueMicrotask(() => {
-      const prepare = args.includes("--editable");
-      if (prepare) prepare_attempts += 1;
-      child.emit("close", prepare && prepare_attempts === 1 ? 1 : 0, null);
+      const removal = args.includes("remove") && args.includes("lg-runtime");
+      if (removal) removal_attempts += 1;
+      child.emit("close", removal && removal_attempts === 1 ? 1 : 0, null);
     });
     return child;
   });
@@ -88,8 +100,21 @@ it("预置包声明每个根脚本只准备一次，失败后允许重试", asyn
   await expect(uv.run(["--version"])).rejects.toThrow();
   await uv.run(["--version"]);
   await uv.run(["--version"]);
-  expect(prepare_attempts).toBe(2);
+  expect(removal_attempts).toBe(2);
   expect(spawn.mock.calls.filter(([, args]) => args.includes("--version"))).toHaveLength(2);
+
+  // 新进程面对已清理或仅含注释/孤立 source 的工程时，只读命令既不触发 remove 也不申请写锁。
+  vi.resetModules();
+  call.mockClear();
+  spawn.mockClear();
+  fs.writeFileSync(
+    path.join(project, "pyproject.toml"),
+    '# legacy lg-runtime\n[project]\ndependencies = []\n[tool.uv.sources]\nlg-runtime = { path = "missing", editable = true }\n',
+  );
+  const fresh = await load_uv();
+  await fresh.run(["--version"]);
+  expect(call).not.toHaveBeenCalled();
+  expect(spawn).toHaveBeenCalledTimes(1);
 });
 
 it("初始化清理中断残留，已有工程保留用户声明及缺失状态", async () => {
@@ -146,8 +171,8 @@ it("只给取包命令补默认索引，显式来源、本地操作与程序参�
     ["--directory", "project", "run", "--no-sync", "python"],
   ])
     expect(await index(args), args.join(" ")).toBeUndefined();
-  expect(call).not.toHaveBeenCalled();
-  call.mockResolvedValueOnce("official");
+  expect(call.mock.calls).not.toContainEqual([{ kind: "resolve_package_source" }]);
+  package_source = "official";
   expect(await index(["sync"])).toBe(UV_INDEXES.official);
   expect(call).toHaveBeenCalledWith({ kind: "resolve_package_source" });
 });

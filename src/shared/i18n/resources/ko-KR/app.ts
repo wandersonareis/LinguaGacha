@@ -47,6 +47,7 @@ export const ko_kr_app = {
     cancel: "취소",
     confirm: "확인",
     close: "닫기",
+    open: "열기",
     create: "추가",
     delete: "삭제",
     edit: "편집",
@@ -65,6 +66,7 @@ export const ko_kr_app = {
     select_folder: "폴더 선택",
   },
   feedback: {
+    invalid_file_name: "파일 이름에 사용할 수 없는 문자가 포함되어 있습니다 …",
     activate_link: "링크를 처리하지 못했습니다 …",
     load_failed: "불러오기 실패 …",
     refresh_failed: "새로 고침 실패 …",
@@ -89,18 +91,50 @@ export const ko_kr_app = {
     import_success: "데이터를 가져왔습니다",
     no_valid_data: "유효한 데이터가 없습니다",
     update_failed: "업데이트에 실패했습니다 …",
-    project_settings_aligned: "현재 설정에 맞춰 프로젝트 설정을 업데이트했습니다",
+    project_settings_saved: "프로젝트 설정을 저장했습니다",
   },
   error_boundary: {
     eyebrow: "Renderer Runtime",
     title: "페이지 실행 중 오류가 발생했습니다",
     description: "현재 창을 보호 화면으로 전환했습니다. 오류 상세 내용은 로그에 기록되었습니다 …",
   },
-  project_settings_alignment: {
-    field: {
-      mtool_optimizer_enable: "MTool 최적화",
-      skip_duplicate_source_text_enable: "중복 원문 건너뛰기",
+  project_prefilter: {
+    mtool_optimizer_enable: {
+      title: "MTool 최적화",
+      description:
+        "MTool 텍스트 번역 시 <emphasis>번역 시간과 Token 사용량을 최대 40% 줄일 수 있습니다</emphasis>.\n기본적으로 사용합니다.",
     },
+    skip_duplicate_source_text_enable: {
+      title: "중복 원문 건너뛰기",
+      description:
+        "프로젝트 전체에서 텍스트가 같은 항목은 한 번만 번역하고 <emphasis>번역문을 재사용</emphasis>합니다.\n기본적으로 사용합니다.",
+    },
+  },
+  project_storage: {
+    title: "프로젝트 저장소",
+    description:
+      "이 프로젝트의 번역문과 백업 저장 위치를 설정합니다. 비워 두면 앱 기본값을 따릅니다.",
+    mode: {
+      title: "번역문 출력 위치",
+      description: "프로젝트 설정이 앱 기본값보다 우선합니다.",
+      inherit: "앱 기본값 따르기",
+      project: "프로젝트 폴더",
+      fixed: "고정 폴더",
+      manual: "내보낼 때 선택",
+    },
+    fixed_path: {
+      title: "고정 폴더",
+      description: "고정 모드에서 번역문을 저장할 폴더입니다.",
+      unset: "선택한 폴더가 없습니다",
+    },
+    backup_directory: {
+      title: "백업 폴더",
+      description: "프로젝트 백업을 이 폴더에 저장합니다. 비워 두면 기본 백업 폴더를 사용합니다.",
+      unset: "기본 백업 폴더 사용 중",
+    },
+    action: { choose: "폴더 선택" },
+    reset: "앱 기본값 사용",
+    saved: "프로젝트 저장소 설정을 저장했습니다",
   },
   close_confirm: {
     description: "앱을 종료할까요 …?",
@@ -114,21 +148,22 @@ export const ko_kr_app = {
     launching: "처리 중 …",
   },
   drop: {
+    release: "놓으면 적용됩니다",
+    project_only: "여기에는 .lg 프로젝트 파일만 놓을 수 있습니다",
     select_multiple_unavailable: "한 번에 파일 또는 폴더 하나만 놓을 수 있습니다",
     select_unavailable: "놓은 파일의 로컬 경로를 읽을 수 없습니다. 클릭하여 선택해 주세요 …",
     multiple_unavailable: "한 번에 파일 하나만 놓을 수 있습니다",
     unavailable: "놓은 파일의 로컬 경로를 읽을 수 없습니다. 클릭하여 가져와 주세요 …",
-    import_here: "놓아서 규칙 파일 가져오기",
   },
   toggle: {
     option: {
-      disabled: "미사용",
-      enabled: "사용",
+      disabled: "OFF",
+      enabled: "ON",
     },
   },
   state: {
-    disabled: "사용 안 함",
-    enabled: "사용 중",
+    disabled: "OFF",
+    enabled: "ON",
   },
   editor: {
     line_wrap: "자동 줄 바꿈",
@@ -162,9 +197,23 @@ export const ko_kr_app = {
     ID: "인도네시아어",
     VI: "베트남어",
   },
+  workspace: {
+    projects: "프로젝트",
+    projects_empty: "프로젝트 없음",
+    skills: "스킬",
+    workbench: "워크벤치",
+    quality: "번역 품질",
+    more: "더 보기",
+    close_chat: "대화 닫기",
+    close_chat_confirm: "대화를 닫을까요 …?",
+    reveal_path: "폴더에서 보기",
+    remove_recent: "목록에서 제거",
+    remove_confirm: "프로젝트를 닫고 최근 목록에서 제거할까요 …?",
+    close_busy: "프로젝트 작업이 진행 중입니다",
+    files: "파일",
+  },
   navigation_action: {
-    expand_sidebar: "사이드바 펼치기",
-    collapse_sidebar: "사이드바 접기",
+    resize_sidebar: "사이드바 너비 조절",
     appearance: "모양",
     font: "글꼴",
     font_size: "글꼴 크기",
@@ -189,8 +238,9 @@ export const ko_kr_app = {
     update_available_tooltip: "업데이트 확인 창 열기",
   },
   agent_input: {
+    import_sources:
+      "먼저 다음 경로에서 번역 가능한 내용을 찾아 적절한 형식으로 프로젝트에 추가해 주세요:",
     steps_intro: "다음 단계를 순서대로 실행하세요:",
-    steps_intro_after_instruction: "그런 다음 다음 단계를 순서대로 실행하세요:",
     path_placeholder: "[여기에 파일 경로를 입력하거나 파일을 끌어다 놓으세요]",
     steps: {
       glossary: "용어 추출",
@@ -204,7 +254,7 @@ export const ko_kr_app = {
     confirmation: {
       agent_description:
         "이 프로젝트에는 AGENT가 쓰기 작업을 완료해야 하는 에셋이 포함되어 있습니다. 직접 내보내기에서는 해당 에셋을 건너뜁니다 …",
-      description: "현재 사용 가능한 번역 결과물을 내보낼까요?",
+      description: "현재 사용 가능한 번역 결과물을 내보낼까요 …?",
       checking: "프로젝트 파일 및 교정 경고 확인 중 …",
       check_failed:
         "프로젝트 파일 또는 교정 경고를 확인하지 못했습니다. 다시 확인하거나 AGENT에 처리를 맡기세요 …",
@@ -260,6 +310,10 @@ export const ko_kr_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
+    package_source: {
+      official: "네트워크 감지 결과에 따라 npm과 uv는 공식 저장소를 사용합니다 …",
+      mirror: "네트워크 감지 결과에 따라 npm과 uv는 중국 미러를 사용합니다 …",
+    },
     default_preset_loaded: "기본 프리셋을 자동으로 불러왔습니다: {NAMES} …",
     system_closed_dropped: "로그 시스템이 종료되어 새 로그를 버렸습니다: {MESSAGE}",
     provider: "공급자",
@@ -279,8 +333,7 @@ export const ko_kr_app = {
     request_failed: "요청 실패: {ERROR} …",
     request_key_failed: "요청 실패 - Key {KEY}: {ERROR}",
     request_timeout: "네트워크 요청 시간 초과",
-    request_retry_exhausted: "모델이 {COUNT}회 연속 응답하지 않아 작업을 종료했습니다 …",
-    agent_retry: "Agent 요청에 일시적인 오류가 발생했습니다. 다시 시도 중 ({ATTEMPT}/{LIMIT}) …",
+    request_retry_exhausted: "네트워크 응답 없이 {COUNT}회 재시도 후 요청을 종료했습니다",
     batch_translation_ended: "일괄 번역 작업이 종료되었습니다 …",
     batch_request_ended: "일괄 요청 작업이 종료되었습니다 …",
     api_test_key: "테스트 중인 키:",

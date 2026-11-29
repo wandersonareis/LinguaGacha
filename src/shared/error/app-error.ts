@@ -85,6 +85,11 @@ export const APP_ERROR_DEFINITIONS = {
     status: 409,
     severity: "expected",
   },
+  "project.path_conflict": {
+    message: "The output project must differ from the source projects and the loaded project.",
+    status: 409,
+    severity: "expected",
+  },
   "project.in_use": {
     message: "This project is already open in another LinguaGacha instance.",
     status: 423,
@@ -108,11 +113,6 @@ export const APP_ERROR_DEFINITIONS = {
   },
   "project.snapshot_incompatible": {
     message: "The selected project snapshot is not compatible with this application version.",
-    status: 409,
-    severity: "expected",
-  },
-  "project.path_conflict": {
-    message: "The output project must differ from the source projects and the loaded project.",
     status: 409,
     severity: "expected",
   },

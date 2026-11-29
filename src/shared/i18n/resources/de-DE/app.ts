@@ -50,6 +50,7 @@ export const de_de_app = {
     cancel: "Abbrechen",
     confirm: "Bestätigen",
     close: "Schließen",
+    open: "Öffnen",
     create: "Erstellen",
     delete: "Löschen",
     edit: "Bearbeiten",
@@ -68,6 +69,7 @@ export const de_de_app = {
     select_folder: "Ordner auswählen",
   },
   feedback: {
+    invalid_file_name: "Der Dateiname enthält unzulässige Zeichen …",
     activate_link: "Der Link konnte nicht verarbeitet werden …",
     load_failed: "Laden fehlgeschlagen …",
     refresh_failed: "Aktualisieren fehlgeschlagen …",
@@ -93,7 +95,7 @@ export const de_de_app = {
     import_success: "Daten importiert",
     no_valid_data: "Keine gültigen Daten",
     update_failed: "Aktualisierung fehlgeschlagen …",
-    project_settings_aligned: "Projekteinstellungen von aktuellen Einstellungen übernommen",
+    project_settings_saved: "Projekteinstellungen gespeichert",
   },
   error_boundary: {
     eyebrow: "Renderer Runtime",
@@ -101,11 +103,44 @@ export const de_de_app = {
     description:
       "Dieses Fenster wurde in die geschützte Ansicht gewechselt, und die Fehlerdetails wurden in die Protokolle geschrieben …",
   },
-  project_settings_alignment: {
-    field: {
-      mtool_optimizer_enable: "MTool-Optimierer",
-      skip_duplicate_source_text_enable: "Doppelten Ausgangstext überspringen",
+  project_prefilter: {
+    mtool_optimizer_enable: {
+      title: "MTool-Optimierer",
+      description:
+        "Für MTool-Text <emphasis>reduziert dies die Übersetzungszeit und Token um bis zu 40%</emphasis>.\nStandardmäßig aktiviert.",
     },
+    skip_duplicate_source_text_enable: {
+      title: "Duplikate überspringen",
+      description:
+        "Einträge mit identischem Text im gesamten Projekt teilen <emphasis>eine Übersetzung</emphasis>.\nStandardmäßig aktiviert.",
+    },
+  },
+  project_storage: {
+    title: "Projektspeicher",
+    description:
+      "Legt fest, wo Übersetzungen und Sicherungen dieses Projekts gespeichert werden. Leere Werte folgen den App-Standards.",
+    mode: {
+      title: "Ausgabe der Übersetzungen",
+      description: "Projekteinstellungen überschreiben den App-Standard.",
+      inherit: "App-Standard folgen",
+      project: "Projektordner",
+      fixed: "Fester Ordner",
+      manual: "Beim Export wählen",
+    },
+    fixed_path: {
+      title: "Fester Ordner",
+      description: "Im festen Modus werden Übersetzungen in diesem Ordner gespeichert.",
+      unset: "Kein Ordner ausgewählt",
+    },
+    backup_directory: {
+      title: "Sicherungsordner",
+      description:
+        "Projektsicherungen werden hier gespeichert. Leer lassen, um den Standard-Sicherungsordner zu verwenden.",
+      unset: "Standard-Sicherungsordner wird verwendet",
+    },
+    action: { choose: "Ordner wählen" },
+    reset: "App-Standards verwenden",
+    saved: "Projektspeicher-Einstellungen gespeichert",
   },
   close_confirm: {
     description: "Anwendung wirklich beenden …?",
@@ -119,6 +154,8 @@ export const de_de_app = {
     launching: "Wird verarbeitet …",
   },
   drop: {
+    release: "Zum Anwenden loslassen",
+    project_only: "Hier können nur .lg-Projektdateien abgelegt werden",
     select_multiple_unavailable:
       "Es kann nur eine Datei oder ein Ordner gleichzeitig abgelegt werden",
     select_unavailable:
@@ -126,17 +163,16 @@ export const de_de_app = {
     multiple_unavailable: "Es kann nur eine Datei gleichzeitig abgelegt werden",
     unavailable:
       "Der lokale Pfad der abgelegten Datei ist derzeit nicht verfügbar. Bitte stattdessen per Klick importieren …",
-    import_here: "Zum Importieren der Regeldatei loslassen",
   },
   toggle: {
     option: {
-      disabled: "AUS",
-      enabled: "AN",
+      disabled: "OFF",
+      enabled: "ON",
     },
   },
   state: {
-    disabled: "Deaktiviert",
-    enabled: "Aktiviert",
+    disabled: "OFF",
+    enabled: "ON",
   },
   editor: {
     line_wrap: "Zeilenumbruch",
@@ -170,9 +206,24 @@ export const de_de_app = {
     ID: "Indonesisch",
     VI: "Vietnamesisch",
   },
+  workspace: {
+    projects: "Projekte",
+    projects_empty: "Keine Projekte",
+    skills: "Skills",
+    workbench: "Arbeitsbereich",
+    quality: "Qualität",
+    more: "Mehr",
+    close_chat: "Unterhaltung schließen",
+    close_chat_confirm: "Unterhaltung wirklich schließen …?",
+    reveal_path: "Im Ordner anzeigen",
+    remove_recent: "Aus Liste entfernen",
+    remove_confirm:
+      "Projekt wirklich schließen und aus der Liste zuletzt geöffneter Projekte entfernen …?",
+    close_busy: "Ein Projektvorgang läuft",
+    files: "Dateien",
+  },
   navigation_action: {
-    expand_sidebar: "Seitenleiste ausklappen",
-    collapse_sidebar: "Seitenleiste einklappen",
+    resize_sidebar: "Breite der Seitenleiste ändern",
     appearance: "Darstellung",
     font: "Schriftart",
     font_size: "Schriftgröße",
@@ -201,8 +252,9 @@ export const de_de_app = {
     update_available_tooltip: "Update-Bestätigungsdialog öffnen",
   },
   agent_input: {
+    import_sources:
+      "Erkenne zuerst übersetzbare Inhalte unter den folgenden Pfaden und füge sie in geeigneter Form zum Projekt hinzu:",
     steps_intro: "Führe die Schritte der Reihe nach aus:",
-    steps_intro_after_instruction: "Führe anschließend die Schritte der Reihe nach aus:",
     path_placeholder: "[Dateipfade hier eingeben oder Dateien hierher ziehen]",
     steps: {
       glossary: "Terminologie extrahieren",
@@ -216,7 +268,7 @@ export const de_de_app = {
     confirmation: {
       agent_description:
         "Dieses Projekt enthält Assets, die AGENT zurückschreiben muss. Der direkte Export überspringt diese Assets …",
-      description: "Die derzeit verfügbaren Übersetzungen exportieren?",
+      description: "Die derzeit verfügbaren Übersetzungen wirklich exportieren …?",
       checking: "Projektdateien und Korrekturwarnungen werden geprüft …",
       check_failed:
         "Projektdateien oder Korrekturwarnungen konnten nicht geprüft werden. Erneut prüfen oder von AGENT bearbeiten lassen …",
@@ -273,6 +325,12 @@ export const de_de_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
+    package_source: {
+      official:
+        "Auf Basis der Netzwerkerkennung verwenden npm und uv das offizielle Paket-Repository …",
+      mirror:
+        "Auf Basis der Netzwerkerkennung verwenden npm und uv einen chinesischen Paketspiegel …",
+    },
     default_preset_loaded: "Standard-Voreinstellungen automatisch geladen: {NAMES} …",
     system_closed_dropped:
       "Protokollsystem ist heruntergefahren; neues Protokoll wird verworfen: {MESSAGE}",
@@ -293,10 +351,7 @@ export const de_de_app = {
     request_failed: "Anfrage fehlgeschlagen: {ERROR} …",
     request_key_failed: "Anfrage fehlgeschlagen - Key {KEY}: {ERROR}",
     request_timeout: "Zeitüberschreitung bei der Netzwerkanfrage",
-    request_retry_exhausted:
-      "Das Modell hat nach {COUNT} aufeinanderfolgenden Versuchen nicht geantwortet. Die Aufgabe wurde beendet …",
-    agent_retry:
-      "Die Agent-Anfrage ist auf einen vorübergehenden Fehler gestoßen. Neuer Versuch ({ATTEMPT}/{LIMIT}) …",
+    request_retry_exhausted: "Anfrage nach {COUNT} Wiederholungen ohne Netzwerkantwort abgebrochen",
     batch_translation_ended: "Stapelübersetzung beendet …",
     batch_request_ended: "Stapelanfragen beendet …",
     api_test_key: "Teste Schlüssel:",

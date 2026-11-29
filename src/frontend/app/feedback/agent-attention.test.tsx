@@ -234,11 +234,7 @@ function make_decision(kind: AgentPendingDecision["kind"], id: string): AgentPen
       prompts: 0,
       knowledge: 0,
       files: 0,
-      mass_change: 0,
-      mass_items: 0,
-      same_dst: 0,
     },
-    preview: null,
   };
 }
 
@@ -249,7 +245,6 @@ function round_entry(status: AgentEntry["status"]): AgentEntry {
     id: `round-${status}`,
     delivery: "round",
     averageTokensPerSecond: null,
-    modelId: null,
     text: "任务",
     attachments: [],
     status,

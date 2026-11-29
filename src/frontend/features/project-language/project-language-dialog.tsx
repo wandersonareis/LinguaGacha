@@ -1,42 +1,43 @@
-import { useId, type JSX } from "react";
-
-import type { ProjectLanguageKey } from "@domain/project-settings";
-import { useI18n } from "@frontend/app/locale/locale-context";
-import { ProjectLanguageSelect } from "@frontend/features/project-language/project-language-select";
-import { Input } from "@frontend/shadcn/input";
+import type { JSX } from "react";
+import {
+  ALL_LANGUAGE_CODE,
+  SOURCE_LANGUAGE_CODES,
+  TARGET_LANGUAGE_CODES,
+  type LanguageCode,
+} from "@domain/language";
+import type { ProjectLanguageSettings } from "@domain/project-settings";
+import { get_language_label_key } from "@frontend/app/locale/language-label";
+import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@frontend/shadcn/select";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 
-/** 创建工程时额外展示的工程名字段，编辑语言时由调用方省略。 */
-type ProjectNameField = {
-  value: string;
-  invalid: boolean;
-  on_change: (next_value: string) => void;
-};
+const PROJECT_SOURCE_LANGUAGES = [ALL_LANGUAGE_CODE, ...SOURCE_LANGUAGE_CODES] as const;
 
 type ProjectLanguageDialogProps = {
-  open: boolean;
   title?: string | undefined;
-  languages: Record<ProjectLanguageKey, string>; // 调用方持有本次编辑草稿
+  languages: ProjectLanguageSettings;
   disabled?: boolean;
   submitting?: boolean;
-  name_field?: ProjectNameField;
-  on_change: (field: ProjectLanguageKey, next_value: string) => void;
+  on_change: (languages: ProjectLanguageSettings) => void;
   on_confirm: () => void | Promise<void>;
   on_close: () => void;
 };
 
-/** 新建与编辑工程共用语言选择，调用方负责草稿和确认后的业务流程。 */
+/** 新建和编辑共用语言选项。调用方持有本次草稿，确认后决定如何保存。 */
 export function ProjectLanguageDialog(props: ProjectLanguageDialogProps): JSX.Element {
   const { t } = useI18n();
-  const name_input_id = useId();
-  const name_hint_id = useId();
-  const name_error_id = useId();
-  const name_field = props.name_field;
-
+  const disabled = props.disabled === true || props.submitting === true;
   return (
     <AppPageDialog
-      open={props.open}
+      open
       title={props.title ?? t("project.language.title")}
       size="sm"
       onClose={props.on_close}
@@ -45,78 +46,72 @@ export function ProjectLanguageDialog(props: ProjectLanguageDialogProps): JSX.El
         label: t("app.action.confirm"),
         shortcut: "submit",
         onSelect: props.on_confirm,
-        disabled: props.disabled === true || props.name_field?.invalid === true,
+        disabled: props.disabled === true,
       }}
     >
       <div className="flex flex-col gap-(--ui-list-gap-dense)">
-        {name_field !== undefined ? (
-          <div className="flex flex-col gap-2">
-            <label
-              className="text-[length:var(--ui-font-size-13)] font-medium"
-              htmlFor={name_input_id}
-            >
-              {t("project.create.project_name.title")}
-            </label>
-            <Input
-              id={name_input_id}
-              autoFocus
-              value={name_field.value}
-              aria-invalid={name_field.invalid || undefined}
-              aria-describedby={name_field.invalid ? name_error_id : name_hint_id}
-              disabled={props.disabled === true || props.submitting === true}
-              onChange={(event) => {
-                name_field.on_change(event.target.value);
-              }}
-            />
-            <p
-              id={name_hint_id}
-              className="text-[length:var(--ui-font-size-12)] text-muted-foreground"
-            >
-              {t("project.create.project_name.description")}
-            </p>
-            {name_field.invalid ? (
-              <p
-                id={name_error_id}
-                className="text-[length:var(--ui-font-size-12)] text-destructive"
-              >
-                {t("project.create.project_name.invalid")}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("app.language_role.source")}
-          description={t("project.language.source_description")}
-          action={
-            <ProjectLanguageSelect
-              disabled={props.disabled === true || props.submitting === true}
-              field="source_language"
-              value={props.languages.source_language}
-              on_change={(next_value) => {
-                props.on_change("source_language", next_value);
-              }}
-            />
-          }
+        <ProjectLanguageRow
+          label="app.language_role.source"
+          description="project.language.source_description"
+          codes={PROJECT_SOURCE_LANGUAGES}
+          value={props.languages.source_language}
+          disabled={disabled}
+          on_change={(source_language) => props.on_change({ ...props.languages, source_language })}
         />
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("app.language_role.target")}
-          description={t("project.language.target_description")}
-          action={
-            <ProjectLanguageSelect
-              disabled={props.disabled === true || props.submitting === true}
-              field="target_language"
-              value={props.languages.target_language}
-              on_change={(next_value) => {
-                props.on_change("target_language", next_value);
-              }}
-            />
-          }
+        <ProjectLanguageRow
+          label="app.language_role.target"
+          description="project.language.target_description"
+          codes={TARGET_LANGUAGE_CODES}
+          value={props.languages.target_language}
+          disabled={disabled}
+          on_change={(target_language) => props.on_change({ ...props.languages, target_language })}
         />
       </div>
     </AppPageDialog>
+  );
+}
+
+/** 下拉选项与回调使用同一组语言码，源语言和目标语言各自保持值域。 */
+function ProjectLanguageRow<Code extends LanguageCode>(props: {
+  label: LocaleKey;
+  description: LocaleKey;
+  codes: readonly Code[];
+  value: NoInfer<Code>;
+  disabled: boolean;
+  on_change: (value: NoInfer<Code>) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const title = t(props.label);
+  const options = props.codes.map((value) => ({ value, label: t(get_language_label_key(value)) }));
+  return (
+    <SettingCardRow
+      variant="group"
+      action_width="content"
+      title={title}
+      description={t(props.description)}
+      action={
+        <Select<Code>
+          items={options}
+          value={props.value}
+          disabled={props.disabled}
+          onValueChange={(value) => {
+            if (value !== null) props.on_change(value);
+          }}
+        >
+          <SelectTrigger aria-label={title}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {options.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      }
+    />
   );
 }

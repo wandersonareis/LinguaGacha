@@ -1,3 +1,4 @@
+import { useAgentApi } from "@frontend/app/session/agent/agent-chat-context";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useDevicePixelRatio } from "@frontend/widgets/interactions/use-device-pixel-ratio";
 import {
@@ -32,7 +33,6 @@ import {
 import type { Plugin } from "unified";
 
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
-import { api_blob } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { is_agent_file_href, resolve_agent_file_href } from "@shared/agent-workspace-file";
 import { MARKDOWN_BASE_COMPONENTS } from "@frontend/widgets/app-markdown";
@@ -140,19 +140,17 @@ export const AgentMarkdown = memo(function AgentMarkdown(props: AgentMarkdownPro
   const { resolved_theme, font_size_preference } = useAppearance();
 
   const markdown_ref = useRef<HTMLDivElement>(null);
-  const applied_appearance_ref = useRef<string | null>(null); // Activity 显示会重建 Effects，同一外观不能重复发布插件实例。
   const [diagram_config, set_diagram_config] = useState<MermaidConfig>(() => ({
     theme: resolved_theme === "dark" ? "dark" : "default",
   }));
   // 等待外观投影生效，再读取配色和正文实际字号供图表布局使用。
   useEffect(() => {
-    const appearance = `${resolved_theme}:${font_size_preference}`;
-    if (applied_appearance_ref.current === appearance) return;
     const frame = requestAnimationFrame(() => {
-      const markdown = markdown_ref.current;
-      if (markdown === null) return;
-      applied_appearance_ref.current = appearance;
-      set_diagram_config(build_mermaid_config(resolved_theme, getComputedStyle(markdown).fontSize));
+      if (markdown_ref.current) {
+        set_diagram_config(
+          build_mermaid_config(resolved_theme, getComputedStyle(markdown_ref.current).fontSize),
+        );
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [resolved_theme, font_size_preference]);
@@ -348,6 +346,7 @@ function AgentMarkdownImage({
   title,
   ...props
 }: ComponentProps<"img"> & ExtraProps): JSX.Element | null {
+  const { blob: api_blob } = useAgentApi();
   const { t } = useI18n();
   const pixel_ratio = useDevicePixelRatio();
   const [intrinsic, set_intrinsic] = useState({ source: "", width: 0 });
@@ -378,7 +377,7 @@ function AgentMarkdownImage({
       controller.abort();
       if (url !== null) URL.revokeObjectURL(url);
     };
-  }, [base_path, local, chat_id, src, t]);
+  }, [api_blob, base_path, local, chat_id, src, t]);
   if (!src) return null;
   const source =
     local && chat_id ? (local_source?.source === src ? local_source.url : undefined) : src;

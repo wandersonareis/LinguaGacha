@@ -2,20 +2,20 @@ import { font_fixture } from "../../test/font-fixture";
 import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
 import { GameFormat } from "../file/shared/game/format";
 import { read_json_record } from "../../domain/json";
+import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
 import { Model } from "../../domain/model";
 import http from "node:http";
-import { create_workspace_runtime_fixture } from "../../test/agent-workspace-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Database } from "node:sqlite";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BackendResources } from "./backend-resources";
 import { BackendServices } from "./backend-services";
-import { AgentService } from "../agent/agent-service";
 import { ApiGatewayServer } from "../api/api-gateway-server";
 
 import { GuiBackendBootstrap } from "./gui-backend-bootstrap";
@@ -29,6 +29,416 @@ describe("GuiBackendBootstrap 集成", () => {
     check_catalog = vi.spyOn(PiModelCatalog.prototype, "check").mockResolvedValue(undefined);
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it("工程设置写入只更新目标工程，快照、manifest 和重新打开都返回已保存设置", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-project-settings-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl } = await bootstrap.start();
+      const post = async (route: string, body: object) => {
+        const response = await fetch(apiBaseUrl + route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const payload = await response.json();
+        expect(payload).toMatchObject({ ok: true });
+        return payload.data;
+      };
+      const first_path = path.join(temp.path, "first.lg");
+      const { project: first } = await post("/api/session/project/create", {
+        path: first_path,
+        source_paths: [],
+        languages: { target_language: "EN" },
+      });
+      const { project: second } = await post("/api/session/project/create", {
+        path: path.join(temp.path, "second.lg"),
+        source_paths: [],
+      });
+      const scope = { projectId: first.projectId };
+      const patch = { mtool_optimizer_enable: false };
+      const ack = await post("/api/project/settings/update", { ...scope, ...patch });
+      expect(ack).toMatchObject({
+        accepted: true,
+        changes: [{ ...scope, updatedSections: ["project", "items"] }],
+      });
+      const settings = { ...first.settings, ...patch };
+      for (const route of ["/api/session/project/snapshot", "/api/session/project/manifest"]) {
+        expect(await post(route, scope)).toMatchObject({ project: { settings } });
+      }
+      expect(
+        await post("/api/session/project/snapshot", { projectId: second.projectId }),
+      ).toMatchObject({ project: { settings: { mtool_optimizer_enable: true } } });
+      await post("/api/session/project/close", scope);
+      const reopened = await post("/api/session/project/open", { path: first_path });
+      expect(reopened).toMatchObject({ project: { settings } });
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("按最近路径改名只接受关闭工程，保留最近记录位置并可重开", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-project-rename-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const {
+        data: { project },
+      } = await post("/api/session/project/create", {
+        path: path.join(temp.path, "original.lg"),
+        source_paths: [],
+        languages: { target_language: "JA" },
+      });
+      const original_path: string = project.path;
+      const rename = (new_name: string) =>
+        post("/api/session/project/rename", { path: original_path, new_name });
+      await post("/api/settings/recent-projects/add", { path: original_path });
+      const {
+        data: { settings },
+      } = await post("/api/settings/recent-projects/add", {
+        path: path.join(path.dirname(original_path), "another.lg"),
+      });
+      const original_records = settings.recent_projects;
+      expect(await rename("renamed")).toMatchObject({ ok: false, error: { code: "runtime.busy" } });
+      await post("/api/session/project/close", { projectId: project.projectId });
+      expect(await rename("bad/name")).toMatchObject({
+        ok: false,
+        error: {
+          code: "request.validation_failed",
+          details: { field: "new_name" },
+        },
+      });
+      const renamed_path = path.join(path.dirname(original_path), "renamed.lg");
+      expect(await rename("renamed")).toMatchObject({
+        ok: true,
+        data: {
+          settings: {
+            recent_projects: [
+              original_records[0],
+              { ...original_records[1], path: renamed_path, name: "renamed.lg" },
+            ],
+          },
+        },
+      });
+      expect(await post("/api/session/project/open", { path: renamed_path })).toMatchObject({
+        ok: true,
+        data: { project: { settings: project.settings } },
+      });
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("已打开工程改名保留对话材料和活跃时间，并直接重开已确认的高版本工程", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rename-open-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const { data } = await post("/api/session/project/create", {
+        path: path.join(temp.path, "original.lg"),
+        source_paths: [],
+      });
+      const original_path: string = data.project.path;
+      await post("/api/session/project/close", { projectId: data.project.projectId });
+      const version = "99.0.0";
+      {
+        using db = new Database(original_path);
+        db.prepare("UPDATE meta SET value = ? WHERE key = 'target_app_version'").run(
+          JSON.stringify(version),
+        );
+      }
+      const opened = await post("/api/session/project/open", {
+        path: original_path,
+        confirmed_target_app_version: version,
+      });
+      const project = services.projects.require(opened.data.project.projectId);
+      await post("/api/settings/recent-projects/add", { path: project.path });
+      project.gate.update_agent_round_started_at(42);
+      const snapshot = async (id: string) =>
+        (await fetch(`${apiBaseUrl}/api/agent/snapshot?projectId=${id}`)).json();
+      const {
+        data: { chatId },
+      } = await snapshot(project.id);
+      const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
+      const work = path.join(workspace, "work", "proof.md");
+      fs.writeFileSync(work, "workspace");
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${project.id}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: "attachment",
+        },
+      );
+      expect(upload.ok).toBe(true);
+      const { data: attachment } = await upload.json();
+
+      const renamed_path = path.join(path.dirname(original_path), "renamed.lg");
+      const renamed = await post("/api/session/project/rename", {
+        projectId: project.id,
+        new_name: "renamed",
+      });
+      expect(renamed).toMatchObject({
+        ok: true,
+        data: {
+          project: { path: renamed_path, name: "renamed.lg" },
+          settings: { recent_projects: [{ path: renamed_path, name: "renamed.lg" }] },
+        },
+      });
+      const renamed_id: string = renamed.data.project.projectId;
+      expect(await snapshot(project.id)).toMatchObject({ error: { code: "project.not_loaded" } });
+      expect(await snapshot(renamed_id)).toMatchObject({ data: { chatId } });
+      expect(fs.existsSync(original_path)).toBe(false);
+      expect(fs.readFileSync(work, "utf8")).toBe("workspace");
+      const downloaded = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${attachment.uploadId}?projectId=${renamed_id}`,
+      );
+      expect(await downloaded.text()).toBe("attachment");
+      expect(await post("/api/runtime/snapshot", {})).toMatchObject({
+        data: { runtime: { projects: { [renamed_id]: { lastAgentRoundStartedAt: 42 } } } },
+      });
+
+      await post("/api/settings/recent-projects/remove", { path: renamed_path });
+      const final_path = path.join(path.dirname(original_path), "RENAMED.lg");
+      expect(
+        await post("/api/session/project/rename", {
+          projectId: renamed_id,
+          new_name: "RENAMED",
+        }),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          project: { path: final_path, name: "RENAMED.lg" },
+          settings: { recent_projects: [] },
+        },
+      });
+      expect(fs.readdirSync(path.dirname(original_path))).toContain("RENAMED.lg");
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("GUI 启动时递归清理上次遗留的临时数据", async () => {
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
+    const options = create_options(root.path);
+    const stale_file = path.join(new AppPathService(options).get_temp_dir(), "stale", "nested.bin");
+    fs.mkdirSync(path.dirname(stale_file), { recursive: true });
+    fs.writeFileSync(stale_file, "stale");
+    const bootstrap = new GuiBackendBootstrap(options);
+    try {
+      await bootstrap.start();
+      expect(fs.existsSync(stale_file)).toBe(false);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("未命名工程唯一复用，转正保留对话材料，关闭未转正工程彻底清理", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-project-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const created = await post("/api/session/project/create-temporary", {
+        languages: { target_language: "EN" },
+      });
+      expect(created).toMatchObject({
+        ok: true,
+        data: { project: { temporary: true, file_count: 0 } },
+      });
+      const temporary = created.data.project;
+      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_temp_dir());
+      expect(
+        await post("/api/session/project/create-temporary", {
+          languages: { target_language: "JA" },
+        }),
+      ).toMatchObject({ data: { project: { projectId: temporary.projectId } } });
+      expect(await post("/api/settings/app", {})).toMatchObject({
+        data: { settings: { recent_projects: [] } },
+      });
+
+      const snapshot = async (projectId: string) =>
+        (await fetch(`${apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`)).json();
+      const {
+        data: { chatId },
+      } = await snapshot(temporary.projectId);
+      const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${temporary.projectId}`,
+        { method: "POST", body: "attachment" },
+      );
+      const { data: attachment } = await upload.json();
+      const saved_path = path.join(temp.path, "saved.lg");
+      const saved = await post("/api/session/project/save-temporary", {
+        projectId: temporary.projectId,
+        path: saved_path,
+        allow_conflict_suffix: true,
+      });
+      expect(saved).toMatchObject({
+        ok: true,
+        data: {
+          project: { path: saved_path, temporary: false },
+          settings: { recent_projects: [{ path: saved_path, name: "saved.lg" }] },
+        },
+      });
+      const saved_id = saved.data.project.projectId;
+      expect(await snapshot(saved_id)).toMatchObject({ data: { chatId } });
+      expect(fs.existsSync(temporary.path)).toBe(false);
+      expect(fs.existsSync(workspace)).toBe(true);
+      const downloaded = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${attachment.uploadId}?projectId=${saved_id}`,
+      );
+      expect(await downloaded.text()).toBe("attachment");
+
+      const next = await post("/api/session/project/create-temporary", {});
+      const next_temporary = next.data.project;
+      const next_snapshot = await snapshot(next_temporary.projectId);
+      const next_workspace = path.join(
+        services.app.paths.get_agent_workspace_root_dir(),
+        next_snapshot.data.chatId,
+      );
+      await post("/api/session/project/close", { projectId: next_temporary.projectId });
+      expect(fs.existsSync(next_temporary.path)).toBe(false);
+      expect(fs.existsSync(next_workspace)).toBe(false);
+      expect(fs.existsSync(saved_path)).toBe(true);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("已打开工程按预检、提交与重装阶段处理失败", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rename-recovery-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const { data } = await post("/api/session/project/create", {
+        path: path.join(temp.path, "original.lg"),
+        source_paths: [],
+      });
+      const project = services.projects.require(data.project.projectId);
+      await post("/api/settings/recent-projects/add", { path: project.path });
+      const endpoint = "/api/session/project/rename";
+      const rename = (new_name: string) => post(endpoint, { projectId: project.id, new_name });
+      for (const target of [{}, { projectId: project.id, path: project.path }]) {
+        expect(await post(endpoint, { ...target, new_name: "renamed" })).toMatchObject({
+          error: { code: "request.validation_failed" },
+        });
+      }
+      expect(await rename("original")).toMatchObject({
+        data: { project: { projectId: project.id } },
+      });
+      const occupied = path.join(path.dirname(project.path), "occupied.lg");
+      fs.writeFileSync(occupied, "occupied");
+      expect(await rename("occupied")).toMatchObject({ error: { code: "project.already_exists" } });
+      expect(services.list_projects()).toMatchObject({
+        projects: [{ project: { projectId: project.id } }],
+      });
+      const lease = project.gate.begin_runtime("agent");
+      try {
+        expect(await rename("renamed")).toMatchObject({ error: { code: "runtime.busy" } });
+      } finally {
+        project.gate.finish_runtime(lease);
+      }
+
+      vi.spyOn(NativeFs.prototype, "write_file_atomic").mockImplementationOnce(() => {
+        throw new Error("Cannot update the recent path.");
+      });
+      expect(await rename("renamed")).toMatchObject({ error: { code: "file.io_failed" } });
+      expect(fs.existsSync(project.path)).toBe(true);
+      const target_path = path.join(path.dirname(project.path), "renamed.lg");
+      expect(fs.existsSync(target_path)).toBe(false);
+      expect(services.app.settings.has_recent_project(project.path)).toBe(true);
+
+      const restored = services.projects.find(project.path)!;
+      expect(restored.id).not.toBe(project.id);
+      vi.spyOn(services, "openAgent").mockRejectedValueOnce(new Error("Cannot restore Agent."));
+      expect(await post(endpoint, { projectId: restored.id, new_name: "renamed" })).toMatchObject({
+        error: {
+          code: "data.committed_sync_failed",
+          details: { committed: true, path: target_path, action: "reload_project" },
+        },
+      });
+      expect(services.list_projects()).toEqual({ projects: [] });
+      expect(fs.existsSync(target_path)).toBe(true);
+      expect(services.app.settings.has_recent_project(target_path)).toBe(true);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("工程副本隔离工作区，重置更换对话身份，关闭重开保留新对话", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-multi-project-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl } = await bootstrap.start();
+      const post = async (route: string, body: object) => {
+        const response = await fetch(apiBaseUrl + route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const payload = await response.json();
+        expect(payload).toMatchObject({ ok: true });
+        return payload.data;
+      };
+      const first = await post("/api/session/project/create", {
+        path: path.join(temp.path, "first.lg"),
+        source_paths: [],
+      });
+      const second = await post("/api/session/project/create", {
+        path: path.join(temp.path, "second.lg"),
+        source_paths: [],
+      });
+      const projectId = first.project.projectId;
+      expect(second.project.projectId).not.toBe(projectId);
+      expect(await post("/api/session/project/open", { path: first.project.path })).toMatchObject({
+        project: { projectId },
+      });
+      const snapshot = async (id: string) => {
+        const response = await fetch(`${apiBaseUrl}/api/agent/snapshot?projectId=${id}`);
+        expect(response.ok).toBe(true);
+        return (await response.json()).data;
+      };
+      const { chatId } = await snapshot(projectId);
+      const other = await snapshot(second.project.projectId);
+      const root = new AppPathService({
+        appRoot: temp.path,
+        builtinRoot: path.join(temp.path, "builtin"),
+      }).get_agent_workspace_root_dir();
+      fs.writeFileSync(path.join(root, chatId, "work", "proof.md"), "isolated");
+      const copyPath = path.join(temp.path, "copy.lg");
+      fs.copyFileSync(first.project.path, copyPath);
+      const copy = await post("/api/session/project/open", { path: copyPath });
+      const copyChat = await snapshot(copy.project.projectId);
+      expect(copyChat.chatId).not.toBe(chatId);
+      expect(fs.readFileSync(path.join(root, copyChat.chatId, "work", "proof.md"), "utf8")).toBe(
+        "isolated",
+      );
+      const ack = await post("/api/agent/reset", { projectId });
+      const replacement = await snapshot(projectId);
+      expect(replacement).toMatchObject({ revision: ack.revision, entries: [] });
+      expect(replacement.chatId).not.toBe(chatId);
+      fs.writeFileSync(path.join(root, replacement.chatId, "work", "proof.md"), "new chat");
+      const stale_preview = await fetch(apiBaseUrl + "/api/agent/workspace/document", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, chatId, path: "work/proof.md" }),
+      });
+      expect(await stale_preview.json()).toMatchObject({ error: { code: "runtime.cancelled" } });
+      expect(await snapshot(second.project.projectId)).toEqual(other);
+      expect(fs.existsSync(path.join(root, chatId))).toBe(false);
+      expect(fs.existsSync(path.join(root, copyChat.chatId, "work", "proof.md"))).toBe(true);
+      await post("/api/session/project/close", { projectId });
+      const reopened = await post("/api/session/project/open", { path: first.project.path });
+      expect(reopened.project.projectId).not.toBe(projectId);
+      expect((await snapshot(reopened.project.projectId)).chatId).toBe(replacement.chatId);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
 
   it.each(["create", "import"])(
     "%s 固化原稿期间阻止同目录字体、预览与输出，结束后可重试",
@@ -45,14 +455,15 @@ describe("GuiBackendBootstrap 集成", () => {
       let pending: Promise<unknown> | undefined;
       try {
         const { backendServices: services, apiBaseUrl } = await bootstrap.start();
-        await services.project.lifecycle.create_project_commit({
+        const created = await services.create_project({
           path: path.join(temp.path, "first.lg"),
           source_paths: [game],
         });
-        const preview = await services.project.content.preview_import_files({
+        const project = services.projects.require(read_json_record(created.project).projectId);
+        const preview = await project.content.preview_import_files({
           source_paths: [game],
         });
-        const manifest = await services.project.readManifest();
+        const manifest = await services.read_manifest(project);
         const create = GameFormat.prototype.create_container;
         vi.spyOn(GameFormat.prototype, "create_container").mockImplementationOnce(async function (
           this: GameFormat,
@@ -64,11 +475,11 @@ describe("GuiBackendBootstrap 集成", () => {
         });
         pending =
           operation === "create"
-            ? services.project.lifecycle.create_project_commit({
+            ? services.create_project({
                 path: path.join(temp.path, "next.lg"),
                 source_paths: [game],
               })
-            : services.project.content.import_files({
+            : project.content.import_files({
                 files: preview.files.map(({ source_path, target_rel_path }) => ({
                   source_path,
                   target_rel_path,
@@ -91,18 +502,18 @@ describe("GuiBackendBootstrap 集成", () => {
           expect(await response.json()).toMatchObject({ error: { code: "file.busy" } });
         }
         await expect(
-          services.project.content.preview_import_files({ source_paths: [game] }),
+          project.content.preview_import_files({ source_paths: [game] }),
         ).rejects.toMatchObject({ code: "file.busy" });
         await expect(
-          services.files.translationGeneration.generate_files_to_directory(temp.path),
-        ).rejects.toMatchObject({ code: "runtime.busy" });
+          project.generation.generate_files_to_directory(temp.path),
+        ).rejects.toMatchObject({ code: operation === "create" ? "file.busy" : "runtime.busy" });
         release.resolve();
         await pending;
         await expect(
-          services.files.gameFont.inspect({ game_path: game, font_path }),
+          services.gameFont.inspect({ game_path: game, font_path }),
         ).resolves.toBeDefined();
         await expect(
-          services.files.translationGeneration.generate_files_to_directory(temp.path),
+          project.generation.generate_files_to_directory(temp.path),
         ).resolves.toMatchObject({ accepted: true });
       } finally {
         release.resolve();
@@ -159,8 +570,6 @@ describe("GuiBackendBootstrap 集成", () => {
       const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
       try {
         const started = await bootstrap.start();
-        const gate = started.backendServices.state.runtimeGate;
-        const lease = operation === "font" ? gate.begin_runtime("agent") : null;
         const request = fetch(
           started.apiBaseUrl +
             (operation === "font" ? "/api/toolbox/game-font/apply" : "/api/session/project/create"),
@@ -176,14 +585,6 @@ describe("GuiBackendBootstrap 集成", () => {
         );
         const settled = Promise.allSettled([request]);
         await committed.promise;
-        if (lease) {
-          gate.finish_runtime(lease);
-          const next = gate.begin_runtime("agent");
-          await expect(gate.run_agent_project_write(async () => "committed")).resolves.toBe(
-            "committed",
-          );
-          gate.finish_runtime(next);
-        }
         let stopped = false;
         const closing = bootstrap.stop().then(() => {
           stopped = true;
@@ -207,7 +608,7 @@ describe("GuiBackendBootstrap 集成", () => {
     15000,
   );
 
-  it("技能管理在无工程时可用，空白对话立即采用开关和排序", async () => {
+  it("技能管理在无工程时可用，有无工程的补全共用同名选择、启停和排序", async () => {
     using temporary = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-skills-gateway-"));
     const app_root = temporary.path;
     const options = create_options(app_root);
@@ -217,9 +618,15 @@ describe("GuiBackendBootstrap 集成", () => {
       fs.mkdirSync(directory, { recursive: true });
       fs.writeFileSync(
         path.join(directory, "SKILL.md"),
-        `---\nname: ${name}\ndescription: Fixture skill\n---\nBody`,
+        `---\nname: ${name}\ndescription: User skill\n---\nBody`,
       );
     }
+    const builtin = path.join(paths.get_agent_builtin_skill_dir(), "first");
+    fs.mkdirSync(builtin, { recursive: true });
+    fs.writeFileSync(
+      path.join(builtin, "SKILL.md"),
+      "---\nname: first\ndescription: Built-in skill\n---\nBody",
+    );
     const bootstrap = new GuiBackendBootstrap(options);
     try {
       const { apiBaseUrl } = await bootstrap.start();
@@ -233,26 +640,33 @@ describe("GuiBackendBootstrap 集成", () => {
         expect(response.ok).toBe(true);
         return response.json();
       };
+      const management = await post("/api/skills/snapshot");
+      expect(management.data.skills).toContainEqual(
+        expect.objectContaining({ name: "second", source: "user", enabled: true }),
+      );
+      const no_project = await post("/api/agent/skills");
+      expect(no_project.data).toMatchObject([
+        { name: "first", displayDescriptions: { "en-US": "User skill" } },
+        { name: "second" },
+      ]);
+      const { data: created } = await post("/api/session/project/create", {
+        path: path.join(app_root, "skills.lg"),
+        source_paths: [],
+      });
+      const projectId = created.project.projectId;
       /** 从会话公开快照观察生效时机。 */
-      const names = async (): Promise<string[]> => {
-        const response = await fetch(`${apiBaseUrl}/api/agent/snapshot`);
-        const payload = (await response.json()) as { data: { skills: { name: string }[] } };
-        return payload.data.skills.map((skill) => skill.name);
+      const project_skills = async (): Promise<AgentSkillSnapshot[]> => {
+        const response = await fetch(`${apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`);
+        const payload = (await response.json()) as { data: { skills: AgentSkillSnapshot[] } };
+        return payload.data.skills;
       };
-      expect(await names()).toEqual(["first", "second"]);
+      const names = async () => (await project_skills()).map((skill) => skill.name);
+      expect(await project_skills()).toEqual(no_project.data);
       await post("/api/skills/reorder", { names: ["second", "first"] });
       expect(await names()).toEqual(["second", "first"]);
       await post("/api/skills/enabled", { source: "user", name: "second", enabled: false });
       expect(await names()).toEqual(["first"]);
-      await expect(post("/api/skills/snapshot")).resolves.toMatchObject({
-        data: {
-          skills: [
-            { name: "second", enabled: false },
-            { name: "first", enabled: true },
-          ],
-        },
-      });
-      await post("/api/agent/reset");
+      await post("/api/agent/reset", { projectId });
       expect(await names()).toEqual(["first"]);
       await post("/api/skills/enabled", { source: "user", name: "second", enabled: true });
       expect(await names()).toEqual(["second", "first"]);
@@ -279,7 +693,6 @@ describe("GuiBackendBootstrap 集成", () => {
           "utf8",
         ),
       ).toBe("Reference\n");
-      expect(await names()).toEqual(["second", "first"]);
       const main = await post("/api/skills/file/read", { ...skill, path: "SKILL.md" });
       await post("/api/skills/file/save", {
         ...skill,
@@ -287,7 +700,13 @@ describe("GuiBackendBootstrap 集成", () => {
         revision: main.data.revision,
         document: { ...main.data.document, name: "renamed", description: "Updated fixture" },
       });
-      expect(await names()).toEqual(["second", "renamed"]);
+      const after_rename = await project_skills();
+      expect(after_rename).toMatchObject([
+        { name: "first", displayDescriptions: { "en-US": "Built-in skill" } },
+        { name: "second" },
+        { name: "renamed" },
+      ]);
+      await expect(post("/api/agent/skills")).resolves.toMatchObject({ data: after_rename });
       const personality = await post("/api/agent/personality/read");
       const customized = await post("/api/agent/personality/save", {
         revision: personality.data.revision,
@@ -300,69 +719,74 @@ describe("GuiBackendBootstrap 集成", () => {
       });
       expect(reset.data.body).toBe("Test personality.");
       await post("/api/skills/delete", { source: "user", name: "renamed" });
-      expect(await names()).toEqual(["second"]);
+      expect(await names()).toEqual(["first", "second"]);
     } finally {
       await bootstrap.stop();
     }
   });
 
-  it("关闭 Gateway 时取消流式上传并清理半成品", async ({ onTestFinished }) => {
-    const app_root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-file-upload-"));
-    fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3", "utf8");
-    onTestFinished(() => fs.rmSync(app_root, { recursive: true, force: true }));
-    const bootstrap = new GuiBackendBootstrap(create_options(app_root));
-    try {
-      const { apiBaseUrl } = await bootstrap.start();
-      const source = path.join(app_root, "source.txt");
-      fs.writeFileSync(source, "source");
-      const created = await fetch(`${apiBaseUrl}/api/session/project/create`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+  it.for(["关闭 Gateway", "工程改名"])(
+    "%s时取消流式上传并清理半成品",
+    async (operation, { onTestFinished }) => {
+      const app_root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-file-upload-"));
+      onTestFinished(() => fs.rmSync(app_root, { recursive: true, force: true }));
+      const bootstrap = new GuiBackendBootstrap(create_options(app_root));
+      try {
+        const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+        const post = project_api(apiBaseUrl);
+        const created = await post("/api/session/project/create", {
           path: path.join(app_root, "test.lg"),
-          source_paths: [source],
-          languages: { source_language: "EN", target_language: "ZH" },
-        }),
-      });
-      expect(await created.json()).toMatchObject({ ok: true });
-      const paths = new AppPathService({
-        appRoot: app_root,
-        builtinRoot: path.join(app_root, "builtin"),
-      });
-      const snapshot = await (await fetch(apiBaseUrl + "/api/agent/snapshot")).json();
-      const uploads = path.join(
-        paths.get_agent_workspace_root_dir(),
-        snapshot.data.chatId,
-        "uploads",
-      );
-      const pending = new Promise<void>((resolve) => {
-        const request = http.request(
-          `${apiBaseUrl}/api/agent/uploads?name=unfinished.bin`,
-          { method: "POST", headers: { "Content-Type": "application/octet-stream" } },
-          (response) => {
-            response.resume();
-            response.on("end", resolve);
-          },
-        );
-        request.on("error", () => resolve());
-        request.write(Buffer.from([0, 255, 1]));
-        onTestFinished(() => {
-          request.destroy();
+          source_paths: [],
         });
-      });
-      await vi.waitFor(() =>
-        expect(
-          fs.existsSync(uploads) && fs.readdirSync(uploads).some((name) => name.endsWith(".part")),
-        ).toBe(true),
-      );
-      await bootstrap.stop();
-      await pending;
-      expect(fs.readdirSync(uploads)).toEqual([]);
-      expect(bootstrap.isStopped()).toBe(true);
-    } finally {
-      await bootstrap.stop();
-    }
-  });
+        expect(created).toMatchObject({ ok: true });
+        const projectId = created.data.project.projectId;
+        const agent_snapshot = await fetch(
+          `${apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`,
+        );
+        const { chatId } = (await agent_snapshot.json()).data;
+        const uploads = path.join(
+          services.app.paths.get_agent_workspace_root_dir(),
+          chatId,
+          "uploads",
+        );
+        const pending = new Promise<void>((resolve) => {
+          const request = http.request(
+            `${apiBaseUrl}/api/agent/uploads?name=unfinished.bin&projectId=${projectId}`,
+            { method: "POST", headers: { "Content-Type": "application/octet-stream" } },
+            (response) => {
+              response.resume();
+              response.on("end", resolve);
+            },
+          );
+          request.on("error", () => resolve());
+          request.write(Buffer.from([0, 255, 1]));
+          onTestFinished(() => {
+            request.destroy();
+          });
+        });
+        await vi.waitFor(() =>
+          expect(
+            fs.existsSync(uploads) &&
+              fs.readdirSync(uploads).some((name) => name.endsWith(".part")),
+          ).toBe(true),
+        );
+        if (operation === "工程改名") {
+          expect(
+            await post("/api/session/project/rename", { projectId, new_name: "renamed" }),
+          ).toMatchObject({
+            ok: true,
+          });
+        } else {
+          await bootstrap.stop();
+          expect(bootstrap.isStopped()).toBe(true);
+        }
+        await pending;
+        expect(fs.readdirSync(uploads)).toEqual([]);
+      } finally {
+        await bootstrap.stop();
+      }
+    },
+  );
   it("关闭真实 Gateway 时取消在途接口测试并完成请求排空", async ({ onTestFinished }) => {
     const app_root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-gateway-model-test-"));
     onTestFinished(() => fs.rmSync(app_root, { recursive: true, force: true }));
@@ -440,12 +864,12 @@ describe("GuiBackendBootstrap 集成", () => {
       const started = await bootstrap.start();
       expect(check_catalog).toHaveBeenCalledOnce();
       const health = await fetch(`${started.apiBaseUrl}/api/health`);
-      const agent = await fetch(`${started.apiBaseUrl}/api/agent/snapshot`);
+      const agent = await fetch(started.apiBaseUrl + "/api/session/projects");
 
       await expect(health.json()).resolves.toMatchObject({ ok: true });
       await expect(agent.json()).resolves.toMatchObject({
         ok: true,
-        data: { state: "idle", entries: [] },
+        data: { projects: [] },
       });
       const paths = new AppPathService({
         appRoot: app_root,
@@ -462,11 +886,16 @@ describe("GuiBackendBootstrap 集成", () => {
           languages: { source_language: "EN", target_language: "ZH" },
         }),
       });
-      expect(await project.json()).toMatchObject({ ok: true });
-      const current = await (await fetch(started.apiBaseUrl + "/api/agent/snapshot")).json();
+      const created = await project.json();
+      expect(created).toMatchObject({ ok: true });
+      const projectId = created.data.project.projectId;
+      const snapshot = await fetch(
+        `${started.apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`,
+      );
+      const scope = { projectId, chatId: (await snapshot.json()).data.chatId };
       const directory = path.join(
         paths.get_agent_workspace_root_dir(),
-        current.data.chatId,
+        scope.chatId,
         "work",
         "报告",
       );
@@ -476,7 +905,7 @@ describe("GuiBackendBootstrap 集成", () => {
       const open = await fetch(`${started.apiBaseUrl}/api/agent/workspace/activate-path`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: "work/报告/结果%20%23%201.md" }),
+        body: JSON.stringify({ ...scope, path: "work/报告/结果%20%23%201.md" }),
       });
       await expect(open.json()).resolves.toEqual({ ok: true, data: { status: "saved" } });
       expect(fs.readFileSync(destination).equals(fs.readFileSync(file))).toBe(true);
@@ -484,14 +913,14 @@ describe("GuiBackendBootstrap 集成", () => {
       const folder = await fetch(started.apiBaseUrl + "/api/agent/workspace/activate-path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: "work/报告/" }),
+        body: JSON.stringify({ ...scope, path: "work/报告/" }),
       });
       await expect(folder.json()).resolves.toEqual({ ok: true, data: { status: "opened" } });
       expect(open_directory).toHaveBeenCalledWith(directory);
       const missing = await fetch(`${started.apiBaseUrl}/api/agent/workspace/activate-path`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: "work/missing.md" }),
+        body: JSON.stringify({ ...scope, path: "work/missing.md" }),
       });
       expect(missing.status).toBe(404);
       await expect(missing.json()).resolves.toMatchObject({
@@ -571,11 +1000,7 @@ describe("GuiBackendBootstrap 集成", () => {
       await stop_gateway.call(this);
       throw failures[0];
     });
-    for (const prototype of [
-      AgentService.prototype,
-      BackendServices.prototype,
-      BackendResources.prototype,
-    ]) {
+    for (const prototype of [BackendServices.prototype, BackendResources.prototype]) {
       const failure = new Error(`${prototype.constructor.name} cleanup`);
       failures.push(failure);
       fail_after_dispose(prototype, failure);
@@ -591,6 +1016,17 @@ describe("GuiBackendBootstrap 集成", () => {
     }
   });
 });
+
+function project_api(base_url: string) {
+  return async (route: string, body: object) => {
+    const response = await fetch(base_url + route, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return response.json();
+  };
+}
 
 /** 用测试自有资源启动真实服务，避免动态内置技能影响生命周期验证。 */
 function create_options(app_root: string) {
@@ -616,13 +1052,20 @@ function create_options(app_root: string) {
     appRoot: app_root,
     defaultAppLanguage: "ZH" as const,
     builtinRoot: builtin_root,
+    resources: {
+      builtinRoot: builtin_root,
+      fontsDirectory: path.join(app_root, "fonts"),
+      binDirectory: path.join(app_root, "bin"),
+      backendParsersDirectory: path.join(app_root, "backend-parsers"),
+      agentNodeSeedDirectory: path.join(app_root, "agent-node-seed"),
+      agentNpmCliDirectory: path.join(app_root, "agent-npm-cli"),
+      agentRuntimeDirectory: path.join(app_root, "agent-runtime"),
+    },
     logTargets: { console: false, window: false },
     imageHost: async (): Promise<never> => {
       throw new Error("Unexpected image request");
     },
     proxyResolver: { resolveProxy: async () => "DIRECT" },
-    workspaceRuntimeDirectory: create_workspace_runtime_fixture(app_root),
-    fontsDirectory: path.join(app_root, "fonts"),
     openDirectory: async () => undefined,
     pickSavePath: async () => null,
     workerExecution: { kind: "in_process" as const },

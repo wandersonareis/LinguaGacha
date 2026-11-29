@@ -36,14 +36,6 @@ export function is_translation_save_mode(value: unknown): value is TranslationSa
 /** 应用级工程写入审批偏好，跨对话、工程和应用重启保留。 */
 export const AGENT_APPROVAL_MODES = ["manual", "auto"] as const;
 export type AgentApprovalMode = (typeof AGENT_APPROVAL_MODES)[number];
-/** 自动工程快照保留数量；0 关闭，避免大工程无限占用磁盘。 */
-export const PROJECT_SNAPSHOT_LIMIT_MIN = 0;
-export const PROJECT_SNAPSHOT_LIMIT_MAX = 20;
-export const PROJECT_SNAPSHOT_LIMIT_DEFAULT = 5;
-/** 用户备份的定时间隔；按小时，至少 1 小时。 */
-export const PROJECT_BACKUP_INTERVAL_MIN = 1;
-export const PROJECT_BACKUP_INTERVAL_MAX = 24;
-export const PROJECT_BACKUP_INTERVAL_DEFAULT = 24;
 export const RECENT_PROJECT_SETTING_SCHEMA = Type.Object({
   path: Type.String(), // 最近工程路径。
   name: Type.String(), // 从路径生成的完整文件名，包含扩展名。
@@ -56,15 +48,6 @@ export const SETTING_SNAPSHOT_SCHEMA = Type.Object(
     app_language: Type.Enum(APP_LANGUAGE_DEFINITIONS.map(({ code }) => code)), // 界面与日志文案的应用语言。
     project_save_mode: Type.Enum(PROJECT_SAVE_MODES), // 新建工程的保存位置策略。
     project_fixed_path: Type.String(), // 固定保存模式使用的工程目录。
-    project_snapshot_limit: Type.Integer({
-      minimum: PROJECT_SNAPSHOT_LIMIT_MIN,
-      maximum: PROJECT_SNAPSHOT_LIMIT_MAX,
-    }), // 工程自动快照保留数量，0 关闭。
-    project_backup_interval_hours: Type.Integer({
-      minimum: PROJECT_BACKUP_INTERVAL_MIN,
-      maximum: PROJECT_BACKUP_INTERVAL_MAX,
-    }), // 用户定时的 full 备份间隔（小时）。
-    project_backup_directory: Type.String(), // 空 = .lg 同目录；否则用户选择的备份目录。
     translation_save_mode: Type.Enum(TRANSLATION_SAVE_MODES), // GUI 翻译成果导出的保存位置策略。
     translation_fixed_path: Type.String(), // 译文固定模式使用的输出父目录。
     output_folder_open_on_finish: Type.Boolean(), // 翻译成果导出成功后是否打开输出目录。
@@ -78,8 +61,6 @@ export const SETTING_SNAPSHOT_SCHEMA = Type.Object(
       maximum: CONTEXT_LINES_THRESHOLD_MAX,
     }), // 参考后文按文本条目计数。
     prompt_enhancement_enable: Type.Boolean(), // 翻译提示词增强开关。
-    mtool_optimizer_enable: Type.Boolean(), // MTool 文本预过滤优化开关。
-    skip_duplicate_source_text_enable: Type.Boolean(), // 重复来源条目的过滤开关。
     glossary_default_preset: Type.String(), // 术语表默认预设标识。
     text_preserve_default_preset: Type.String(), // 文本保护默认预设标识。
     pre_translation_replacement_default_preset: Type.String(), // 翻译前替换默认预设标识。
@@ -101,9 +82,6 @@ export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   app_language: "ZH",
   project_save_mode: "MANUAL",
   project_fixed_path: "",
-  project_snapshot_limit: PROJECT_SNAPSHOT_LIMIT_DEFAULT,
-  project_backup_interval_hours: PROJECT_BACKUP_INTERVAL_DEFAULT,
-  project_backup_directory: "",
   translation_save_mode: "PROJECT",
   translation_fixed_path: "",
   output_folder_open_on_finish: false,
@@ -111,8 +89,6 @@ export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   preceding_lines_threshold: 0,
   following_lines_threshold: 0,
   prompt_enhancement_enable: true,
-  mtool_optimizer_enable: true,
-  skip_duplicate_source_text_enable: true,
   glossary_default_preset: "",
   text_preserve_default_preset: "",
   pre_translation_replacement_default_preset: "",
@@ -226,6 +202,23 @@ export class Setting {
     });
   }
 
+  /** 改名保留原记录的位置和访问时间。记录已被移除时返回 `null`。 */
+  public with_recent_project_path_changed(
+    previous_path: string,
+    next_path: string,
+  ): Setting | null {
+    const items = this.read_recent_projects();
+    const index = items.findIndex(({ path }) => path === previous_path);
+    if (index < 0) return null;
+    if (previous_path === next_path) return this;
+    const updated_items = items.flatMap((item, item_index) => {
+      if (item_index === index)
+        return [{ ...item, path: next_path, name: build_recent_project_display_name(next_path) }];
+      return item.path === previous_path || item.path === next_path ? [] : [item];
+    });
+    return new Setting({ ...this.data, recent_projects: updated_items as unknown as JsonValue });
+  }
+
   /**
    * 读取最近项目列表，兼容旧设置中的缺失字段
    */
@@ -251,12 +244,6 @@ export class Setting {
     }
     if (key === "project_save_mode") {
       return Setting.normalize_project_save_mode(value);
-    }
-    if (key === "project_snapshot_limit") {
-      return normalize_project_snapshot_limit(value);
-    }
-    if (key === "project_backup_interval_hours") {
-      return normalize_project_backup_interval_hours(value);
     }
     if (key === "translation_save_mode") {
       return is_translation_save_mode(value) ? value : "PROJECT";
@@ -304,24 +291,6 @@ export function is_agent_approval_mode(value: unknown): value is AgentApprovalMo
 /** 旧配置缺失或存储值无效时使用手动审批。 */
 export function normalize_agent_approval_mode(value: unknown): AgentApprovalMode {
   return is_agent_approval_mode(value) ? value : "manual";
-}
-
-/** 快照数量限制必须落在可配置区间内；损坏值回退默认值。 */
-export function normalize_project_snapshot_limit(value: unknown): number {
-  const number_value = normalize_number_setting(value, PROJECT_SNAPSHOT_LIMIT_DEFAULT);
-  return Math.min(
-    PROJECT_SNAPSHOT_LIMIT_MAX,
-    Math.max(PROJECT_SNAPSHOT_LIMIT_MIN, Math.trunc(number_value)),
-  );
-}
-
-/** 用户备份间隔按小时取整并限制在 1–24。 */
-export function normalize_project_backup_interval_hours(value: unknown): number {
-  const number_value = normalize_number_setting(value, PROJECT_BACKUP_INTERVAL_DEFAULT);
-  return Math.min(
-    PROJECT_BACKUP_INTERVAL_MAX,
-    Math.max(PROJECT_BACKUP_INTERVAL_MIN, Math.trunc(number_value)),
-  );
 }
 
 /**

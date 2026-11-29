@@ -1,6 +1,6 @@
 ---
 name: image
-description: 翻译、审校、分析、修改图片文件（含 .image 文件）前必须加载。
+description: 翻译、审校、分析、修改图片文件（含 .image 文件）前必须加载
 ---
 
 本技能提供图片与漫画资产的端到端处理方法，技能脚本负责图片准备、成图和质控材料，应用提供工程译文快照、推理与绘字能力。处理已有资产维护或旧版 `.image` 迁移时，按需读取 [旧包维护与迁移](references/migration.md)。
@@ -49,7 +49,10 @@ await image.prepare_models();
 
 ### 设备降级策略
 
-默认使用 GPU。捕获 `image.DeviceFailure` 时，告知用户切换至 CPU，重试失败步骤且后续统一使用 CPU：
+默认使用 GPU，按以下规则区分排队等待与设备故障：
+
+- **租约排队**：多个工程并发使用 GPU 时会排队等待共享 GPU 租约，期间可能较久无输出。排队等待或超时不属于脚本卡死，也不属于 `DeviceFailure`，不要因此切到 CPU。
+- **故障降级**：仅真实捕获 `image.DeviceFailure` 时，告知用户切换至 CPU，改用 CPU 重试失败步骤，且本次任务后续统一使用 CPU（其他异常原样抛出）：
 
 |入口|CPU 调用参数写法|说明|
 |---|---|---|
@@ -57,8 +60,6 @@ await image.prepare_models();
 |`prepareAndPack`|`image.prepareAndPack(scanDir, selected, prepDir, archivePath, { device: 'cpu' })`|末参数传 `{ device: 'cpu' }`|
 |`prepareAndPack`（补做消字）|`image.prepareAndPack(scanDir, targets, outDir, archivePath, { update: prepDir, device: 'cpu' })`|末参数同时传 `update` 与 `device`|
 |`repartitionAndPack`|`image.repartitionAndPack(scanDir, correction, prepDir, outDir, archivePath, { device: 'cpu' })`|末参数传 `{ device: 'cpu' }`|
-
-其他异常按原样抛出。
 
 ## 扫描与封包流水线
 
@@ -112,7 +113,7 @@ console.log(packed);
 - **句末标点**：原文句末无句号或逗号时译文也应如此，不得自行添加。
 - **连体气泡**：依照阅读流向通读上下文，保证语意连贯。
 
-维护已有 `.image` 资产（跨会话修改原文、解包切泡/调字号、重建无框外框）或迁移缺少 `patch.mask` 的旧包时，先读取 [旧包维护与迁移](references/migration.md)。
+需要维护工程中已有的 `.image` 资产（如修改原文、调整版式或字号、重建无框外框，或在重置对话、换机及 `work/` 缺少原准备目录时继续 QA），或迁移缺少 `patch.mask` 的旧包时，先读取 [旧包维护与迁移](references/migration.md)。
 
 # 写回与验证
 
@@ -250,25 +251,11 @@ const preview = await image.render({
 
 ### 3. 补做轮廓填字与封包
 
-纯色消字在复杂网点或彩色背景上出现原字残留、残损或断裂（报告提示 `erase_failed` 或目视残字）时执行。
+目视发现残字、补丁破损，或报告出现 `erase_failed` 时，可对目标区域补做轮廓填字作为降级措施，此模式用笔画周围的背景色填补笔画，在网点与纹理处需复核接缝：
 
-- `prepareAndPack` 传入 `update` 时继续使用包内已有掩码，消字仍限定在原扫描范围内，不会扩展或改动可写区。
-- 本分支仅修复消字质量，无法为排版腾出空间，排版放不下（`layout_no_fit`）或字号不佳时转入「字号与排版微调」。
-
-1. **指定目标区域**：复用同次扫描，修复区域标记为 `{ pageId, regionId, contour: true }`。
-2. **一步准备并封包**：
-   ```js
-   const result = await image.prepareAndPack(
-     scanDir,
-     targets,
-     'work/image/contour-fix',
-     'work/image/contour-fix.image',
-     { update: preparedDir, device },
-   );
-   ```
-   - `update` 传入最新一次成功的准备目录（包含连体气泡纠错或前一次补做产出的目录）。
-   - 若仅重做封包，直接对已成功的准备目录调用 `image.pack`。
-3. **提交更新**：按 `files.replaces` 提交资产替换，传入受影响页的 `pageIds` 选页成图复核消字质量。
+1. 复用同次扫描，将目标标记为 `{ pageId, regionId, contour: true }`。
+2. 调用 `prepareAndPack`，将最新成功的准备目录传给 `update`，以沿用包内排版掩码与原扫描范围，遇到 `layout_no_fit` 或字号问题时转入「字号与排版微调」。
+3. 通过 `files.replaces` 替换资产，传入受影响的 `pageIds` 选页成图复核。
 
 ### 4. 字号与排版微调
 

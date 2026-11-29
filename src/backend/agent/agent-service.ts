@@ -7,14 +7,14 @@ import {
 import { AgentCompactionError } from "./agent-compaction";
 import { randomUUID } from "node:crypto";
 import type { ProjectDatabase } from "../database/database-operations";
-import type { AgentChatStorage } from "../database/agent-chat-storage";
+import type { AgentChatStorage, AgentChatRecord } from "../database/agent-chat-storage";
 import { create_agent_workspace_apply_tool } from "./tools/workspace-apply";
 import type { AgentWorkspaceApprovalPort } from "./workspace/approval";
 import {
-  acknowledge_agent_write_risk,
-  accumulate_agent_write_risk,
-  type AgentWriteRiskState,
-} from "./write-risk";
+  acknowledge_write_risk,
+  accumulate_write_risk,
+  type WriteRiskState,
+} from "../agent-write-preview";
 import type { AgentFile, AgentDocument } from "../../shared/agent-workspace-file";
 import { normalize_agent_approval_mode } from "../../domain/setting";
 import type { AgentSkillsService } from "./agent-skills-service";
@@ -22,25 +22,22 @@ import type { AgentFilesResponse } from "../../shared/agent-reference";
 import type { AgentImageService } from "./agent-image-service";
 import type { AgentFileAttachment } from "../../shared/agent";
 import { prepare_agent_message, type PreparedAgentMessage } from "./agent-message-input";
-import { BatchTranslationCompletionError } from "../batch-translation/batch-translation-state";
+import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import type { Model } from "../../domain/model";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
-import { type AssistantMessage, type AssistantMessageEvent } from "@earendil-works/pi-ai";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
+import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
-import {
-  AgentChat,
-  AgentRunFailureError,
-  type AgentExecution,
-  type AgentSubmitOptions,
-} from "./agent-chat";
+import { AgentChat, type AgentExecution, type AgentSubmitOptions } from "./agent-chat";
 
 import { resolve_app_locale } from "../../domain/app-language";
+import {
+  format_agent_response_language_directive,
+  resolve_agent_response_language,
+} from "./agent-response-language";
 import { is_json_record, type JsonRecord, type JsonSnapshot } from "../../domain/json";
 import {
   AGENT_CHAT_EVENT_TOPIC,
-  AGENT_INACTIVE_CHAT_ID,
   AGENT_INPUT_COMMAND_ID_LIMIT,
   normalize_agent_message_input,
   normalize_agent_revision_request,
@@ -54,15 +51,15 @@ import {
   type AgentQueuedInput,
   type AgentChatChange,
   type AgentChatSnapshot,
-  type AgentRestoreScope,
+  type AgentSkillSnapshot,
 } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
 import { format_i18n_message } from "../../shared/i18n";
 import type { AppPathService } from "../app/app-path-service";
 import type { AppSettingService } from "../app/app-setting-service";
-import type { LogManager } from "../log/log-manager";
-import type { ProjectSessionState } from "../project/project-session-state";
-import type { RuntimeLease, RuntimeOperationGate } from "../runtime-operation-gate";
+import type { LogWriter } from "../log/log-manager";
+import type { AgentWorkspaceDirectories } from "./workspace/directories";
+import type { ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentDecisionCoordinator } from "./agent-decision";
 import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
@@ -74,8 +71,6 @@ import { AgentInputQueue } from "./agent-input-queue";
 import type { AgentWorkspacePort } from "./workspace/service";
 import { format_agent_workspace_contract_prompt } from "./workspace/contract";
 import { create_agent_workspace_run_tool } from "./tools/workspace-run";
-import { create_agent_project_snapshot_tool } from "./tools/project-snapshot";
-import type { ProjectSnapshotService } from "../project/project-snapshot-service";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
   insert_agent_personality,
@@ -92,23 +87,6 @@ const AGENT_TOKEN_SPEED_DECIMAL_PLACES = 2;
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
 const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false, limits: null });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-const AGENT_RUN_RETRY_LIMIT = 3; // 自动续跑次数与 SDK 的单请求重试保持一致。
-const AGENT_RUN_RETRY_BASE_DELAY_MS = 2_000;
-const AGENT_RUN_RETRY_MAX_DELAY_MS = 8_000;
-// SDK 已覆盖多数网络错误，这里补齐其文本分类遗漏的流中断说法。
-const AGENT_TRANSIENT_FAILURE_PATTERN =
-  /stream interrupted|stream stalled|no data for|unexpected end of stream/iu;
-
-/** 只有模型或传输终态才允许自动续跑；授权、配额、内容和工具错误交给用户处理。 */
-function is_transient_agent_failure(error: unknown): boolean {
-  if (!(error instanceof AgentRunFailureError)) return false;
-  if (error.reason !== "model_error" && error.reason !== "faulted") return false;
-  const detail = error.detail ?? error.message;
-  return (
-    AGENT_TRANSIENT_FAILURE_PATTERN.test(detail) ||
-    isRetryableAssistantError({ stopReason: "error", errorMessage: detail } as AssistantMessage)
-  );
-}
 
 type AgentServicePaths = Pick<
   AppPathService,
@@ -120,34 +98,29 @@ type AgentServicePaths = Pick<
 >;
 
 type AgentServiceOptions = {
-  database: Pick<ProjectDatabase, "open_agent_store" | "read_project_state">;
+  projectId: string;
+  projectPath: string;
+  database: Pick<ProjectDatabase, "open_agent_store">;
+  directories: AgentWorkspaceDirectories;
+  protectedChatIds: Set<string>;
+  resources: LoadedAgentResources;
   auth?: ChatGPTAuthService;
-  skills: Pick<AgentSkillsService, "get_current" | "subscribe" | "refresh">;
+  skills: Pick<
+    AgentSkillsService,
+    "get_current" | "get_reference_skills" | "subscribe" | "refresh"
+  >;
   catalog: PiModelCatalogReader;
   batchRequests: Pick<BatchRequestService, "run">;
   batchTranslation: Pick<
     import("../batch-translation/batch-translation-service").BatchTranslationService,
     "run_under_agent"
   >;
-  paths: AgentServicePaths;
   settings: Pick<AppSettingService, "read_setting">;
   userAgent: string;
-  sessionState: ProjectSessionState;
-  runtimeGate: RuntimeOperationGate;
+  runtimeGate: ProjectOperationGate;
   workspace: AgentWorkspacePort;
-  snapshots?: Pick<
-    ProjectSnapshotService,
-    "describe" | "create_for_run" | "create" | "discard_run_points"
-  >;
-  restoreSnapshot?: (
-    file: string,
-    scope: AgentRestoreScope,
-    lease: RuntimeLease,
-  ) => Promise<JsonRecord>;
-  rollbackSnapshot?: (lease: RuntimeLease) => Promise<JsonRecord>;
-  restoreAnchorSnapshot?: (scope: AgentRestoreScope, lease: RuntimeLease) => Promise<JsonRecord>;
-  images: Pick<AgentImageService, "prepare" | "clear">;
-  logManager: Pick<LogManager, "append">;
+  images: Pick<AgentImageService, "prepare">;
+  logManager: Pick<LogWriter, "scope">;
   publish: (topic: string, payload: Readonly<Record<string, JsonSnapshot>>) => void; // SSE 同步序列化，只读消费该值。
 };
 
@@ -156,14 +129,14 @@ type AgentChatFields = Pick<
   | "chatId"
   | "state"
   | "pendingDecision"
-  | "skills"
   | "inputQueue"
   | "doing"
   | "context"
   | "usage"
   | "tokenSpeed"
   | "runOutput"
->;
+  | "exportedRoundId"
+> & { readonly skills: readonly AgentSkillSnapshot[] };
 
 /** 占用完成后才能取消，命令则等待新轮次受理。 */
 type QueuedInterrupt = {
@@ -174,15 +147,11 @@ type QueuedInterrupt = {
 
 type AgentWork = () => Promise<void>;
 
-/** 中断已接受：先按 FIFO 清空输入队列，`resume` 时再用 continue 回到被中断的工作。 */
-type AgentQueueDrain = { resume: boolean };
-
 /** 调度循环持有租约，轮次各自持有取消信号。 */
 type AgentRun = {
   execution: AgentExecution;
   settlement: Promise<void> | null;
   interrupt: QueuedInterrupt | null;
-  drain: AgentQueueDrain | null;
 };
 
 /** 启动时加载的基础提示词和会话种子。 */
@@ -192,50 +161,57 @@ type LoadedAgentResources = Readonly<{
   chatSeed: AgentChatSeed;
 }>;
 
+/** 应用启动时读取必需资源，打开工程直接复用该快照。 */
+export function load_agent_resources(paths: AgentServicePaths): LoadedAgentResources {
+  return {
+    baseSystemPrompt: load_agent_system_prompt(paths),
+    defaultPersonality: load_agent_personality(paths),
+    chatSeed: load_agent_chat_seed(paths),
+  };
+}
+
 /** 产品命令协调唯一会话与运行租约。历史和公开条目来自 durable 提交。 */
 export class AgentService {
   private readonly auth: ChatGPTAuthService | undefined;
   private readonly catalog: PiModelCatalogReader;
   private readonly batch_requests: AgentServiceOptions["batchRequests"];
   private readonly batch_translation: AgentServiceOptions["batchTranslation"];
-  private readonly paths: AgentServiceOptions["paths"];
   private readonly settings: AgentServiceOptions["settings"];
   private readonly skills: AgentServiceOptions["skills"];
   private readonly user_agent: string;
-  private readonly session_state: ProjectSessionState;
-  private readonly runtime_gate: RuntimeOperationGate;
+  private readonly runtime_gate: ProjectOperationGate;
   private readonly workspace: AgentWorkspacePort;
-  private readonly snapshots: AgentServiceOptions["snapshots"] | null;
-  private readonly restore_snapshot: AgentServiceOptions["restoreSnapshot"] | null;
-  private readonly rollback_snapshot: AgentServiceOptions["rollbackSnapshot"] | null;
-  private readonly restore_anchor_snapshot: AgentServiceOptions["restoreAnchorSnapshot"] | null;
   private readonly images: AgentServiceOptions["images"];
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly publish: AgentServiceOptions["publish"];
   private readonly unsubscribe_skills: () => void;
-  private readonly unsubscribe_project_session: () => void;
   private readonly decisions: AgentDecisionCoordinator;
   private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
   private run_output: AgentRunOutputSnapshot = null; // 冻结值，只在执行期间存在，不进入条目
-  private chat_id = AGENT_INACTIVE_CHAT_ID; // 无工程时的快照身份，激活后采用持久化身份
-  private readonly database: AgentServiceOptions["database"];
-  private store: AgentChatStorage | null = null; // 工程连接的使用权覆盖 SDK 与上传收尾
+  private exported_round_id: string | null = null; // 本次运行最后一轮成功且包含导出时记录，收尾后公开。
+  private readonly store: AgentChatStorage;
+  private record: AgentChatRecord | null = null;
+  private resetting: Promise<void> | null = null; // 快照和关闭等待新旧对话交接。
+  private recovering: Promise<void> | null = null; // 封闭的 Harness 只重接一次。
+
+  private get chat_id(): string {
+    if (this.record === null) throw new AppErrors.AppError("runtime.disposed");
+    return this.record.id;
+  }
   private chat: AgentChat | null = null;
   private model_config: Model | null = null; // 当前主模型配置供批量翻译跟随解析
   private run: AgentRun | null = null;
-  private write_risk: AgentWriteRiskState | null = null; // 同一轮内的累计写入风险，换轮后自然丢弃
+  private write_risk: WriteRiskState | null = null; // 同一轮内的累计写入风险，换轮后自然丢弃
   private readonly input_commands = new Map<
     string,
     { kind: AgentInputCommandKind; request: JsonRecord; work: Promise<AgentInputCommandAck> }
   >(); // 同一命令的并发回包共用受理过程
-  private chat_reset: Promise<void> | null = null; // 关闭与重置共用串行屏障，资源切换等待旧会话收尾
-  private resources: LoadedAgentResources | null = null;
+  private readonly resources: LoadedAgentResources;
   private revision = 0;
   private disposed = false;
   private publishedFields: AgentChatFields | null = null; // 上一批已发布的控制字段，用于抑制重复通知
-  private skill_snapshot: AgentChatFields["skills"]; // 随技能目录的变更通知更新。
   private queueSnapshot?: {
     source: AgentChat["state"]["queue"] | undefined;
     canSendNow: boolean;
@@ -247,99 +223,72 @@ export class AgentService {
   }
 
   /** 连接工程生命周期、技能变更与决定协调器，会话事实统一提交后发布。 */
-  public constructor(options: AgentServiceOptions) {
-    this.database = options.database;
+  private constructor(private readonly options: AgentServiceOptions) {
+    this.store = options.database.open_agent_store(options.projectPath);
+    this.resources = options.resources;
     this.auth = options.auth;
     this.catalog = options.catalog;
     this.batch_translation = options.batchTranslation;
     this.batch_requests = options.batchRequests;
-    this.paths = options.paths;
     this.settings = options.settings;
     this.skills = options.skills;
-    this.skill_snapshot = this.read_skill_snapshot();
-    this.unsubscribe_skills = this.skills.subscribe(() => {
-      this.skill_snapshot = this.read_skill_snapshot();
-      if (!this.disposed && this.resources !== null && this.chat_reset === null) {
-        this.publish_snapshot();
-      }
-    });
+    this.unsubscribe_skills = this.skills.subscribe(() => this.publish_snapshot());
     this.user_agent = options.userAgent;
-    this.session_state = options.sessionState;
     this.runtime_gate = options.runtimeGate;
     this.workspace = options.workspace;
-    this.snapshots = options.snapshots ?? null;
-    this.restore_snapshot = options.restoreSnapshot ?? null;
-    this.rollback_snapshot = options.rollbackSnapshot ?? null;
-    this.restore_anchor_snapshot = options.restoreAnchorSnapshot ?? null;
     this.images = options.images;
     this.log_manager = options.logManager;
-    this.publish = options.publish;
+    this.publish = (topic, payload) =>
+      options.publish(topic, { ...payload, projectId: options.projectId });
     // 决定随当前工具等待存活，直接发布协调器事实，重开时由 SDK 取消遗留任务。
     this.decisions = new AgentDecisionCoordinator(() => this.publish_snapshot());
-    this.unsubscribe_project_session = this.session_state.subscribe_change((change) =>
-      this.activate_project(change.loaded ? change.projectPath : null),
-    );
   }
 
   /** 会话清理期间拒绝激活工作区链接。 */
   public async activate_workspace_path(request: JsonRecord): Promise<AgentWorkspaceLinkResult> {
-    this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
+    this.assert_available();
     return this.workspace.activate_path(is_json_record(request) ? request["path"] : undefined);
   }
 
   /** 文件描述绑定当前会话，旧标签不能打开新会话的同名文件。 */
-  public describe_workspace_file(request: JsonRecord): AgentFile {
-    this.assert_preview_chat(request["chatId"]);
-    return this.workspace.describe_file(request["path"]);
+  public describe_workspace_file(path: unknown): AgentFile {
+    this.assert_available();
+    return this.workspace.describe_file(path);
   }
 
   /** 请求和响应都绑定对话身份，防止旧页面读取重建后的同名文件。 */
-  public async read_workspace_document(request: JsonRecord): Promise<AgentDocument> {
-    this.assert_preview_chat(request["chatId"]);
-    const document = await this.workspace.read_document(request["path"]);
-    this.assert_preview_chat(request["chatId"]);
-    return { chatId: this.chat_id, ...document };
+  public async read_workspace_document(path: unknown): Promise<AgentDocument> {
+    this.assert_available();
+    const chatId = this.chat_id;
+    const document = await this.workspace.read_document(path);
+    this.assert_chat_identity(chatId);
+    return { chatId, ...document };
   }
 
   /** 配图与正文共用会话边界，旧会话的图片响应同样失效。 */
   public async read_workspace_image(
     href: string | null,
-    chat_id: string | null,
   ): Promise<{ bytes: Uint8Array; mime: string }> {
-    this.assert_preview_chat(chat_id);
+    this.assert_available();
+    const chatId = this.chat_id;
     const image = await this.workspace.read_document_image(href);
-    this.assert_preview_chat(chat_id);
+    this.assert_chat_identity(chatId);
     return image;
   }
 
   /** 在公开读取入口校验序号，并从当前会话分支解码历史图片。 */
   public read_tool_image(
-    chat_id: string | null,
     entry_id: string | null,
     raw_index: string | null,
   ): { bytes: Uint8Array; mime: string } {
     const index = Number(raw_index);
-    if (
-      !chat_id ||
-      !entry_id ||
-      !raw_index ||
-      !/^\d+$/.test(raw_index) ||
-      !Number.isSafeInteger(index)
-    ) {
+    if (!entry_id || !raw_index || !/^\d+$/.test(raw_index) || !Number.isSafeInteger(index)) {
       throw new AppErrors.AppError("request.validation_failed");
     }
-    this.assert_preview_chat(chat_id);
+    this.assert_available();
     const image = this.chat?.view.read_tool_image(entry_id, index);
     if (image === undefined) throw new AppErrors.AppError("file.not_found");
     return { bytes: Buffer.from(image.data, "base64"), mime: image.mimeType };
-  }
-
-  /** 清理期间拒绝读取，清理后按对话身份拒绝迟到请求。 */
-  private assert_preview_chat(chat_id: unknown): void {
-    this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
-    if (chat_id !== this.chat_id) throw new AppErrors.AppError("file.not_found");
   }
 
   /** 上传不占用模型或脚本互斥，文件身份仍属于当前工程会话。 */
@@ -348,9 +297,7 @@ export class AgentService {
     body: ReadableStream<Uint8Array>,
     signal: AbortSignal,
   ): Promise<AgentFileAttachment> {
-    this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
-    this.session_state.require_loaded_project_path();
+    this.assert_available();
     return this.workspace.uploads.upload(name, body, signal);
   }
 
@@ -361,8 +308,7 @@ export class AgentService {
 
   /** 文件下载遵守会话关闭屏障，存储层拥有定位与流的创建。 */
   public read_upload(id: string): ReturnType<AgentWorkspacePort["uploads"]["open"]> {
-    this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
+    this.assert_available();
     return this.workspace.uploads.open(id);
   }
 
@@ -382,17 +328,11 @@ export class AgentService {
 
   /** 菜单读取当前会话可用的轻量文件事实。 */
   public async list_files(): Promise<AgentFilesResponse> {
-    this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
-    return { chatId: this.chat_id, files: await this.workspace.list_files() };
-  }
-
-  /** 只投影界面可见技能，模型请求直接读取技能目录。 */
-  private read_skill_snapshot(): AgentChatFields["skills"] {
-    return this.skills
-      .get_current()
-      .filter(({ visible }) => visible)
-      .map(({ name, displayDescriptions }) => ({ name, displayDescriptions }));
+    this.assert_available();
+    const chatId = this.chat_id;
+    const files = await this.workspace.list_files();
+    this.assert_chat_identity(chatId);
+    return { chatId, files };
   }
 
   /** 队列内容由提交快照替换，即时发送资格也可能随运行状态独立变化。 */
@@ -408,35 +348,45 @@ export class AgentService {
     return this.queueSnapshot.value;
   }
 
+  /** 重连可能恰逢重置，等新快照完成再向 HTTP 调用者交付。 */
+  public async read_snapshot(): Promise<AgentChatSnapshot> {
+    while (this.resetting !== null) await this.resetting;
+    return this.get_snapshot();
+  }
+
   /** 快照由相同的提交事实投影，调用者只能取得独立值。 */
   public get_snapshot(): AgentChatSnapshot {
+    this.assert_available();
+    const { skills, ...fields } = this.read_fields();
     return structuredClone({
-      ...this.read_fields(),
+      ...fields,
+      skills: [...skills],
       revision: this.revision,
       entries: this.chat?.entries ?? [],
     });
   }
+
+  /** 运行在完成取消与收尾前仍占用工程。 */
+  private get state(): AgentChatSnapshot["state"] {
+    const execution = this.execution;
+    if (execution === null || this.chat === null) return "idle";
+    return execution.controller.signal.aborted ? "stopping" : "running";
+  }
   /** 读取会话控制字段，用于事件比较和完整快照组装。 */
   private read_fields(): AgentChatFields {
     const chat = this.chat;
-    const execution = this.execution;
-    const state =
-      execution === null || chat === null
-        ? "idle"
-        : execution.controller.signal.aborted
-          ? "stopping"
-          : "running";
     return {
       chatId: this.chat_id,
-      state,
+      state: this.state,
       pendingDecision: this.decisions.read_pending(),
-      skills: this.skill_snapshot,
+      skills: this.skills.get_reference_skills(),
       inputQueue: this.get_queue_snapshot(),
       doing: chat?.state.doing ?? null,
       context: chat?.context ?? EMPTY_AGENT_CONTEXT,
       usage: chat?.usage ?? EMPTY_AGENT_USAGE,
       tokenSpeed: this.token_speed_snapshot,
       runOutput: this.run_output,
+      exportedRoundId: this.run === null ? this.exported_round_id : null,
     };
   }
   /** 协调器同步清除决定并发布事件，回执指向浮层关闭后的修订。 */
@@ -452,20 +402,116 @@ export class AgentService {
     return this.ack();
   }
 
-  /** 启动期加载必需基础资源，并通过技能服务准备空白对话的候选。 */
-  public async load_resources(): Promise<void> {
-    const base_system_prompt = load_agent_system_prompt(this.paths);
-    const default_personality = load_agent_personality(this.paths);
-    const chat_seed = load_agent_chat_seed(this.paths);
-    await this.skills.refresh();
-    this.resources = {
-      baseSystemPrompt: base_system_prompt,
-      defaultPersonality: default_personality,
-      chatSeed: chat_seed,
-    };
-    this.publishedFields = this.read_fields();
-    const project = this.session_state.snapshot();
-    if (project.loaded) await this.activate_project(project.projectPath);
+  /** 先恢复唯一登记和历史，再由工程注册表公布打开周期。 */
+  public static async open(options: AgentServiceOptions): Promise<AgentService> {
+    const service = new AgentService(options);
+    try {
+      await service.restore();
+      return service;
+    } catch (error) {
+      try {
+        await service.dispose();
+      } catch (cleanup) {
+        throw new AggregateError([error, cleanup], "Agent open and cleanup failed", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** 工程副本换用本机材料身份，继续读取工程内原有历史。 */
+  private async restore(): Promise<void> {
+    const { directories, protectedChatIds, projectPath } = this.options;
+    const saved = await this.store.read();
+    const id =
+      saved === null
+        ? await directories.create()
+        : await directories.claim(saved.id, projectPath, protectedChatIds.has(saved.id));
+    protectedChatIds.add(id);
+    try {
+      if (saved === null) {
+        await directories.claim(id, projectPath, false);
+        this.record = await this.store.create(id);
+      } else {
+        this.record = id === saved.id ? saved : await this.store.replace_id(saved, id);
+      }
+    } catch (error) {
+      protectedChatIds.delete(id);
+      if (id !== saved?.id) await directories.remove(id);
+      throw error;
+    }
+    await this.activate_record(this.record);
+    await directories.prune(protectedChatIds);
+  }
+
+  /** 上传登记和 SDK 历史分别绑定工作区身份与文档键。 */
+  private async activate_record({ id, data }: AgentChatRecord): Promise<void> {
+    await this.workspace.activate_chat(id, data.uploads, (file) =>
+      this.store.save_upload(id, file),
+    );
+    this.chat = await this.create_chat(data.documentKey ?? id);
+    this.publish_snapshot(true);
+  }
+
+  /** chatId 只校验旧命令或预览的归属，工程路由始终使用 projectId。 */
+  public assert_chat_identity(expected: unknown): void {
+    this.assert_available();
+    if (expected !== this.chat_id) throw new AppErrors.AppError("runtime.cancelled");
+  }
+
+  /** 旧对话与上传收尾之后才清理登记，重置租约保护整个交接过程。 */
+  public async reset(): Promise<AgentCommandAck> {
+    this.assert_available();
+    const lease = this.runtime_gate.begin_runtime("agent_reset");
+    const resetting = this.reset_chat();
+    this.resetting = resetting;
+    try {
+      await resetting;
+      this.assert_not_disposed();
+      return this.ack();
+    } finally {
+      this.resetting = null;
+      this.runtime_gate.finish_runtime(lease);
+    }
+  }
+
+  /** 先等在途重接与命令结算，再清理持久化数据。 */
+  private async reset_chat(): Promise<void> {
+    await this.recovering;
+    await Promise.allSettled([...this.input_commands.values()].map(({ work }) => work));
+    const old = this.record; // 清空登记之后仍需要旧身份来清理本机材料。
+    this.chat?.log.reset("workspace");
+    try {
+      await this.close_chat("reset");
+      await this.store.reset();
+    } catch (error) {
+      if (!this.disposed && old !== null) {
+        try {
+          const saved = await this.store.read();
+          // 数据库关闭失败也可能发生在清空已提交之后，按重新读到的事实交接。
+          if (saved === null) await this.open_reset_chat(old);
+          else await this.activate_record(saved);
+        } catch (recovery) {
+          throw new AggregateError([error, recovery], "Agent reset and recovery failed", {
+            cause: error,
+          });
+        }
+      }
+      throw error;
+    }
+    await this.open_reset_chat(old);
+  }
+
+  /** 只有 SDK 历史已清空，才释放旧材料目录并创建空对话。 */
+  private async open_reset_chat(old: AgentChatRecord | null): Promise<void> {
+    this.record = null;
+    this.runtime_gate.update_agent_round_started_at(undefined);
+    if (old !== null) {
+      this.options.protectedChatIds.delete(old.id);
+      await this.options.directories.remove(old.id);
+    }
+    if (!this.disposed) await this.restore();
   }
 
   /** 所有公开输入命令先按产品身份去重，再进入原有租约与队列规则。 */
@@ -475,17 +521,15 @@ export class AgentService {
   ): Promise<AgentInputCommandAck> {
     const chat = await this.command_chat(request["chatId"]);
     this.assert_available();
-    const { chatId, commandId, ...body } = request;
+    const { chatId: _chatId, commandId, ...body } = request;
     if (
-      chatId !== this.chat_id ||
       typeof commandId !== "string" ||
       commandId.length === 0 ||
       commandId.length > AGENT_INPUT_COMMAND_ID_LIMIT
     )
       throw agent_queue_validation_error("agent_input_command_invalid");
     const saved = chat.state.commands[commandId];
-    const key = `${this.chat_id}:${commandId}`;
-    const running = this.input_commands.get(key);
+    const running = this.input_commands.get(commandId);
     const previous = saved ?? running;
     if (
       previous !== undefined &&
@@ -497,10 +541,10 @@ export class AgentService {
     // 持久化期间的重复命令共用 Promise，并在内存边界核对冻结参数。
     const requestBody = structuredClone(body); // 受理过程和并发查重共用固定的参数副本
     const work = this.accept_input_command(chat, kind, commandId, requestBody);
-    this.input_commands.set(key, { kind, request: requestBody, work });
+    this.input_commands.set(commandId, { kind, request: requestBody, work });
     void work
       .finally(() => {
-        if (this.input_commands.get(key)?.work === work) this.input_commands.delete(key);
+        this.input_commands.delete(commandId);
       })
       .catch(() => undefined); // 原始 Promise 将受理错误返回命令调用方。
     return work;
@@ -510,10 +554,10 @@ export class AgentService {
   public async input_command_status(request: JsonRecord): Promise<AgentInputCommandAck> {
     const chat = await this.command_chat(request["chatId"]);
     this.assert_available();
-    if (request["chatId"] !== this.chat_id || typeof request["commandId"] !== "string")
+    if (typeof request["commandId"] !== "string")
       throw agent_queue_validation_error("agent_input_command_invalid");
     const commandId = request["commandId"];
-    const running = this.input_commands.has(this.chat_id + ":" + commandId);
+    const running = this.input_commands.has(commandId);
     await chat.flush();
     chat.assert_usable();
     this.assert_available();
@@ -575,7 +619,6 @@ export class AgentService {
   public async send_message(request: JsonRecord): Promise<AgentCommandAck> {
     const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
     this.assert_queue_available();
-    this.session_state.require_loaded_project_path();
     const message = this.read_message(request);
     const execution = this.execution;
     if (
@@ -588,7 +631,6 @@ export class AgentService {
       return this.ack();
     }
     if (chat.queue.is_paused) throw agent_queue_validation_error("agent_continue_required");
-    this.require_resources();
     const run = this.begin_run(read_input_command_id(request));
     return this.accept(run, () => this.prepare_run(chat, run, message));
   }
@@ -621,7 +663,6 @@ export class AgentService {
   public async send_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
     const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
     this.assert_queue_available();
-    this.session_state.require_loaded_project_path();
     const id = read_queue_id(request);
     const commandId = read_input_command_id(request);
     const run = this.run;
@@ -629,11 +670,6 @@ export class AgentService {
       const started = this.begin_run(commandId);
       return this.accept(started, async () => {
         const item = await chat.change_queue((queue) => queue.begin_send(id));
-        this.begin_queue_drain(
-          started,
-          this.count_pending_inputs(chat),
-          this.has_unfinished_round(chat),
-        );
         return this.prepare_run(chat, started, item, { queuedId: id });
       });
     }
@@ -654,8 +690,6 @@ export class AgentService {
             throw new AppErrors.AppError("runtime.busy");
           }
           this.cancel_execution(chat, execution, "queue_send");
-          // 插队属于中断：剩余草稿先全部处理，再自动回到被中断的轮次。
-          this.begin_queue_drain(run, this.count_pending_inputs(chat), true);
           return item;
         }),
     };
@@ -670,11 +704,10 @@ export class AgentService {
       }
     }
   }
-  /** 继续优先发送队首；失败轮次在队列清空后自动接续。 */
+  /** 继续优先发送队首，空队列才恢复原失败轮次。 */
   public async continue_chat(request: JsonRecord): Promise<AgentCommandAck> {
     const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
     this.assert_queue_available();
-    this.session_state.require_loaded_project_path();
     const round = chat.entries.findLast(
       (entry) => entry.kind === "user_message" && entry.delivery === "round",
     );
@@ -691,8 +724,6 @@ export class AgentService {
       if (has_items) {
         const next = await chat.change_queue((queue) => queue.begin_next(true));
         if (next === null) throw agent_queue_validation_error("agent_continue_unavailable");
-        // 队列先按顺序清空；未完成的轮次保留到清空后再用同一 continue 机制接续。
-        run.drain = { resume: this.has_unfinished_round(chat) };
         return this.prepare_run(chat, run, next, {
           queuedId: next.id,
           change: (state) => {
@@ -702,7 +733,27 @@ export class AgentService {
           },
         });
       } else if (failed) {
-        const accepted = await this.resume_round(chat, execution, round.id);
+        await this.update_model(chat, execution);
+        execution.roundId = round.id;
+        execution.phase = "running";
+        this.token_speed_snapshot =
+          round.averageTokensPerSecond === null
+            ? null
+            : {
+                roundId: round.id,
+                tokensPerSecond: Number(
+                  round.averageTokensPerSecond.toFixed(AGENT_TOKEN_SPEED_DECIMAL_PLACES),
+                ),
+              };
+        const accepted = await chat.continue_round(execution, (state) => {
+          const previous = state.rounds[round.id]!;
+          previous.status = "running";
+          previous.endedAt = null;
+          previous.averageTokensPerSecond = null;
+          // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
+          previous.modelId = chat.model?.id ?? null;
+        });
+        chat.log.begin_run(round.id, "continue", chat.model?.id ?? null);
         return () => this.drive(chat, run, accepted);
       }
     });
@@ -757,7 +808,6 @@ export class AgentService {
           );
     if (!valid || target === undefined || round === undefined)
       throw agent_queue_validation_error("agent_revision_unavailable");
-    this.session_state.require_loaded_project_path();
     const run = this.begin_run(read_input_command_id(request));
     const execution = run.execution;
     return this.accept(run, async () => {
@@ -783,12 +833,11 @@ export class AgentService {
   }
   /** 手动压缩返回受理回执，摘要结算由后台持有租约。 */
   public async compact_context(): Promise<AgentCommandAck> {
-    const chat = await this.command_chat();
+    const chat = await this.command_chat(this.chat_id);
     this.assert_queue_available();
     if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
     if (!chat.context.compactable)
       throw agent_queue_validation_error("agent_context_not_compactable");
-    this.session_state.require_loaded_project_path();
     const run = this.begin_run();
     const execution = run.execution;
     return this.accept(run, async () => {
@@ -812,7 +861,7 @@ export class AgentService {
   }
   /** 工程提交保持原子边界，其余执行公开停止请求并等待 SDK 结算。 */
   public async stop(): Promise<AgentCommandAck> {
-    this.assert_not_disposed();
+    this.assert_available();
     const chat = this.chat;
     const execution = this.execution;
     if (chat?.can_stop === false) throw new AppErrors.AppError("runtime.busy");
@@ -820,46 +869,32 @@ export class AgentService {
     this.cancel_execution(chat, execution, "user");
     return this.ack();
   }
-  /** 空闲重置也占用 Agent 租约，防止清理与其他运行重叠。 */
-  public async reset(): Promise<AgentCommandAck> {
-    this.assert_not_disposed();
-    const resetLease = this.execution === null ? this.runtime_gate.begin_runtime("agent") : null;
-    try {
-      const project = this.session_state.snapshot();
-      if (project.loaded) {
-        await this.transition(async () => {
-          const id = this.store === null ? null : this.chat_id;
-          this.chat?.log.reset("workspace");
-          await this.close_chat("reset");
-          const store = this.database.open_agent_store(project.projectPath);
-          try {
-            await store.reset();
-          } finally {
-            await store.close();
-          }
-          if (id !== null) await this.workspace.delete_chat(id);
-          await this.open_project(project.projectPath);
-        });
-      } else {
-        await this.skills.refresh();
-      }
-    } finally {
-      if (resetLease !== null) this.runtime_gate.finish_runtime(resetLease);
-    }
-    return this.ack();
-  }
-  /** 先解除外部订阅，再等待当前清理与执行退出。 */
-  public async dispose(): Promise<void> {
+  /** 停止接收命令并释放数据库入口；丢弃未命名工程时同时删除工作区。 */
+  public async dispose(options: { remove_workspace?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    this.unsubscribe_project_session();
     this.unsubscribe_skills();
-    if (this.chat_reset !== null) await this.chat_reset;
-    await this.transition(() => this.close_chat("shutdown"));
+    this.cancel_uploads();
+    try {
+      // 在途重置和重接各自由原请求报告失败，关闭仍须完成资源清理。
+      await Promise.allSettled([this.resetting, this.recovering]);
+      await this.close_chat("shutdown");
+    } finally {
+      const chat_id = this.record?.id;
+      if (chat_id !== undefined) this.options.protectedChatIds.delete(chat_id);
+      try {
+        await this.store.close();
+      } finally {
+        if (options.remove_workspace === true && chat_id !== undefined) {
+          await this.options.directories.remove(chat_id);
+        }
+      }
+    }
   }
 
-  /** 一次运行持有全局租约，队列接续只替换轮次执行身份。 */
+  /** 一次运行持有工程租约，队列接续只替换轮次执行身份。 */
   private begin_run(commandId?: string): AgentRun {
+    if (this.run !== null) throw new AppErrors.AppError("runtime.busy");
     const chat = this.require_chat();
     chat.assert_usable();
     const lease = this.runtime_gate.begin_runtime("agent");
@@ -867,9 +902,9 @@ export class AgentService {
       execution: chat.begin_execution(lease, commandId),
       settlement: null,
       interrupt: null,
-      drain: null,
     };
     this.run = run;
+    this.exported_round_id = null;
     return run;
   }
   /** 命令在受理后返回，运行结算覆盖预检、后台执行和清理。 */
@@ -940,14 +975,6 @@ export class AgentService {
     pause = errors.length > 0,
   ): Promise<void> {
     const execution = run.execution;
-    const run_point = execution.runPoint;
-    if (run_point !== null && !run_point.externalWrite) {
-      try {
-        this.snapshots?.discard_run_points(run_point.projectPath, run_point.task);
-      } catch {
-        // 恢复点清理失败不影响会话收尾；该点不进入快照列表与数量限制，最多留一个隐藏文件。
-      }
-    }
     try {
       await run.interrupt?.reservation.catch(() => undefined); // 等待占用事务退出，避免迟到提交。
       await execution.cancellation?.catch((error) => errors.push(error));
@@ -990,7 +1017,6 @@ export class AgentService {
     message: AgentMessageInput,
     options?: AgentSubmitOptions,
   ): ReturnType<AgentChat["submit"]> {
-    this.require_resources();
     await this.skills.refresh();
     const prepared = await this.prepare_message(message);
     this.assert_execution(execution);
@@ -998,7 +1024,7 @@ export class AgentService {
     return this.submit_round(chat, execution, message, prepared, options);
   }
 
-  /** 显式发送、修订与 FIFO 共用轮次初始化，速度与恢复额度随新轮次重置。 */
+  /** 显式发送、修订与队列接续共用新轮次入口，受理成功后更新工程活跃时间。 */
   private async submit_round(
     chat: AgentChat,
     execution: AgentExecution,
@@ -1010,7 +1036,9 @@ export class AgentService {
     this.token_speed.reset();
     this.token_speed_updated_at = null;
     this.token_speed_snapshot = null;
-    return chat.submit(message, prepared, execution, "round", options);
+    const submission = await chat.submit(message, prepared, execution, "round", options);
+    this.runtime_gate.update_agent_round_started_at(performance.now());
+    return submission;
   }
   /** 结算当前轮次后才安排下一轮，连续失败只自动接续一次。 */
   private async drive(
@@ -1024,57 +1052,12 @@ export class AgentService {
       const execution = run.execution;
       let status: AgentLogStatus = "success";
       let failure: unknown;
-      for (let attempt = 0; ; attempt += 1) {
-        status = "success";
-        failure = undefined;
-        try {
-          await chat.run(accepted, execution);
-          if (execution.controller.signal.aborted) status = "stopped";
-        } catch (error) {
-          status = is_agent_cancellation(error, execution.controller.signal) ? "stopped" : "error";
-          if (status === "error") failure = error;
-        }
-        if (
-          status !== "error" ||
-          failure === undefined ||
-          execution.controller.signal.aborted ||
-          attempt >= AGENT_RUN_RETRY_LIMIT ||
-          !is_transient_agent_failure(failure)
-        )
-          break;
-        const retry_attempt = attempt + 1;
-        this.log_manager.append({
-          level: "warning",
-          source: "agent",
-          content: format_i18n_message(
-            resolve_app_locale(this.settings.read_setting()["app_language"]),
-            "app.log.agent_retry",
-            { ATTEMPT: String(retry_attempt), LIMIT: String(AGENT_RUN_RETRY_LIMIT) },
-          ),
-        });
-        try {
-          await this.wait_agent_retry(execution, retry_attempt);
-          execution.phase = "running";
-          accepted = await chat.continue_round(execution, (state) => {
-            const round_id = execution.roundId;
-            if (round_id === null) return;
-            const previous = state.rounds[round_id];
-            if (previous === undefined) return;
-            previous.status = "running";
-            previous.endedAt = null;
-            previous.averageTokensPerSecond = null;
-            previous.modelId = chat.model?.id ?? null;
-          });
-          this.publish_snapshot();
-        } catch (error) {
-          if (is_agent_cancellation(error, execution.controller.signal)) {
-            status = "stopped";
-            failure = undefined;
-          } else {
-            failure = error;
-          }
-          break;
-        }
+      try {
+        await chat.run(accepted, execution);
+        if (execution.controller.signal.aborted) status = "stopped";
+      } catch (error) {
+        status = is_agent_cancellation(error, execution.controller.signal) ? "stopped" : "error";
+        if (status === "error") failure = error;
       }
       chat.log.finish_run(status, {
         ...(status === "stopped" && execution.stop_reason !== null
@@ -1098,39 +1081,22 @@ export class AgentService {
         await this.pause_queue(chat);
         return;
       }
-      const draining = run.drain !== null;
-      let next =
+      const next =
         selected ??
-        (!execution.controller.signal.aborted &&
-        chat.queue.has_items &&
-        (draining || !chat.queue.is_paused)
-          ? await chat.change_queue((queue) => queue.begin_next(draining))
+        (!execution.controller.signal.aborted && chat.queue.has_items && !chat.queue.is_paused
+          ? await chat.change_queue((queue) => queue.begin_next())
           : null);
-      if (next === null && draining && this.chat === chat && !execution.controller.signal.aborted) {
-        if (chat.queue.has_items) {
-          // 占用项结算完成后重试一次，避免刚发送的草稿阻塞下一次出队。
-          await chat.flush();
-          next = await chat.change_queue((queue) => queue.begin_next(true));
-        }
-        if (next === null) {
-          if (chat.queue.has_items) {
-            await this.pause_queue(chat);
-            return;
-          }
-          const resumed = await this.resume_after_drain(chat, run);
-          if (resumed === null) return;
-          accepted = resumed;
-          following_failure = false;
-          this.publish_snapshot();
-          continue;
-        }
-      }
       if (
-        next === null ||
         this.chat !== chat ||
         (execution.controller.signal.aborted && execution.stop_reason !== "queue_send")
       )
         return;
+      // 自动接续队列时不产生中间提醒，只考虑本次运行的最后一轮。
+      if (next === null) {
+        if (status === "success" && execution.filesExported)
+          this.exported_round_id = execution.roundId;
+        return;
+      }
 
       const following = chat.begin_execution(
         execution.lease,
@@ -1160,125 +1126,12 @@ export class AgentService {
     }
   }
 
-  /** 自动续跑前等待可取消的退避，停止信号优先于计时器。 */
-  private wait_agent_retry(execution: AgentExecution, attempt: number): Promise<void> {
-    const delay = Math.min(
-      AGENT_RUN_RETRY_MAX_DELAY_MS,
-      AGENT_RUN_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1),
-    );
-    const signal = execution.controller.signal;
-    return new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(signal.reason ?? new AppErrors.AppError("runtime.cancelled"));
-        return;
-      }
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve();
-      }, delay);
-      const abort = (): void => {
-        cleanup();
-        reject(signal.reason ?? new AppErrors.AppError("runtime.cancelled"));
-      };
-      const cleanup = (): void => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", abort);
-      };
-      signal.addEventListener("abort", abort, { once: true });
-    });
-  }
-
   /** 一次提交归还占用并暂停队列，保证重连读取同一份清理结果。 */
   private pause_queue(chat: AgentChat): Promise<void> {
     return chat.change_queue((queue) => {
       queue.cancel_send();
       queue.pause();
     });
-  }
-  /** 中断后仍有草稿时才进入清理阶段；没有剩余输入不制造额外续跑。 */
-  private begin_queue_drain(run: AgentRun, pending: number, resume: boolean): void {
-    run.drain = pending > 0 ? { resume } : null;
-  }
-  /** 当前发送项已占用为 `sending`，只统计仍在排队的草稿。 */
-  private count_pending_inputs(chat: AgentChat): number {
-    return chat.queue.read_snapshot(false).items.filter((item) => item.status === "queued").length;
-  }
-  /** 最后一次可见轮次未成功结束，说明队列清空后有工作可以自动接续。 */
-  private has_unfinished_round(chat: AgentChat): boolean {
-    const round = chat.entries.findLast(
-      (entry) => entry.kind === "user_message" && entry.delivery === "round",
-    );
-    return (
-      round?.kind === "user_message" && (round.status === "error" || round.status === "stopped")
-    );
-  }
-  /** 队列清空后复用“继续”的同一提交，把被打断的工作接回最后一次可见轮次。 */
-  private async resume_after_drain(
-    chat: AgentChat,
-    run: AgentRun,
-  ): Promise<Awaited<ReturnType<AgentChat["continue_round"]>> | null> {
-    const resume = run.drain?.resume ?? false;
-    run.drain = null;
-    if (!resume || chat.sealed) return null;
-    const round = chat.entries.findLast(
-      (entry) => entry.kind === "user_message" && entry.delivery === "round",
-    );
-    if (round?.kind !== "user_message") return null;
-    const following = chat.begin_execution(run.execution.lease);
-    run.execution = following;
-    const acceptance = this.resume_round(chat, following, round.id);
-    following.acceptance = acceptance;
-    try {
-      return await acceptance;
-    } catch (error) {
-      if (!is_agent_cancellation(error, following.controller.signal))
-        chat.log.report_failure("input_prepare", error);
-      return null;
-    } finally {
-      following.acceptance = null;
-    }
-  }
-  /** 失败轮次与队列清空后的自动返回共用同一 continue 提交。 */
-  private async resume_round(
-    chat: AgentChat,
-    execution: AgentExecution,
-    roundId: string,
-  ): Promise<Awaited<ReturnType<AgentChat["continue_round"]>>> {
-    await this.update_model(chat, execution);
-    this.assert_execution(execution);
-    execution.roundId = roundId;
-    execution.phase = "running";
-    const average = chat.state.rounds[roundId]?.averageTokensPerSecond ?? null;
-    this.token_speed_snapshot =
-      average === null
-        ? null
-        : {
-            roundId,
-            tokensPerSecond: Number(average.toFixed(AGENT_TOKEN_SPEED_DECIMAL_PLACES)),
-          };
-    const accepted = await chat.continue_round(execution, (state) => {
-      const previous = state.rounds[roundId];
-      if (previous === undefined) return;
-      previous.status = "running";
-      previous.endedAt = null;
-      previous.averageTokensPerSecond = null;
-      // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
-      previous.modelId = chat.model?.id ?? null;
-    });
-    chat.log.begin_run(roundId, "continue", chat.model?.id ?? null);
-    return accepted;
-  }
-  /** 队列清空前要求模型只处理排队消息，避免提前回到被打断的工作。 */
-  private read_queue_drain_prompt(): string {
-    const drain = this.run?.drain ?? null;
-    if (drain === null || this.chat === null) return "";
-    const pending = this.count_pending_inputs(this.chat);
-    const locale = resolve_app_locale(this.settings.read_setting()["app_language"]);
-    if (pending > 0)
-      return format_i18n_message(locale, "agent_runtime.message.queue_pending", {
-        COUNT: String(pending),
-      });
-    return drain.resume ? format_i18n_message(locale, "agent_runtime.message.queue_last") : "";
   }
   /** 已存在的会话在配置前检查认证，失败保留原有历史。 */
   private async update_model(chat: AgentChat, execution: AgentExecution): Promise<void> {
@@ -1309,27 +1162,32 @@ export class AgentService {
     return resolved;
   }
   /** 会话创建时绑定宿主能力，动态提示在真实请求准备完成后读取。 */
-  private async create_chat(store: AgentChatStorage): Promise<AgentChat> {
-    const resources = this.require_resources();
+  private async create_chat(documentKey: string): Promise<AgentChat> {
+    const resources = this.resources;
     const models = createModels();
-    const log = new AgentRuntimeLog(this.log_manager, this.chat_id);
+    const chat_id = this.chat_id; // 工具和运行日志固定使用创建时的对话身份。
+    const log = new AgentRuntimeLog(this.log_manager.scope({ chat_id }), chat_id);
+    // 回复语言在创建会话时固定：后续请求只复用这段字符串，不按轮次重读设置。
+    // 切换语言需要新建会话；用户仍可在单条输入中临时指定其他语言。人格覆盖保持按请求读取。
+    const response_language_directive = format_agent_response_language_directive(
+      resolve_agent_response_language(this.settings.read_setting().app_language),
+    );
+    const base_system_prompt = `${resources.baseSystemPrompt}\n\n${response_language_directive}`;
     const chat = await AgentChat.open({
-      chatId: this.chat_id,
-      storage: await store.open_storage(),
-      readBatch: (callback) => store.read_batch(callback),
-      cwd: this.paths.get_app_root(),
+      documentKey,
+      storage: await this.store.open_storage(),
+      readBatch: (read) => this.store.read_batch(read),
+      cwd: this.workspace.root_path,
       models,
       seed: resources.chatSeed,
-      tools: this.create_tools(),
+      tools: this.create_tools(chat_id),
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
         const override = this.settings.read_setting().agent_personality;
-        const base = insert_agent_personality(
-          resources.baseSystemPrompt,
+        return insert_agent_personality(
+          base_system_prompt,
           typeof override === "string" ? override : resources.defaultPersonality,
         );
-        const drain = this.read_queue_drain_prompt();
-        return drain === "" ? base : `${base}\n\n${drain}`;
       },
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
@@ -1343,21 +1201,20 @@ export class AgentService {
     return chat;
   }
   /** 产品工具复用后端服务与当前租约，统一经过错误和参数边界。 */
-  private create_tools() {
-    let batch_translation_model: Model | null = null; // 当前调用实际使用的模型，回执用于定位配置来源。
+  private create_tools(chat_id: string) {
     return [
       create_agent_batch_llm_request_tool(async (input, signal) => {
         const execution = this.require_execution();
         if (execution.batchStopped)
           throw new AgentToolError({ code: "batch_task.stopped", stop_source: "user" });
-        this.runtime_gate.assert_current_runtime(execution.lease, "agent");
+        this.runtime_gate.assert_agent_runtime(execution.lease);
         signal.throwIfAborted();
         const config_snapshot = structuredClone(this.settings.read_setting());
         const model = resolve_agent_batch_model(
           config_snapshot,
           this.model_config!,
           input.model_usage,
-          this.catalog.read_models(),
+          this.catalog.read(),
           input.thinking_downgrade === true,
         );
         try {
@@ -1367,6 +1224,7 @@ export class AgentService {
             this.workspace.root_path,
             { model: model.to_json(), config_snapshot },
             input.request_file,
+            chat_id,
           );
           if (this.execution === execution && result.stop_source === "user")
             execution.batchStopped = true;
@@ -1381,49 +1239,41 @@ export class AgentService {
           throw error;
         }
       }),
-      create_agent_batch_item_translation_tool(
-        async (request, thinking_downgrade, signal) => {
-          batch_translation_model = null;
-          const execution = this.require_execution();
-          // 用户停止后本轮不再启动翻译，明确拒绝以免把上次运行的事实当作本次结果。
-          if (execution.batchStopped)
-            throw new AgentToolError({ code: "batch_translation.stopped", stop_source: "user" });
-          this.session_state.require_loaded_project_path();
-          signal.throwIfAborted();
-          this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-          const model = resolve_agent_batch_model(
-            this.settings.read_setting(),
-            this.model_config!,
-            "batch_translation",
-            this.catalog.read_models(),
-            thinking_downgrade,
+      create_agent_batch_item_translation_tool(async (request, thinking_downgrade, signal) => {
+        const execution = this.require_execution();
+        // 用户停止后本轮不再启动翻译，明确拒绝以免把上次运行的事实当作本次结果。
+        if (execution.batchStopped)
+          throw new AgentToolError({ code: "batch_translation.stopped", stop_source: "user" });
+        signal.throwIfAborted();
+        this.runtime_gate.assert_agent_runtime(execution.lease);
+        const model = resolve_agent_batch_model(
+          this.settings.read_setting(),
+          this.model_config!,
+          "batch_translation",
+          this.catalog.read(),
+          thinking_downgrade,
+        );
+        try {
+          const result = await this.batch_translation.run_under_agent(
+            execution.lease,
+            signal,
+            model,
+            request,
+            chat_id,
           );
-          batch_translation_model = model;
-          try {
-            const result = await this.batch_translation.run_under_agent(
-              execution.lease,
-              signal,
-              model,
-              request,
-            );
-            if (this.execution === execution && result.stop_source === "user")
-              execution.batchStopped = true;
-            return result;
-          } catch (error) {
-            if (
-              error instanceof BatchTranslationCompletionError &&
-              this.execution === execution &&
-              error.result.stop_source === "user"
-            )
-              execution.batchStopped = true;
-            throw error;
-          }
-        },
-        () => {
-          const model = batch_translation_model;
-          return model === null ? null : { name: model.name, model_id: model.model_id };
-        },
-      ),
+          if (this.execution === execution && result.stop_source === "user")
+            execution.batchStopped = true;
+          return result;
+        } catch (error) {
+          if (
+            error instanceof BatchTaskCompletionError &&
+            this.execution === execution &&
+            error.result.stop_source === "user"
+          )
+            execution.batchStopped = true;
+          throw error;
+        }
+      }),
       create_agent_ask_user_tool({
         wait_for_answer: (id, question, signal) =>
           this.decisions.wait_for_question(id, question, signal),
@@ -1433,16 +1283,7 @@ export class AgentService {
           const execution = this.require_execution();
           const entry_id = this.require_chat().view.tool_entry_id(callId)!; // 工具入口已等待投影完成
           try {
-            const project_path = this.session_state.require_loaded_project_path();
-            const before = await this.database.read_project_state(project_path);
-            const task = execution.roundId ?? execution.lease.owner;
-            // 脚本前恢复点独立于数量限制；同任务复用首个文件，脚本直接写 .lg 时作为最细恢复点。
-            const snapshot = await this.snapshots?.create_for_run(
-              project_path,
-              task,
-              "before-workspace-run",
-            );
-            const result = await this.workspace.run(
+            return await this.workspace.run(
               {
                 script,
                 timeoutMs,
@@ -1466,24 +1307,12 @@ export class AgentService {
                   this.run_output = Object.freeze({ entryId: entry_id, ...tail });
                   this.publish_snapshot();
                 },
+                onFilesGenerated: () => {
+                  execution.filesExported = true;
+                },
               },
               signal,
             );
-            const after = await this.database.read_project_state(project_path);
-            const external_project_write = before.project_hash !== after.project_hash;
-            if (snapshot !== null && snapshot !== undefined) {
-              execution.runPoint = {
-                projectPath: project_path,
-                task,
-                externalWrite:
-                  (execution.runPoint?.externalWrite ?? false) || external_project_write,
-              };
-            }
-            return {
-              ...result,
-              external_project_write,
-              restore_point: snapshot?.file ?? null,
-            };
           } finally {
             // `sequential` 让整轮工具串行，观察又在 run 返回前停止，此时的运行输出只属于本次调用。
             this.run_output = null;
@@ -1495,67 +1324,6 @@ export class AgentService {
       create_agent_workspace_apply_tool({
         workspace: this.workspace,
         approval: this.workspace_approval_port(),
-        task_token: () => this.require_execution().roundId ?? "agent",
-      }),
-      create_agent_project_snapshot_tool({
-        project: {
-          list: async () => {
-            const execution = this.require_execution();
-            this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-            const snapshots = this.snapshots;
-            if (snapshots === null || snapshots === undefined)
-              throw new AppErrors.AppError("runtime.internal_invariant", {
-                diagnostic_context: { reason: "project_snapshot_service_missing" },
-              });
-            return await snapshots.describe(this.session_state.require_loaded_project_path());
-          },
-          create: async () => {
-            const execution = this.require_execution();
-            this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-            const snapshots = this.snapshots;
-            if (snapshots === null || snapshots === undefined)
-              throw new AppErrors.AppError("runtime.internal_invariant", {
-                diagnostic_context: { reason: "project_snapshot_service_missing" },
-              });
-            return await snapshots.create(
-              this.session_state.require_loaded_project_path(),
-              "manual",
-            );
-          },
-          rollback: async (signal) => {
-            const execution = this.require_execution();
-            signal?.throwIfAborted();
-            this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-            const rollback_snapshot = this.rollback_snapshot;
-            if (rollback_snapshot === null || rollback_snapshot === undefined)
-              throw new AppErrors.AppError("runtime.internal_invariant", {
-                diagnostic_context: { reason: "project_snapshot_rollback_missing" },
-              });
-            return await rollback_snapshot(execution.lease);
-          },
-          restoreAnchor: async (scope, signal) => {
-            const execution = this.require_execution();
-            signal?.throwIfAborted();
-            this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-            const restore_anchor = this.restore_anchor_snapshot;
-            if (restore_anchor === null || restore_anchor === undefined)
-              throw new AppErrors.AppError("runtime.internal_invariant", {
-                diagnostic_context: { reason: "project_snapshot_anchor_missing" },
-              });
-            return await restore_anchor(scope, execution.lease);
-          },
-          restore: async (file, scope, signal) => {
-            const execution = this.require_execution();
-            signal?.throwIfAborted();
-            this.runtime_gate.assert_current_runtime(execution.lease, "agent");
-            const restore_snapshot = this.restore_snapshot;
-            if (restore_snapshot === null || restore_snapshot === undefined)
-              throw new AppErrors.AppError("runtime.internal_invariant", {
-                diagnostic_context: { reason: "project_snapshot_restore_missing" },
-              });
-            return await restore_snapshot(file, scope, execution.lease);
-          },
-        },
       }),
       create_agent_read_skill_tool(() => this.skills.get_current()),
     ];
@@ -1595,7 +1363,7 @@ export class AgentService {
   }
   /** 投影直接提供条目变化。这里只比较会话控制字段。 */
   private publish_snapshot(force = false): void {
-    if (this.disposed || (this.chat_reset !== null && !force)) return;
+    if (this.disposed || this.chat === null) return;
     const fields = this.read_fields();
     const previous = this.publishedFields;
     const timeline = this.chat?.view.take_change();
@@ -1612,6 +1380,8 @@ export class AgentService {
         changes.push({ type: "token_speed", tokenSpeed: fields.tokenSpeed });
       if (!isDeepStrictEqual(fields.runOutput, previous.runOutput))
         changes.push({ type: "run_output", runOutput: fields.runOutput });
+      if (fields.exportedRoundId !== previous.exportedRoundId)
+        changes.push({ type: "exported_round", exportedRoundId: fields.exportedRoundId });
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });
       if (fields.state !== previous.state)
         changes.push({ type: "chat_status", state: fields.state });
@@ -1624,8 +1394,8 @@ export class AgentService {
         changes.push({ type: "context", context: fields.context });
       if (!isDeepStrictEqual(fields.usage, previous.usage))
         changes.push({ type: "usage", usage: fields.usage });
-      if (!isDeepStrictEqual(fields.skills, previous.skills))
-        changes.push({ type: "skills_changed", skills: fields.skills });
+      if (fields.skills !== previous.skills)
+        changes.push({ type: "skills_changed", skills: [...fields.skills] });
       if (changes.length > 0) {
         this.revision++;
         this.publish(AGENT_CHAT_EVENT_TOPIC, {
@@ -1647,7 +1417,7 @@ export class AgentService {
     const chat = this.chat;
     if (chat === null || chat.sealed || this.decisions.has_pending) return false;
     const run = this.run;
-    if (run === null) return this.runtime_gate.get_snapshot().owner === null;
+    if (run === null) return true;
     const execution = run.execution;
     return (
       chat.can_stop &&
@@ -1668,84 +1438,29 @@ export class AgentService {
     this.runtime_gate.finish_runtime(run.execution.lease);
     this.publish_snapshot();
   }
-  /** 命令和工程生命周期共用关闭屏障。所有权切换只在旧使用者收尾后发生。 */
-  private transition(operation: () => Promise<void>): Promise<void> {
-    if (this.chat_reset !== null)
-      return this.chat_reset.then(
-        () => this.transition(operation),
-        () => this.transition(operation),
-      ); // 前一次失败由原调用方接收，后续生命周期仍须执行。
-    const pending = operation();
-    this.chat_reset = pending;
-    return pending.finally(() => {
-      if (this.chat_reset === pending) this.chat_reset = null;
-      this.publish_snapshot(true);
-    });
-  }
-
-  /** 查询与提交共用恢复屏障，等待期间仍绑定原请求的工程和产品会话。 */
-  private async command_chat(chatId: unknown = this.chat_id): Promise<AgentChat> {
-    this.assert_not_disposed();
-    this.require_resources();
-    const project = this.session_state.snapshot();
-    const current = (): AgentChat => {
-      this.assert_not_disposed();
-      const active = this.session_state.snapshot();
-      if (
-        !project.loaded ||
-        !active.loaded ||
-        active.projectPath !== project.projectPath ||
-        chatId !== this.chat_id
-      )
-        throw agent_queue_validation_error("agent_input_command_invalid");
-      return this.require_chat();
-    };
-    while (this.chat_reset !== null) await this.chat_reset;
-    let chat = current();
-    if (chat.sealed) {
-      await this.transition(async () => {
-        const previous = current();
-        if (!previous.sealed) return; // 并发命令排入屏障后可能已由前一个命令完成恢复。
-        await this.run?.settlement?.catch(() => undefined); // 后台结算已记录诊断。
-        current();
-        await previous.close();
-        current();
-        if (this.store === null) throw new AppErrors.AppError("runtime.internal_invariant");
-        this.chat = await this.create_chat(this.store);
+  /** SDK 封闭后只重接当前会话，旧命令身份在等待前后均须有效。 */
+  private async command_chat(chatId: unknown): Promise<AgentChat> {
+    this.assert_chat_identity(chatId);
+    if (this.chat === null || this.chat.sealed) {
+      this.recovering ??= this.reopen_chat().finally(() => {
+        this.recovering = null;
       });
-      while (this.chat_reset !== null) await this.chat_reset;
-      chat = current();
+      await this.recovering;
     }
+    this.assert_chat_identity(chatId);
+    const chat = this.require_chat();
     chat.assert_usable();
     return chat;
   }
 
-  /** 串行关闭旧工程执行，再恢复目标工程的持久化对话。 */
-  private activate_project(project: string | null): Promise<void> {
-    return this.transition(async () => {
-      this.chat?.log.reset("project");
-      await this.close_chat("project_change");
-      if (project !== null) await this.open_project(project);
-    });
-  }
-
-  /** 产品身份与上传先于模型请求可用，首次打开空工程也不需要模型配置。 */
-  private async open_project(project: string): Promise<void> {
-    this.require_resources();
-    const store = this.database.open_agent_store(project);
-    this.store = store;
-    try {
-      const record =
-        (await store.read()) ?? (await store.create(await this.workspace.create_chat()));
-      this.chat_id = record.id;
-      await this.workspace.activate_chat(record.id, record.data.uploads, (file) =>
-        store.save_upload(record.id, file),
-      );
-      this.chat = await this.create_chat(store);
-    } catch (error) {
-      await this.close_chat("project_change");
-      throw error;
-    }
+  /** 重接沿用已登记的文档键，工作区保持当前对话的身份。 */
+  private async reopen_chat(): Promise<void> {
+    await this.run?.settlement?.catch(() => {}); // 本轮故障已由执行结算记录。
+    await this.chat?.close();
+    this.assert_not_disposed();
+    const record = this.record!;
+    this.chat = await this.create_chat(record.data.documentKey ?? record.id);
+    this.publish_snapshot(true);
   }
 
   /** 关闭保存事实并释放资源。目录删除只由显式重置和数量清理负责。 */
@@ -1753,29 +1468,23 @@ export class AgentService {
     const chat = this.chat;
     const run = this.run;
     const execution = run?.execution;
-    const store = this.store;
     if (execution !== undefined) this.cancel_execution(chat, execution, reason);
     this.chat = null;
-    this.images.clear();
     this.workspace.cancel_uploads();
     this.workspace.invalidate_links();
     this.decisions.reset();
     this.token_speed.reset();
     this.token_speed_snapshot = null;
+    this.run_output = null;
+    this.exported_round_id = null;
     try {
-      try {
-        await run?.settlement;
-      } finally {
-        try {
-          await chat?.close();
-        } finally {
-          await this.workspace.close();
-        }
-      }
+      await run?.settlement;
     } finally {
-      this.store = null;
-      this.chat_id = AGENT_INACTIVE_CHAT_ID;
-      await store?.close();
+      try {
+        await chat?.close();
+      } finally {
+        await this.workspace.close();
+      }
     }
   }
 
@@ -1794,15 +1503,10 @@ export class AgentService {
     this.assert_execution(execution);
     return execution;
   }
-  /** 需要历史的命令在空白会话中按请求错误拒绝。 */
+  /** SDK 会话未就绪时拒绝需要历史的命令。 */
   private require_chat(): AgentChat {
     if (this.chat === null) throw new AppErrors.AppError("request.validation_failed");
     return this.chat;
-  }
-  /** 启动资源属于组合根前置条件，缺失表示内部生命周期错误。 */
-  private require_resources(): LoadedAgentResources {
-    if (this.resources === null) throw new AppErrors.AppError("runtime.internal_invariant");
-    return this.resources;
   }
   /** 统一解析用户消息与附件引用，非法输入在入队前拒绝。 */
   private read_message(value: unknown): AgentMessageInput {
@@ -1817,7 +1521,7 @@ export class AgentService {
   /** 会话清理期间阻止命令进入即将失效的状态。 */
   private assert_available(): void {
     this.assert_not_disposed();
-    if (this.chat_reset !== null) throw new AppErrors.AppError("runtime.busy");
+    if (this.resetting !== null) throw new AppErrors.AppError("runtime.busy");
   }
   /** 等待用户决定时暂停队列命令，保留当前审批上下文。 */
   private assert_queue_available(): void {
@@ -1860,10 +1564,9 @@ export class AgentService {
         const mode = normalize_agent_approval_mode(
           this.settings.read_setting()["agent_approval_mode"],
         );
-        const batch_risk = request.summary.mass_change === 1;
         // 文件批次不参与条目累计；自动模式下仍按原有权限偏好直接写入。
         if (request.risk === null) {
-          if (mode === "auto" && !batch_risk) return () => undefined;
+          if (mode === "auto") return () => undefined;
           const decision = await this.decisions.wait_for_write_approval(
             id,
             request.summary,
@@ -1874,12 +1577,12 @@ export class AgentService {
             throw new AgentToolError({ code: "approval_denied", action: "await_user" });
           return () => undefined;
         }
-        const round_id = this.execution?.roundId ?? "agent";
-        const risk = accumulate_agent_write_risk(this.write_risk, round_id, request.risk);
+        const round_id = this.run?.execution.roundId ?? "agent";
+        const risk = accumulate_write_risk(this.write_risk, round_id, request.risk);
         const commit = (): void => {
-          this.write_risk = acknowledge_agent_write_risk(risk);
+          this.write_risk = acknowledge_write_risk(risk);
         };
-        if (mode === "auto" && !batch_risk && !risk.requires_approval) return commit;
+        if (mode === "auto" && !risk.requires_approval) return commit;
         const preview =
           request.preview === null ? null : { ...request.preview, cumulative: risk.cumulative };
         const decision = await this.decisions.wait_for_write_approval(

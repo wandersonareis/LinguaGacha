@@ -1,88 +1,63 @@
-import { create_text_resolver } from "../../shared/i18n";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
-import { RequestRatePool } from "../batch-task/request-rate";
+import { BatchRequestPool } from "../batch-task/batch-request-pool";
 import { create_item } from "../../domain/item";
 import { ProjectDataReader } from "../project/project-data-reader";
 import { Model } from "../../domain/model";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ProjectDatabase } from "../database/database-operations";
 import { ProjectWriteStore } from "../project/project-write-store";
-import { CacheManager } from "../cache/cache-manager";
+import { ProjectCache } from "../cache/project-cache";
 import { BatchTranslationProjectStore } from "./batch-translation-project-store";
 import { TranslationPlanner } from "./planning/translation-planner";
 import { PlanningWorkerPool } from "./planning/planning-worker-pool";
 import { describe, expect, it, vi } from "vitest";
 import { BatchTranslationService } from "./batch-translation-service";
-import { BatchTranslationState } from "./batch-translation-state";
-import { RuntimeOperationGate } from "../runtime-operation-gate";
-import { ProjectSessionState } from "../project/project-session-state";
+import { ProjectOperationGate } from "../runtime-operation-gate";
 import { BatchTranslationRunner } from "./core/batch-translation-runner";
-import { normalize_batch_translation_progress } from "../../domain/batch-translation";
-import { DEFAULT_PROJECT_LANGUAGE_SETTINGS } from "../../domain/project-settings";
+import { DEFAULT_PROJECT_SETTINGS } from "../../domain/project-settings";
+import { LogManager, LogWriter } from "../log/log-manager";
+import type { LogAppendPayload, LogFileRecord } from "../../shared/log";
+
+const PROJECT_PATH = "E:/Project/test.lg";
 
 /** 组合真实任务服务与可控协作者，观察启动和停止命令。 */
-function setup(loaded = true, line = 0) {
-  const session = new ProjectSessionState();
-  if (loaded) session.mark_loaded("E:/Project/test.lg");
-  const gate = new RuntimeOperationGate();
-  const tasks = new BatchTaskRuntime(session, gate);
-  const runtime = new BatchTranslationState(
-    session,
-    {
-      get_all_meta: () => ({ translation_extras: { processed_line: line } }),
-    } as unknown as ProjectDatabase,
-    tasks,
-  );
-  const run = vi.fn<BatchTranslationRunner["run"]>(async () => ({
-    status: "done",
-    progress: normalize_batch_translation_progress({ processed_line: line }),
-  }));
-  const snapshots = { create: vi.fn(async () => null) };
-  const append = vi.fn();
+function setup(project_path = PROJECT_PATH, log?: LogWriter) {
+  const gate = new ProjectOperationGate();
+  const tasks = new BatchTaskRuntime(project_path, gate);
+  const runtime = tasks;
+  const run = vi.fn<BatchTranslationRunner["run"]>(async () => "done");
+  const append = vi.fn<(record: LogAppendPayload) => void>();
   const service = new BatchTranslationService(
-    { run } as unknown as BatchTranslationRunner,
+    { run },
     runtime,
-    session,
     {
       read_setting: () => ({
         models: [{ id: "translation" }],
         model_selection: { translation: "translation" },
       }),
     },
-    { readBlock: () => DEFAULT_PROJECT_LANGUAGE_SETTINGS },
-    { append },
-    snapshots,
+    { readBlock: () => DEFAULT_PROJECT_SETTINGS },
+    (log ?? new LogWriter(append)).scope({ project_path }),
   );
-  return { service, runtime, gate, run, snapshots, append, tasks };
+  return { service, runtime, gate, run, append, tasks };
 }
 
 describe("批量翻译服务", () => {
-  it("启动前保存工程快照", async () => {
-    const { service, runtime, snapshots } = setup();
-    await service.start({ operation: "translate", mode: "new", scope: { kind: "all" } });
-    expect(snapshots.create).toHaveBeenCalledWith("E:/Project/test.lg", "before-batch-translation", {
-      task: "batch:E:/Project/test.lg",
-      protect: true,
-    });
-    await runtime.dispose();
-  });
-
   it.each([false, true])("结束日志等待终态事件收尾，收尾失败：%s", async (fail) => {
     const { service, runtime, tasks, append } = setup();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    tasks.subscribe(async (snapshot) => {
-      if (snapshot.status !== "done") return;
+    tasks.subscribe(async (_snapshot, [snapshot]) => {
+      if (snapshot?.status !== "done") return;
       entered.resolve();
       await release.promise;
       if (fail) throw new Error("publication failed");
     });
     const handle = await service.start_current_project({
       operation: "translate",
-      mode: "new",
       scope: { kind: "all" },
     });
     try {
@@ -91,19 +66,65 @@ describe("批量翻译服务", () => {
       release.resolve();
       if (fail) await expect(handle.completion).rejects.toThrow();
       else await expect(handle.completion).resolves.toMatchObject({ status: "done" });
-      expect(append.mock.calls.at(-1)?.[0]).toMatchObject({
-        level: "info",
-        content: create_text_resolver("zh-CN")("app.log.batch_translation_ended"),
-      });
-      if (fail)
-        expect(append.mock.calls[0]?.[0]).toMatchObject({
-          level: "error",
-          error: expect.anything(),
-        });
+      const scope = { project_path: PROJECT_PATH, run_id: handle.run_id };
+      expect(append.mock.calls.map(([record]) => record)).toMatchObject(
+        fail
+          ? [
+              { level: "error", scope },
+              { level: "info", scope },
+            ]
+          : [{ level: "info", scope }],
+      );
     } finally {
       release.resolve();
       await runtime.dispose();
       await handle.completion.catch(() => undefined);
+    }
+  });
+
+  it("并发工程共享同一个正文文件，各自的记录归属完整", async () => {
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "concurrent-translation-"));
+    const log = new LogManager({ logDir: directory.path, targets: { console: false } });
+    const project_paths = ["a.lg", "b.lg"].map((name) => path.join(directory.path, name));
+    const runs = project_paths.map((project_path) => setup(project_path, log));
+    const finish = Promise.withResolvers<"done">();
+    for (const { run } of runs) {
+      run.mockImplementation((_handle, _command, _context, run_log) => {
+        run_log.append({ level: "info", content: "翻译执行中" });
+        return finish.promise;
+      });
+    }
+    try {
+      const handles = await Promise.all(
+        runs.map(({ service }) =>
+          service.start_current_project({
+            operation: "translate",
+            scope: { kind: "all" },
+          }),
+        ),
+      );
+      expect(runs.every(({ run }) => run.mock.calls.length === 1)).toBe(true);
+      finish.resolve("done");
+      await Promise.all(handles.map(({ completion }) => completion));
+      const [date] = log.files.list_dates();
+      const records = fs
+        .readFileSync(path.join(directory.path, `app.${date}.jsonl`), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line) as LogFileRecord);
+      expect(records).toHaveLength(4);
+      for (const [index, project_path] of project_paths.entries()) {
+        const scope = { project_path, run_id: handles[index]!.run_id };
+        expect(
+          records
+            .filter((record) => record.scope?.project_path === project_path)
+            .map((record) => record.scope),
+        ).toEqual([scope, scope]);
+      }
+    } finally {
+      finish.resolve("done");
+      await Promise.all(runs.map(({ runtime }) => runtime.dispose()));
+      await log.shutdown();
     }
   });
 
@@ -112,7 +133,6 @@ describe("批量翻译服务", () => {
     await expect(
       service.start({
         operation: "translate",
-        mode: "continue",
         scope: { kind: "all" },
         include_errors: true,
       }),
@@ -131,7 +151,6 @@ describe("批量翻译服务", () => {
     await runtime.dispose();
     expect(run.mock.calls[0]?.[1]).toEqual({
       operation: "retranslate",
-      mode: "continue",
       item_ids: [2, 1],
     });
     expect(run.mock.calls[0]?.[2].model.id).toBe("translation");
@@ -148,28 +167,16 @@ describe("批量翻译服务", () => {
     expect(run).not.toHaveBeenCalled();
     await runtime.dispose();
   });
-  it("工程未加载时不预约运行", async () => {
-    const { service, runtime, gate } = setup(false);
-    await expect(
-      service.start({ operation: "translate", mode: "new", scope: { kind: "all" } }),
-    ).rejects.toMatchObject({
-      code: "project.not_loaded",
-    });
-    expect(gate.get_snapshot().owner).toBeNull();
-    await runtime.dispose();
-  });
-  it.each([0, 3])("Agent 按当前累计进度 %i 选择模式并等待 completion", async (line) => {
-    const { service, runtime, gate, run } = setup(true, line);
+  it("Agent 使用本次条件并等待 completion", async () => {
+    const { service, runtime, gate, run, append } = setup();
     let finish!: () => void;
     const work = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    run.mockImplementation(async () => {
+    run.mockImplementation(async (_handle, _command, _context, log) => {
+      log.append({ level: "info", content: "翻译执行中" });
       await work;
-      return {
-        status: "done",
-        progress: normalize_batch_translation_progress({ processed_line: line }),
-      };
+      return "done";
     });
     const lease = gate.begin_runtime("agent");
     const completed = vi.fn();
@@ -178,10 +185,16 @@ describe("批量翻译服务", () => {
       "agent",
     );
     const result = service
-      .run_under_agent(lease, new AbortController().signal, inherited, {
-        item_ids: [2],
-        item_statuses: ["NONE"],
-      })
+      .run_under_agent(
+        lease,
+        new AbortController().signal,
+        inherited,
+        {
+          item_ids: [2],
+          item_statuses: ["NONE"],
+        },
+        "agent-chat",
+      )
       .then((value) => {
         completed();
         return value;
@@ -197,15 +210,17 @@ describe("批量翻译服务", () => {
     expect(run.mock.calls[0]?.[1]).toEqual({
       operation: "translate",
       item_statuses: ["NONE"],
-      mode: line > 0 ? "continue" : "new",
       item_ids: [2],
     });
     await expect(
-      service.start({ operation: "translate", mode: "new", scope: { kind: "all" } }),
+      service.start({ operation: "translate", scope: { kind: "all" } }),
     ).rejects.toMatchObject({ code: "runtime.busy" });
     finish();
-    expect((await result).progress.processed_line).toBe(line);
-    expect(gate.get_snapshot().owner).toBe("agent");
+    const { status, run_id } = await result;
+    expect(status).toBe("done");
+    const scope = { project_path: PROJECT_PATH, chat_id: "agent-chat", run_id };
+    expect(append.mock.calls.map(([record]) => record.scope)).toEqual([scope, scope]);
+    expect(gate.get_snapshot().agent).toBe(true);
     gate.finish_runtime(lease);
     await runtime.dispose();
   });
@@ -230,37 +245,29 @@ describe("批量翻译服务", () => {
         new AbortController().signal,
         Model.from_json({ id: "agent" }, "agent"),
         request as unknown as import("../../domain/batch-translation").AgentBatchTranslationRequest,
+        "agent-chat",
       ),
     ).rejects.toMatchObject({ code: "request.validation_failed" });
     expect(run).not.toHaveBeenCalled();
-    expect((await runtime.build_snapshot()).status).toBe("idle");
+    expect(runtime.build_snapshot().tasks).toEqual([]);
     gate.finish_runtime(lease);
     await runtime.dispose();
   });
-  it.each([
-    { mode: "new" as const, statuses: ["NONE"] },
-    { mode: "continue" as const, statuses: ["NONE"] },
-    { mode: "reset" as const, statuses: undefined },
-  ])("工作台入口显式转换状态条件 $mode", async ({ mode, statuses }) => {
+  it("工作台普通入口只选择待翻译条目", async () => {
     const { service, runtime, run } = setup();
     const handle = await service.start_current_project({
       operation: "translate",
-      mode,
       scope: { kind: "all" },
     });
     await handle.completion;
-    expect(run.mock.calls[0]?.[1]).toEqual({
-      operation: "translate",
-      mode,
-      ...(statuses === undefined ? {} : { item_statuses: statuses }),
-    });
+    expect(run.mock.calls[0]?.[1]).toEqual({ operation: "translate", item_statuses: ["NONE"] });
     await runtime.dispose();
   });
   it("普通项目写持有互斥时不能启动", async () => {
     const { service, runtime, gate } = setup();
     await gate.run_project_write(async () => {
       await expect(
-        service.start({ operation: "translate", mode: "new", scope: { kind: "all" } }),
+        service.start({ operation: "translate", scope: { kind: "all" } }),
       ).rejects.toMatchObject({ code: "runtime.busy" });
     });
     await runtime.dispose();
@@ -293,13 +300,12 @@ it.each([
     writer.set_items(project_path, original);
     writer.upsert_meta_entries(project_path, { source_language: "EN", target_language: "ZH" });
   });
-  const session = new ProjectSessionState();
-  session.mark_loaded(project_path);
-  const gate = new RuntimeOperationGate();
-  const tasks = new BatchTaskRuntime(session, gate);
-  const runtime = new BatchTranslationState(session, database, tasks);
+  const gate = new ProjectOperationGate();
+  const tasks = new BatchTaskRuntime(project_path, gate);
+  const runtime = tasks;
   const settings = { read_setting: () => ({}) };
-  const cache = new CacheManager({
+  const cache = new ProjectCache({
+    projectPath: project_path,
     database,
     logManager: null,
     workerClient: { run: vi.fn() } as never,
@@ -320,61 +326,61 @@ it.each([
     }),
   );
   const runner = new BatchTranslationRunner({
-    ratePool: new RequestRatePool(),
+    requestPool: new BatchRequestPool(),
     builtinRoot: path.join(process.cwd(), "builtin"),
-    taskStore: new BatchTranslationProjectStore(session, cache, writes),
+    taskStore: new BatchTranslationProjectStore(project_path, cache, writes),
     taskRuntime: runtime,
     taskPlanner: new TranslationPlanner({ planningWorkerPool: planning }),
     executorClient: { execute_unit },
-    logManager: { append: vi.fn() },
     llmClient: {
       request: async () => {
         throw new Error("Unexpected LLM request");
       },
     },
   });
-  const service = new BatchTranslationService(runner, runtime, session, settings, cache.languages, {
-    append: vi.fn(),
-  });
+  const service = new BatchTranslationService(
+    runner,
+    runtime,
+    settings,
+    cache.settings,
+    new LogWriter(() => {}),
+  );
   const lease = gate.begin_runtime("agent");
+  const chat_id = "agent-chat";
   const model = Model.from_json({ id: "fake", threshold: { concurrency_limit: 1 } }, "fake");
   try {
-    await cache.warmProject(project_path);
-    const frames: import("../../domain/batch-translation").BatchTranslationSnapshot[] = [];
-    tasks.subscribe(async () => {
-      const snapshot = await runtime.build_snapshot();
-      frames.push(snapshot);
+    await cache.refresh();
+    const frames: import("../../domain/batch-task").BatchTaskSnapshot[] = [];
+    tasks.subscribe((_snapshot, changes) => {
+      frames.push(...changes);
     });
     const result = await service.run_under_agent(
       lease,
       new AbortController().signal,
       model,
       request,
+      chat_id,
     );
     expect(frames[0]).toMatchObject({
       status: "requested",
-      pending_item_ids: [],
-      run_progress: undefined,
+      translation: { pending_item_ids: [] },
+      progress: null,
     });
-    const prepared = frames.find((frame) => frame.run_progress !== undefined);
+    const prepared = frames.find((frame) => frame.progress !== null);
     expect(prepared).toMatchObject({
-      pending_item_ids: targets,
-      run_progress: { total_line: targets.length, processed_line: 0 },
+      translation: { pending_item_ids: targets },
+      progress: { total: targets.length, succeeded: 0 },
     });
     expect(frames.at(-1)).toMatchObject({
       status: "done",
-      pending_item_ids: [],
-      run_progress: { total_line: targets.length, processed_line: targets.length },
+      translation: { pending_item_ids: [] },
+      progress: { total: targets.length, succeeded: targets.length },
     });
     expect(result).toMatchObject({
       status: "done",
-      run_progress: { total_line: targets.length, processed_line: targets.length },
-      progress: {
-        total_line: targets.includes(2) ? 3 : 2,
-        processed_line: targets.includes(2) ? 2 : 1,
-      },
+      progress: { total: targets.length, succeeded: targets.length },
     });
-    expect(result.progress.total_tokens).toBeGreaterThan(0);
+    expect(result.progress?.output_tokens).toBeGreaterThan(0);
     // Agent 内批量翻译同样采用项目语言作为本轮执行快照。
     expect(execute_unit.mock.calls[0]![0].config_snapshot).toMatchObject({
       source_language: "EN",
@@ -387,34 +393,42 @@ it.each([
     ]);
     const meta = await database.get_all_meta(project_path);
     expect(meta["proofreading_revision.proofreading"]).toBeGreaterThan(0);
-    expect(meta["translation_extras"]).toMatchObject({
-      total_tokens: result.progress.total_tokens,
-    });
-    await cache.warmProject(project_path);
+    await cache.refresh();
     execute_unit.mockClear();
     frames.length = 0;
     expect(
-      await service.run_under_agent(lease, new AbortController().signal, model, {
-        item_ids: [1, 2],
-        item_statuses: ["NONE"],
-      }),
+      await service.run_under_agent(
+        lease,
+        new AbortController().signal,
+        model,
+        {
+          item_ids: [1, 2],
+          item_statuses: ["NONE"],
+        },
+        chat_id,
+      ),
     ).toMatchObject({
       status: "done",
-      run_progress: { total_line: 0, processed_line: 0 },
-      progress: { total_tokens: result.progress.total_tokens },
+      progress: { total: 0, succeeded: 0, output_tokens: 0, input_tokens: 0 },
     });
     // 运行失败连同终态统计和原始原因交给 Agent。
     await expect(
-      service.run_under_agent(lease, new AbortController().signal, model, {
-        item_ids: [3, 99],
-        item_statuses: ["NONE"],
-      }),
+      service.run_under_agent(
+        lease,
+        new AbortController().signal,
+        model,
+        {
+          item_ids: [3, 99],
+          item_statuses: ["NONE"],
+        },
+        chat_id,
+      ),
     ).rejects.toMatchObject({
       cause: expect.objectContaining({ code: "request.validation_failed" }),
       result: { status: "error" },
     });
     expect(execute_unit).not.toHaveBeenCalled();
-    expect(frames.every((frame) => frame.pending_item_ids.length === 0)).toBe(true);
+    expect(frames.every((frame) => frame.translation?.pending_item_ids.length === 0)).toBe(true);
     expect((await database.get_all_meta(project_path))["proofreading_revision.proofreading"]).toBe(
       meta["proofreading_revision.proofreading"],
     );
@@ -442,7 +456,6 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
         name_dst: null,
         extra_field: "",
         tag: "",
-        skip_internal_filter: false,
         status: "NONE",
         file_path: "text.txt",
         file_type: "TXT",
@@ -465,9 +478,13 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
   await database.transaction(project_path, (writer) =>
     writer.add_asset(project_path, "text.txt", Buffer.from("Hello"), "TXT"),
   );
+  const legacy_stats = { processed_line: 90, total_tokens: 500, time: 120 };
+  await database.transaction(project_path, (writer) =>
+    writer.set_meta(project_path, "translation_extras", legacy_stats),
+  );
   await database.close();
   {
-    using raw = new DatabaseSync(project_path);
+    using raw = new Database(project_path);
     raw.exec(
       "CREATE TABLE analysis_item_checkpoint (item_id INTEGER PRIMARY KEY, status TEXT, updated_at TEXT, error_count INTEGER); CREATE TABLE analysis_candidate_aggregate (src TEXT PRIMARY KEY, dst_votes TEXT, info_votes TEXT, observation_count INTEGER, first_seen_index INTEGER); CREATE INDEX idx_analysis_item_checkpoint_status ON analysis_item_checkpoint(status);",
     );
@@ -491,26 +508,21 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
         .run(key, JSON.stringify(value));
   }
   const before = read_history(project_path);
-  const session = new ProjectSessionState();
-  await session.mark_loaded(project_path);
-  const cache = new CacheManager({
+  const cache = new ProjectCache({
+    projectPath: project_path,
     database,
     logManager: { warning: vi.fn(), error: vi.fn() } as never,
     workerClient: { run: async () => ({}) } as never,
   });
   const writes = new ProjectWriteStore(database, vi.fn(), () => null);
-  const runtime = new BatchTranslationState(
-    session,
-    database,
-    new BatchTaskRuntime(session, new RuntimeOperationGate()),
-  );
+  const runtime = new BatchTaskRuntime(project_path, new ProjectOperationGate());
   const planning = new PlanningWorkerPool({ execution: { kind: "in_process" } });
   try {
-    await cache.warmProject(project_path);
+    await cache.refresh();
 
     expect(
       await database.read(project_path, (access) =>
-        new ProjectDataReader(access).build_manifest(session.snapshot()),
+        new ProjectDataReader(access).build_manifest(project_path),
       ),
     ).not.toHaveProperty("sectionRevisions.analysis");
     expect(cache.prompts.readBlock()).toHaveProperty(
@@ -519,14 +531,14 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
     );
     expect(cache.prompts.readBlock()).not.toHaveProperty("analysis");
     const runner = new BatchTranslationRunner({
-      ratePool: new RequestRatePool(),
+      requestPool: new BatchRequestPool(),
       llmClient: {
         request: async () => {
           throw new Error("Unexpected LLM request");
         },
       },
       builtinRoot: path.join(process.cwd(), "builtin"),
-      taskStore: new BatchTranslationProjectStore(session, cache, writes),
+      taskStore: new BatchTranslationProjectStore(project_path, cache, writes),
       taskRuntime: runtime,
       taskPlanner: new TranslationPlanner({ planningWorkerPool: planning }),
       executorClient: {
@@ -546,29 +558,26 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
           logs: [],
         }),
       },
-      logManager: { append: vi.fn() },
     });
     const service = new BatchTranslationService(
       runner,
       runtime,
-      session,
       {
         read_setting: () => ({
           model_selection: { translation: "fake" },
           models: [{ id: "fake", threshold: { concurrency_limit: 1 } }],
         }),
       },
-      cache.languages,
-      { append: vi.fn() },
+      cache.settings,
+      new LogWriter(() => {}),
     );
     const handle = await service.start_current_project({
       operation: "translate",
-      mode: "new",
       scope: { kind: "all" },
     });
     expect(await handle.completion).toMatchObject({
       status: "done",
-      progress: { processed_line: 1, total_tokens: 7 },
+      progress: { total: 1, succeeded: 1, input_tokens: 4, reasoning_tokens: 1, output_tokens: 2 },
     });
     expect(await database.get_all_items(project_path)).toEqual([
       expect.objectContaining({ dst: "你好", status: "PROCESSED" }),
@@ -577,6 +586,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
       expect.objectContaining({ entry_id: "HELLO", dst: "你好" }),
     ]);
     expect((await database.read_asset_content(project_path, "text.txt"))?.toString()).toBe("Hello");
+    expect((await database.get_all_meta(project_path))["translation_extras"]).toEqual(legacy_stats);
   } finally {
     await runtime.dispose();
     await planning.dispose();
@@ -587,7 +597,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
 
 /** 直接读取历史物理表，核对正式翻译前后的数据保全。 */
 function read_history(project_path: string) {
-  using raw = new DatabaseSync(project_path);
+  using raw = new Database(project_path);
   return {
     checkpoints: raw.prepare("SELECT * FROM analysis_item_checkpoint").all(),
     candidates: raw.prepare("SELECT * FROM analysis_candidate_aggregate").all(),

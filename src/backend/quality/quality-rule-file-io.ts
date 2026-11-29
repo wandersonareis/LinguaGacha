@@ -1,11 +1,11 @@
-import ExcelJS from "exceljs";
-import { read_workbook, cell_text, write_cell } from "../file/shared/spreadsheet";
+import { readSheet } from "read-excel-file/node";
+import writeExcelFile, { type Cell, type SheetData } from "write-excel-file/node";
 
 import type { JsonRecord } from "../../domain/json";
-import { NativeFs, default_native_fs, normalize_native_file_bytes } from "../../native/native-fs";
+import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { JsonTool } from "../../shared/utils/json-tool";
 
-export type QualityRuleFileEntry = JsonRecord;
+type QualityRuleFileEntry = JsonRecord;
 
 const RULE_COLUMNS = ["src", "dst", "info", "regex", "case_sensitive"] as const;
 const RULE_COLUMN_WIDTH = 24;
@@ -32,7 +32,7 @@ export async function load_quality_rule_entries_from_file(
 }
 
 /**
- * 同时导出 JSON 和 Excel 规则文件，保持质量规则外部文件格式一致。
+ * 同时导出 JSON 和 Excel 规则文件，保持两种外部格式使用同一份规则快照。
  */
 export async function export_quality_rule_entries_to_files(
   base_path: string,
@@ -44,23 +44,35 @@ export async function export_quality_rule_entries_to_files(
     `${base_path}.json`,
     JsonTool.stringifyStrict(export_entries, { indent: 4 }),
   );
-  const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("rules");
-  sheet.columns = RULE_COLUMNS.map(() => ({ width: RULE_COLUMN_WIDTH }));
-  RULE_COLUMNS.forEach((label, index) => write_cell(sheet, 1, index + 1, label, RULE_FONT_SIZE));
-  export_entries.forEach((entry, index) =>
-    RULE_COLUMNS.forEach((key, column) =>
-      write_cell(sheet, index + 2, column + 1, entry[key] as string | boolean, RULE_FONT_SIZE),
+  const xlsx_rows: SheetData = [
+    RULE_COLUMNS.map((label) => create_rule_cell(label)),
+    ...export_entries.map((entry) =>
+      RULE_COLUMNS.map((key) => create_rule_cell(entry[key] as string | boolean)),
     ),
-  );
-  native_fs.write_file_sync(
-    `${base_path}.xlsx`,
-    normalize_native_file_bytes(await workbook.xlsx.writeBuffer()),
-  );
+  ];
+  const xlsx_bytes = await writeExcelFile(
+    xlsx_rows,
+    {
+      sheet: "rules",
+      columns: RULE_COLUMNS.map(() => ({ width: RULE_COLUMN_WIDTH })),
+    },
+    { fontSize: RULE_FONT_SIZE },
+  ).toBuffer();
+  native_fs.write_file_sync(`${base_path}.xlsx`, xlsx_bytes);
+}
+
+/** 统一规则单元格的可读样式。 */
+function create_rule_cell(value: string | boolean): Cell {
+  return {
+    value,
+    align: "left",
+    alignVertical: "center",
+    wrap: true,
+  };
 }
 
 /**
- * JSON 导入兼容规则数组、键值对象和 RPG 角色 ID 名称表三种既有 GUI 格式。
+ * JSON 导入兼容规则数组和键值对象两种外部格式。
  */
 async function load_quality_rule_entries_from_json(
   file_path: string,
@@ -69,34 +81,12 @@ async function load_quality_rule_entries_from_json(
   const data = await JsonTool.repairParse(native_fs.read_file(file_path));
   const result: unknown[] = [];
   if (Array.isArray(data)) {
-    const has_rpg_actor_placeholder =
-      data[0] === null &&
-      data.slice(1).some((item) => {
-        if (typeof item !== "object" || item === null || Array.isArray(item)) {
-          return false;
-        }
-        const record = item as QualityRuleFileEntry;
-        return typeof record["id"] === "number" && ("name" in record || "nickname" in record);
-      });
-    for (const [index, item] of data.entries()) {
-      // RPG Maker 角色表固定用索引 0 的 null 占位；普通规则数组中的坏项仍交给领域边界拒绝。
-      if (has_rpg_actor_placeholder && index === 0 && item === null) {
-        continue;
-      }
+    for (const item of data) {
       if (typeof item !== "object" || item === null || Array.isArray(item)) {
         result.push(item);
         continue;
       }
-      const record = item as QualityRuleFileEntry;
-      let recognized = false;
-      if ("src" in record) {
-        result.push(project_external_rule_fields(record));
-        recognized = true;
-      }
-      recognized = push_rpg_actor_name_rules(result, record) || recognized;
-      if (!recognized) {
-        result.push(project_external_rule_fields(record));
-      }
+      result.push(project_external_rule_fields(item as QualityRuleFileEntry));
     }
   } else if (typeof data === "object" && data !== null) {
     for (const [src, dst] of Object.entries(data as Record<string, unknown>)) {
@@ -119,15 +109,14 @@ async function load_quality_rule_entries_from_xlsx(
   file_path: string,
   native_fs: NativeFs,
 ): Promise<QualityRuleFileEntry[]> {
-  const workbook = await read_workbook(native_fs.read_file(file_path));
-  const sheet = workbook.worksheets[0];
+  const rows = await readSheet(native_fs.read_file(file_path));
   const result: QualityRuleFileEntry[] = [];
-  sheet?.eachRow((row) => {
+  for (const row of rows) {
     const [src = "", dst = "", info = "", regex = "", case_sensitive = ""] = Array.from(
       { length: RULE_COLUMNS.length },
-      (_, index) => cell_text(row.getCell(index + 1).value).trim(),
+      (_, index) => String(row[index] ?? "").trim(),
     );
-    if (src === "" || (src === "src" && dst === "dst")) return;
+    if (src === "" || (src === "src" && dst === "dst")) continue;
     push_normalized_rule(result, {
       src,
       dst,
@@ -135,53 +124,8 @@ async function load_quality_rule_entries_from_xlsx(
       regex: regex.toLowerCase() === "true",
       case_sensitive: case_sensitive.toLowerCase() === "true",
     });
-  });
+  }
   return result;
-}
-
-/**
- * RPG 角色表导入会把名称和昵称转换为控制码映射，沿用 GUI 术语表导入语义。
- */
-function push_rpg_actor_name_rules(result: unknown[], record: QualityRuleFileEntry): boolean {
-  if (typeof record["id"] !== "number" || (!("name" in record) && !("nickname" in record))) {
-    return false;
-  }
-  const actor_id = Number(record["id"]);
-  const name = String(record["name"] ?? "").trim();
-  const nickname = String(record["nickname"] ?? "").trim();
-  if (name !== "") {
-    push_normalized_rule(result, {
-      src: `\\n[${actor_id.toString()}]`,
-      dst: name,
-      info: "",
-      regex: false,
-      case_sensitive: false,
-    });
-    push_normalized_rule(result, {
-      src: `\\N[${actor_id.toString()}]`,
-      dst: name,
-      info: "",
-      regex: false,
-      case_sensitive: false,
-    });
-  }
-  if (nickname !== "") {
-    push_normalized_rule(result, {
-      src: `\\nn[${actor_id.toString()}]`,
-      dst: nickname,
-      info: "",
-      regex: false,
-      case_sensitive: false,
-    });
-    push_normalized_rule(result, {
-      src: `\\NN[${actor_id.toString()}]`,
-      dst: nickname,
-      info: "",
-      regex: false,
-      case_sensitive: false,
-    });
-  }
-  return true;
 }
 
 /**
@@ -197,7 +141,7 @@ function push_normalized_rule(result: unknown[], entry: QualityRuleFileEntry): v
 /** JSON 数组只投影外部可维护字段，字段值留给具体规则边界校验。 */
 function project_external_rule_fields(entry: QualityRuleFileEntry): QualityRuleFileEntry {
   const result: QualityRuleFileEntry = {};
-  for (const key of ["src", "dst", "info", "regex", "case_sensitive"] as const) {
+  for (const key of RULE_COLUMNS) {
     if (Object.hasOwn(entry, key)) {
       result[key] = entry[key]!; // 自有 JSON 字段的值不会是 undefined。
     }

@@ -27,30 +27,24 @@ import {
 import type { SourceFileParseWarning } from "../file/file-format-types";
 import type { WorkbenchImportFilesPreview } from "../../shared/workbench/workbench-command-planner";
 import { get_section_revision, ProjectDataReader } from "./project-data-reader";
-import {
-  normalize_batch_translation_progress,
-  type BatchTranslationProgress,
-} from "../../domain/batch-translation";
 import { inherit_completed_translations } from "./project-translation-inheritance";
 import type { ProjectFileRecord } from "./project-file-records";
 import type { JsonRecord, JsonValue, MutableJsonRecord } from "../../domain/json";
 import { ProjectDatabase, type ProjectAssetRecord } from "../database/database-operations";
-import { FileFormatService, read_source_confirmations } from "../file/file-format-service";
-import type { FormatPluginService } from "../plugin/format-plugin-service";
+import { FileFormatService } from "../file/file-format-service";
 import {
   SourceFileParsePipeline,
   type SourceFileParseResult,
   type SourceFileParsedDraft,
 } from "../file/source-file-parse-pipeline";
-import type { LogManager } from "../log/log-manager";
+import type { LogWriter } from "../log/log-manager";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { ProjectWriteStore, type ProjectAssetWrite } from "./project-write-store";
 import {
   require_project_expected_section_revisions,
   type ProjectExpectedSectionRevisions,
 } from "./project-write-request";
-import type { RuntimeOperationGate } from "../runtime-operation-gate";
-import { ProjectSessionState } from "./project-session-state";
+import type { ProjectOperationGate } from "../runtime-operation-gate";
 import {
   build_project_item_persistent_records,
   collect_project_item_missing_public_fields,
@@ -60,18 +54,13 @@ import {
 } from "../../domain/item";
 import { is_json_record } from "../../domain/json";
 import {
+  PROJECT_STORAGE_KEYS,
   parse_project_settings_patch,
   read_project_language_settings,
-  read_project_prefilter_settings,
-  type AppPrefilterSettings,
-  type ProjectSettingsSnapshot,
+  read_project_settings,
 } from "../../domain/project-settings";
 import type { ProjectWriteResult } from "../../shared/project-event";
-import {
-  build_translation_extras_from_items,
-  compute_project_prefilter_write,
-  type ProjectPrefilterWriteOutput,
-} from "./project-write-state";
+import { compute_project_prefilter_items } from "./project-write-state";
 
 import * as AppErrors from "../../shared/error";
 
@@ -105,15 +94,15 @@ type ImportProjectFileCommand = {
 export class ProjectContentService {
   private readonly database: ProjectDatabase; // 所有 .lg 写入必须经由 ProjectDatabase workflow，避免项目域直接碰 SQL
 
-  private readonly runtime_gate: RuntimeOperationGate; // 用户写入与模型运行共享唯一互斥门闩
+  private readonly runtime_gate: ProjectOperationGate; // 用户写入与模型运行共享唯一互斥门闩
 
-  private readonly session_state: ProjectSessionState; // 当前公开工程路径由 API Gateway 会话状态提供，避免同步写入回读旧缓存
+  private readonly project_path: string; // 当前公开工程路径由 API Gateway 会话状态提供，避免同步写入回读旧缓存
 
   private readonly write_store: ProjectWriteStore; // 工作台只提交结构性业务意图，事务和事件交给 ProjectWriteStore
 
   private readonly native_fs: NativeFs; // 来源解析使用宿主文件 IO，.lg 写入仍归 ProjectDatabase。
 
-  private readonly log_manager: Pick<LogManager, "warning"> | null; // 记录批量文件解析失败明细，不影响事务边界
+  private readonly log_manager: Pick<LogWriter, "warning"> | null; // 记录批量文件解析失败明细，不影响事务边界
 
   /**
    * 注入 database、互斥门闩和会话状态，保持写库边界可测试
@@ -121,18 +110,17 @@ export class ProjectContentService {
   public constructor(
     private readonly game_directory_operations: GameDirectoryOperations,
     database: ProjectDatabase,
-    runtime_gate: RuntimeOperationGate,
-    session_state: ProjectSessionState,
+    runtime_gate: ProjectOperationGate,
+    project_path: string,
     write_store: ProjectWriteStore,
     private readonly app_settings: Pick<AppSettingService, "read_app_language">,
     native_fs: NativeFs = default_native_fs,
-    log_manager: Pick<LogManager, "warning"> | null = null,
+    log_manager: Pick<LogWriter, "warning"> | null = null,
     private readonly game_prepare_execution?: GamePrepareExecution,
-    private readonly plugin_service?: FormatPluginService,
   ) {
     this.database = database;
     this.runtime_gate = runtime_gate;
-    this.session_state = session_state;
+    this.project_path = project_path;
     this.write_store = write_store;
     this.native_fs = native_fs;
     this.log_manager = log_manager;
@@ -144,9 +132,7 @@ export class ProjectContentService {
     orders?: readonly GodotPackOrder[],
     signal?: AbortSignal,
   ): Promise<SourceInspection[]> {
-    const service = await this.create_format_service(
-      this.session_state.require_loaded_project_path(),
-    );
+    const service = await this.create_format_service(this.project_path);
     return service.with_source_directories(
       source_paths,
       async (source_signal) => {
@@ -403,7 +389,6 @@ export class ProjectContentService {
         rel_path: file.rel_path,
         file_type: file.file_type,
         sort_index,
-        ...(file.game_engine === undefined ? {} : { game_engine: file.game_engine }),
       };
       for (const item of file.parsed_items) {
         id += 1;
@@ -415,10 +400,8 @@ export class ProjectContentService {
     const contested = new Map<string, number[][]>(); // 文件内条目索引，提交后才映射为数据库 ID。
     let prepared_items = items;
     if (drafts.length) {
-      const settings = await this.read_project_write_settings(project_path);
-      prepared_items = (
-        await this.compute_prefilter_output({ project_path, files, items, settings })
-      ).items;
+      const settings = read_project_settings(await this.database.get_all_meta(project_path));
+      prepared_items = compute_project_prefilter_items({ state: { files, items }, ...settings });
       if (inherit_paths.size) {
         const old_items = [
           ...this.to_public_items_by_id(await this.database.get_all_items(project_path)).values(),
@@ -438,7 +421,7 @@ export class ProjectContentService {
             throw new AppErrors.AppError("file.not_found", {
               public_details: { file: draft.rel_path },
             });
-          const before = await read_image_package(oldContent, draft.rel_path, {
+          const before = read_image_package(oldContent, draft.rel_path, {
             stored: true,
           });
           const after = draft.image!; // 新包在解析入口已校验，复用结果避免再次展开大包。
@@ -528,7 +511,7 @@ export class ProjectContentService {
 
   /** 预览只发现来源并分配目标名称，内容准备由正式导入持有。 */
   public async preview_import_files(request: JsonRecord): Promise<WorkbenchImportFilesPreview> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     const format_service = await this.create_format_service(project_path);
     const source_paths = this.normalize_string_list(request["source_paths"]);
     const sources = await format_service.with_source_directories(source_paths, (signal) =>
@@ -545,9 +528,15 @@ export class ProjectContentService {
         asset.path,
       ]),
     );
+    const godot_packs = entries.flatMap(({ source }) =>
+      source.kind === "game" && source.file_type === "GODOT"
+        ? [godot_pack_preview(source.game)]
+        : [],
+    );
     return {
       files_revision: snapshot.files_revision,
-      ...read_source_confirmations(entries),
+      contains_game: entries.some(({ source }) => source.kind === "game"),
+      ...(godot_packs.length > 0 ? { godot_packs } : {}),
       files: entries.map((entry) => {
         const target = normalize_project_asset_path(entry.rel_path);
         const previous = existing.get(target.toLowerCase());
@@ -570,7 +559,7 @@ export class ProjectContentService {
 
   /** 导入工作台文件，并按同名策略同步新增或替换文件事实。 */
   public async import_files(request: JsonRecord): Promise<ProjectWriteResult> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async (signal) => {
       this.assert_no_legacy_fields(request, PROJECT_DERIVED_FIELDS);
       const source_paths = this.read_source_paths(request["source_paths"]);
@@ -687,7 +676,7 @@ export class ProjectContentService {
    * 重置指定工作台文件的条目事实，并重建翻译进度
    */
   public async reset_files(request: JsonRecord): Promise<ProjectWriteResult> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async (signal) => {
       this.assert_no_legacy_fields(request, PROJECT_DERIVED_FIELDS);
       const rel_paths = this.normalize_string_list(request["rel_paths"]);
@@ -748,7 +737,7 @@ export class ProjectContentService {
     source: string,
     changes: { updates: ProjectFileUpdate[]; deletes: string[] },
   ): Promise<ProjectWriteResult> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async (signal) => {
       this.assert_no_legacy_fields(request, PROJECT_DERIVED_FIELDS);
       const result = await this.apply_file_changes({
@@ -771,7 +760,7 @@ export class ProjectContentService {
    * 持久化完整文件顺序，确保拖拽重排只影响 files section
    */
   public async reorder_files(request: JsonRecord): Promise<ProjectWriteResult> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async () => {
       const ordered_paths = this.normalize_string_list(request["ordered_rel_paths"]);
       const current_paths = (await this.database.get_all_asset_records(project_path)).map(
@@ -789,48 +778,42 @@ export class ProjectContentService {
   }
 
   /**
-   * 修改当前项目语言或存储设置；源语言变化时在同一提交内重算预过滤。
-   * 存储设置只写 meta，不触发预过滤重算。
+   * 在工程写租约内读取当前设置并合并补丁。预过滤输入变化时随重算后的条目一起提交。
    */
   public async update_project_settings(request: JsonRecord): Promise<ProjectWriteResult> {
     const patch = parse_project_settings_patch(request);
-    const has_languages = Object.keys(patch.languages).length > 0;
-    const has_storage = Object.keys(patch.storage).length > 0;
-    if (!has_languages && !has_storage) return { accepted: true, changes: [] };
-    const storage_meta = patch.storage as MutableJsonRecord;
     return this.runtime_gate.run_project_write(async () => {
-      const project_path = this.session_state.require_loaded_project_path();
-      if (!has_languages) {
-        return await this.write_store.apply_project_settings_meta({
-          projectPath: project_path,
-          source: PROJECT_SETTINGS_UPDATE_SOURCE,
-          meta: storage_meta,
-        });
-      }
-      const current = await this.read_project_write_settings(project_path);
-      const settings: ProjectSettingsSnapshot = { ...current, ...patch.languages };
-      if (settings.source_language === current.source_language) {
-        if (settings.target_language === current.target_language) {
-          return has_storage
-            ? await this.write_store.apply_project_settings_meta({
-                projectPath: project_path,
-                source: PROJECT_SETTINGS_UPDATE_SOURCE,
-                meta: storage_meta,
-              })
-            : { accepted: true, changes: [] };
+      const project_path = this.project_path;
+      const meta = await this.database.get_all_meta(project_path);
+      const current = read_project_settings(meta);
+      const settings = { ...current, ...patch };
+      const prefilter_changed =
+        settings.source_language !== current.source_language ||
+        settings.mtool_optimizer_enable !== current.mtool_optimizer_enable ||
+        settings.skip_duplicate_source_text_enable !== current.skip_duplicate_source_text_enable;
+      if (!prefilter_changed) {
+        const meta_patch: JsonRecord = {};
+        if (settings.target_language !== current.target_language)
+          meta_patch["target_language"] = settings.target_language;
+        // 存储字段只写本次提交的键，未提交的键保持原值。
+        for (const key of PROJECT_STORAGE_KEYS) {
+          if (Object.hasOwn(patch, key)) meta_patch[key] = settings[key];
         }
-        return await this.write_store.apply_project_settings_meta({
-          projectPath: project_path,
-          source: PROJECT_SETTINGS_UPDATE_SOURCE,
-          meta: { target_language: settings.target_language, ...storage_meta },
-        });
+        return Object.keys(meta_patch).length === 0
+          ? { accepted: true, changes: [] }
+          : await this.write_store.apply_project_settings_meta({
+              projectPath: project_path,
+              source: PROJECT_SETTINGS_UPDATE_SOURCE,
+              meta: meta_patch,
+            });
       }
       const snapshot = await this.read_project_write_snapshot(project_path);
-      const write_output = await this.compute_prefilter_output({
-        project_path,
-        files: snapshot.files,
-        items: this.public_item_record(snapshot.public_items_by_id.values()),
-        settings,
+      const items = compute_project_prefilter_items({
+        state: {
+          files: snapshot.files,
+          items: this.public_item_record(snapshot.public_items_by_id.values()),
+        },
+        ...settings,
       });
       return await this.write_store.replace_project_items({
         projectPath: project_path,
@@ -838,45 +821,17 @@ export class ProjectContentService {
         revisionSections: ["project", "items"],
         source: PROJECT_SETTINGS_UPDATE_SOURCE,
         updatedSections: ["project", "items"],
-        items: build_project_item_persistent_records(write_output.items),
-        meta: { ...this.build_prefilter_reset_meta(settings, write_output), ...storage_meta },
+        items: build_project_item_persistent_records(items),
+        meta: settings,
       });
     });
-  }
-
-  /** 调用方持有工程写 lease；完成准备后才允许保存配置，使预过滤错误先于外部写入暴露。 */
-  public async prepare_prefilter_settings(
-    project_path: string,
-    prefilter_settings: AppPrefilterSettings,
-  ): Promise<() => Promise<ProjectWriteResult>> {
-    const settings: ProjectSettingsSnapshot = {
-      ...(await this.read_project_write_settings(project_path)),
-      ...prefilter_settings,
-    };
-    const snapshot = await this.read_project_write_snapshot(project_path);
-    const write_output = await this.compute_prefilter_output({
-      project_path,
-      files: snapshot.files,
-      items: this.public_item_record(snapshot.public_items_by_id.values()),
-      settings,
-    });
-    return () =>
-      this.write_store.replace_project_items({
-        projectPath: project_path,
-        requireExpectedSectionRevisions: false,
-        revisionSections: ["items"],
-        source: "settings_alignment",
-        updatedSections: ["items"],
-        items: build_project_item_persistent_records(write_output.items),
-        meta: this.build_prefilter_reset_meta(settings, write_output),
-      });
   }
 
   /**
    * 提交翻译重置结果；命令表达当前事实操作，进入项目写 lease 后才读取工程数据
    */
   public async reset_translation(request: JsonRecord): Promise<ProjectWriteResult> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     const mode = String(request["mode"] ?? "").toLowerCase();
     this.assert_no_legacy_fields(request, [
       ...PROJECT_DERIVED_FIELDS,
@@ -1013,18 +968,7 @@ export class ProjectContentService {
       },
       this.native_fs,
       this.game_prepare_execution,
-      this.plugin_service,
     );
-  }
-
-  /**
-   * 写入计算只读取项目事实：项目语言，以及项目记录的应用预过滤开关
-   */
-  private async read_project_write_settings(
-    project_path: string,
-  ): Promise<ProjectSettingsSnapshot> {
-    const meta = await this.database.get_all_meta(project_path);
-    return { ...read_project_language_settings(meta), ...read_project_prefilter_settings(meta) };
   }
 
   /**
@@ -1087,54 +1031,6 @@ export class ProjectContentService {
   }
 
   /**
-   * 预过滤输出由后端基于当前数据库事实计算，渲染进程不再提交最终 items 或 meta
-   */
-  private async compute_prefilter_output(args: {
-    project_path: string;
-    files: ProjectFileSection;
-    items: Record<string, ProjectItemPublicRecord>;
-    settings: ProjectSettingsSnapshot;
-    progress?: BatchTranslationProgress;
-  }): Promise<ProjectPrefilterWriteOutput> {
-    return compute_project_prefilter_write({
-      state: {
-        files: args.files,
-        items: args.items,
-      },
-      progress: args.progress ?? (await this.read_translation_progress(args.project_path)),
-      source_language: args.settings.source_language,
-      mtool_optimizer_enable: args.settings.mtool_optimizer_enable,
-      skip_duplicate_source_text_enable: args.settings.skip_duplicate_source_text_enable,
-    });
-  }
-
-  /**
-   * 预过滤类写入同时保存项目语言、开关处理记录与翻译进度
-   */
-  private build_prefilter_reset_meta(
-    settings: ProjectSettingsSnapshot,
-    output: ProjectPrefilterWriteOutput,
-  ): MutableJsonRecord {
-    return {
-      source_language: settings.source_language,
-      target_language: settings.target_language,
-      mtool_optimizer_enable: settings.mtool_optimizer_enable,
-      skip_duplicate_source_text_enable: settings.skip_duplicate_source_text_enable,
-      prefilter_config: output.prefilter_config as unknown as JsonValue,
-      translation_extras: output.translation_extras as unknown as JsonValue,
-    };
-  }
-
-  /**
-   * 从数据库 translation_extras 恢复任务进度基底，后续统计会覆盖行数
-   */
-  private async read_translation_progress(project_path: string): Promise<BatchTranslationProgress> {
-    return normalize_batch_translation_progress(
-      (await this.database.get_all_meta(project_path))["translation_extras"],
-    );
-  }
-
-  /**
    * 新增 item id 从当前最大公开 id 之后递增，避免与既有数据库事实冲突
    */
   private next_item_id_seed(items: Map<number, ProjectItemPublicRecord>): number {
@@ -1159,29 +1055,19 @@ export class ProjectContentService {
     signal?: AbortSignal,
   ): Promise<ProjectWriteResult> {
     const assets = await this.reparse_assets(project_path, records, signal);
-    const settings = await this.read_project_write_settings(project_path);
-    const progress =
-      command.source === "translation_reset"
-        ? normalize_batch_translation_progress(undefined)
-        : await this.read_translation_progress(project_path);
+    const meta = await this.database.get_all_meta(project_path);
+    const settings = read_project_settings(meta);
     let next_item_id = this.next_item_id_seed(snapshot.public_items_by_id); // 新身份不沿用旧解析结果的行号。
     const reset_items = [...assets.values()]
       .flat()
       .map((item) => this.normalize_public_item({ ...item, id: ++next_item_id }));
-    const write_output = await this.compute_prefilter_output({
-      project_path,
-      files: snapshot.files,
-      items: this.public_item_record(reset_items),
-      settings,
-      progress,
+    const items = compute_project_prefilter_items({
+      state: { files: snapshot.files, items: this.public_item_record(reset_items) },
+      ...settings,
     });
-    // 重复协调与 MTool 优化以文件为界，未重建文件无需重新预过滤。
+    // 预过滤以文件为界，原样保留未重建的条目。
     for (const item of snapshot.public_items_by_id.values())
-      if (!assets.has(item.file_path)) write_output.items[String(item.item_id)] = item;
-    write_output.translation_extras = build_translation_extras_from_items({
-      progress,
-      items: Object.values(write_output.items),
-    });
+      if (!assets.has(item.file_path)) items[String(item.item_id)] = item;
     signal?.throwIfAborted(); // 重建与预过滤完成后，取消仍须阻止重置事务开始。
     return await this.write_store.replace_project_items({
       projectPath: project_path,
@@ -1193,8 +1079,7 @@ export class ProjectContentService {
           }),
       source: command.source,
       updatedSections: ["items"],
-      items: build_project_item_persistent_records(write_output.items),
-      meta: this.build_prefilter_reset_meta(settings, write_output),
+      items: build_project_item_persistent_records(items),
     });
   }
 

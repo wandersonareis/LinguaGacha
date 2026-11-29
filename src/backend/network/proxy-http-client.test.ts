@@ -1,11 +1,9 @@
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
-import { Request, Response, Headers, FormData } from "undici";
 import { ProxyHttpClient } from "./proxy-http-client";
-import { with_http_response_info } from "./http-response-info";
 import { to_log_error } from "../../shared/error/log-error";
-import { listen } from "./proxy-test-support";
+import { listen } from "../../test/proxy-test-support";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -98,7 +96,7 @@ it("关闭先结束代理等待，迟到路由不能再发送请求", async () =
   expect(received).not.toHaveBeenCalled();
 });
 
-it("安装和关闭统一恢复 fetch 及同版本构造器", async () => {
+it("安装和关闭只替换 fetch 并保留原生构造器", async () => {
   const original = {
     fetch: globalThis.fetch,
     Request: globalThis.Request,
@@ -110,10 +108,10 @@ it("安装和关闭统一恢复 fetch 及同版本构造器", async () => {
   transport.install_as_global_fetch();
   expect(globalThis).toMatchObject({
     fetch: transport.fetch,
-    Request,
-    Response,
-    Headers,
-    FormData,
+    Request: original.Request,
+    Response: original.Response,
+    Headers: original.Headers,
+    FormData: original.FormData,
   });
   expect(() => transport.install_as_global_fetch()).toThrow();
   const closing = transport.dispose();
@@ -136,19 +134,15 @@ it("后端禁止跳转，工作区遵循 Request 和调用选项", async () => {
   await expect(client().fetch(`${root}/redirect`, { redirect: "follow" })).rejects.toThrow();
   const transport = client(undefined, "request");
   const request = new Request(`${root}/redirect`, { redirect: "manual" });
-  const manual = await transport.fetch(request as unknown as globalThis.Request);
+  const manual = await transport.fetch(request);
   expect(manual.status).toBe(302);
   await manual.text();
-  expect(
-    await (
-      await transport.fetch(request as unknown as globalThis.Request, { redirect: "follow" })
-    ).text(),
-  ).toBe("ok");
+  expect(await (await transport.fetch(request, { redirect: "follow" })).text()).toBe("ok");
   await expect(transport.fetch(`${root}/redirect`, { redirect: "error" })).rejects.toThrow();
   expect(received).toEqual(["/redirect", "/redirect", "/redirect", "/end", "/redirect"]);
 });
 
-it("真实响应保留状态、重试时间和解压后的响应流", async () => {
+it("解压真实响应流并保留状态和响应头", async () => {
   const root = await listen(
     createServer((_request, response) => {
       response.writeHead(429, { "Retry-After": "90", "Content-Encoding": "gzip" });
@@ -157,15 +151,10 @@ it("真实响应保留状态、重试时间和解压后的响应流", async () =
     cleanups,
   );
   const transport = client();
-  const result = await with_http_response_info(async () => ({
-    body: await (await transport.fetch(root)).text(),
-  }));
-  expect(result).toMatchObject({
-    body: "limited",
-    http_status: 429,
-    retry_after_ms: 90_000,
-    http_received_at: expect.any(Number),
-  });
+  const response = await transport.fetch(root);
+  expect(response.status).toBe(429);
+  expect(response.headers.get("retry-after")).toBe("90");
+  expect(await response.text()).toBe("limited");
 });
 
 it("路由失败通过 fetch cause 和日志快照保留原始原因", async () => {

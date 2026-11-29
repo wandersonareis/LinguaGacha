@@ -1,10 +1,10 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { compare_app_version, parse_app_version } from "../../shared/app-version";
 import type { ProjectPreview } from "../../shared/project-preview";
 import { read_project_file_version } from "./project-file-version";
 import { read_project_preview } from "./project-preview";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
@@ -23,29 +23,8 @@ export type {
 const SQLITE_AUTO_VACUUM_FULL = 1; // SQLite 的 FULL 物理回收模式。
 const SQLITE_BUSY_TIMEOUT_MS = 5000; // 版本查询与 WAL 配置均受等待上限约束。
 const SQLITE_WAL_SUFFIX = "-wal";
-const PROJECT_FILE_SUFFIXES = ["", SQLITE_WAL_SUFFIX, "-shm"] as const; // 替换和删除同时处理主文件、WAL 与共享索引。
-// 快照恢复只覆盖工程事实；agent_chats 与 SDK 表沿用当前会话，避免恢复时丢失正在进行的对话。
-const PROJECT_SNAPSHOT_TABLES = [
-  "knowledge",
-  "meta",
-  "assets",
-  "items",
-  "rules",
-] as const;
-
-// 工程状态哈希只覆盖工程事实，Agent 聊天/SDK 表不属于项目内容。
-const PROJECT_STATE_TABLES = [
-  { name: "items", sql: "SELECT id, data FROM items ORDER BY id", columns: ["id", "data"] },
-  {
-    name: "assets",
-    sql: "SELECT id, path, file_type, sort_order, data, original_size, compressed_size FROM assets ORDER BY id",
-    columns: ["id", "path", "file_type", "sort_order", "data", "original_size", "compressed_size"],
-  },
-  { name: "rules", sql: "SELECT id, type, data FROM rules ORDER BY id", columns: ["id", "type", "data"] },
-  { name: "knowledge", sql: "SELECT path, text FROM knowledge ORDER BY path", columns: ["path", "text"] },
-] as const;
-
-export type ProjectRestoreScope = "translations" | "project";
+const SQLITE_SIDECAR_SUFFIXES = [SQLITE_WAL_SUFFIX, "-shm"] as const; // WAL 与 SQLite 共享内存索引。
+const PROJECT_FILE_SUFFIXES = ["", ...SQLITE_SIDECAR_SUFFIXES] as const; // 替换和删除同时处理主文件、WAL 与共享索引。
 /**
  * `write` 启用写入。`query` 在调用方确认前禁止写入。
  * `read_only` 关闭时不会合并 WAL，也不会清理自己创建的副文件。
@@ -53,8 +32,9 @@ export type ProjectRestoreScope = "translations" | "project";
 type ProjectConnectionMode = "write" | "query" | "read_only";
 /** 关闭失败的连接仍由数据库层持有，以便再次回收。 */
 interface ProjectDatabaseConnectionRecord {
+  readonly identity_path: string;
   readonly normalized_path: string;
-  readonly db: DatabaseSync;
+  readonly db: Database;
   readonly access: NodeSqliteDatabase;
 }
 /** 工程队列独立于物理连接，等待中的工作不会提前打开 SQLite。 */
@@ -71,18 +51,18 @@ export class ProjectDatabase {
   }
   /** 失败交给调用者，队列保留完成屏障，让后续批次仍可执行。 */
   private async schedule<T>(project_path: string, operation: () => Promise<T>): Promise<T> {
-    const normalized = path.resolve(project_path);
-    const previous = this.queues.get(normalized) ?? Promise.resolve();
+    const identity = this.native_fs.to_identity_path(project_path);
+    const previous = this.queues.get(identity) ?? Promise.resolve();
     const result = previous.then(operation);
     const tail = result.then(
       () => {},
       () => {},
     );
-    this.queues.set(normalized, tail);
+    this.queues.set(identity, tail);
     try {
       return await result;
     } finally {
-      if (this.queues.get(normalized) === tail) this.queues.delete(normalized);
+      if (this.queues.get(identity) === tail) this.queues.delete(identity);
     }
   }
   /** 等待已受理批次后，重试回收关闭失败留下的连接。 */
@@ -103,7 +83,7 @@ export class ProjectDatabase {
   /** 排在工程在途操作之后关闭，避免卸载截断事务。 */
   public async close_project(project_path: string): Promise<void> {
     await this.schedule(project_path, async () => {
-      const record = this.connection_records.get(path.resolve(project_path));
+      const record = this.connection_records.get(this.native_fs.to_identity_path(project_path));
       if (record) this.close_connection_record(record);
     });
   }
@@ -141,21 +121,6 @@ export class ProjectDatabase {
       "query",
     );
   }
-  /** 迁移快照只针对确有版本升级的工程；更新版本的工程由 prepare 直接拒绝。 */
-  public async project_requires_migration(project_path: string): Promise<boolean> {
-    return await this.use_connection(
-      project_path,
-      async (record) => {
-        const target = read_project_file_version(record.db);
-        if (target === null) return true;
-        const current = parse_app_version(this.current_app_version)!;
-        return compare_app_version(target, current) < 0;
-      },
-      false,
-      "query",
-    );
-  }
-
   /** 概览查询共享工程队列，读取事务使多条 SQL 消费同一快照。 */
   public read_project_preview(project_path: string): Promise<ProjectPreview> {
     return this.use_connection(
@@ -195,6 +160,103 @@ export class ProjectDatabase {
       );
     });
   }
+
+  /** 已关闭的工程也可能留有 WAL；搬迁在收尾后兼容跨文件系统。 */
+  public move_project_file(source_path: string, target_path: string): Promise<void> {
+    return this.schedule(source_path, async () => {
+      const record = this.connection_records.get(this.native_fs.to_identity_path(source_path));
+      if (record) this.close_connection_record(record);
+      if (SQLITE_SIDECAR_SUFFIXES.some((suffix) => this.native_fs.exists(source_path + suffix))) {
+        await this.execute_connection(
+          source_path,
+          async ({ db }) => {
+            db.prepare("PRAGMA schema_version").get();
+          },
+          false,
+          "query",
+        );
+        if (SQLITE_SIDECAR_SUFFIXES.some((suffix) => this.native_fs.exists(source_path + suffix)))
+          throw new AppErrors.AppError("database.busy");
+      }
+      this.move_project_file_entry(source_path, target_path);
+    });
+  }
+
+  /** 关闭前和实际改名共用预检。同一目录项的 WAL 归源工程，由关闭流程收尾。 */
+  public check_rename_project_target(
+    source_path: string,
+    target_path: string,
+  ): "same_file" | "vacant" {
+    const read_entry = (file_path: string) => {
+      try {
+        return this.native_fs.lstat(file_path);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+        throw new AppErrors.AppError("file.io_failed", { cause: error });
+      }
+    };
+    const target = read_entry(target_path);
+    if (target !== undefined) {
+      if (
+        !target.isSymbolicLink() &&
+        this.native_fs.real_path(target_path) === this.native_fs.real_path(source_path)
+      )
+        return "same_file";
+      throw new AppErrors.AppError("project.already_exists");
+    }
+    if (SQLITE_SIDECAR_SUFFIXES.some((suffix) => read_entry(target_path + suffix) !== undefined))
+      throw new AppErrors.AppError("project.already_exists");
+    return "vacant";
+  }
+
+  /** 大小写变更可指向同一目录项；跨卷时完整复制目标后再删除源文件。 */
+  private move_project_file_entry(source_path: string, target_path: string): void {
+    let reserved = false;
+    try {
+      if (this.check_rename_project_target(source_path, target_path) === "vacant") {
+        this.native_fs.create_file_exclusive(target_path);
+        reserved = true;
+      }
+      this.native_fs.rename(source_path, target_path);
+    } catch (cause) {
+      let failure = cause;
+      if (cause instanceof Error && "code" in cause && cause.code === "EXDEV") {
+        try {
+          if (reserved) {
+            this.native_fs.unlink(target_path);
+            reserved = false;
+          }
+          this.native_fs.copy_file_atomic(source_path, target_path);
+          try {
+            this.native_fs.unlink(source_path, { force: true });
+          } catch (error) {
+            // 源文件仍在原位时删除目标副本，让调用方继续按失败前路径恢复。
+            try {
+              this.native_fs.unlink(target_path, { force: true });
+            } catch (cleanup) {
+              throw database_cleanup_error(error, cleanup);
+            }
+            throw error;
+          }
+          return;
+        } catch (copy_error) {
+          failure = copy_error;
+        }
+      }
+      if (reserved) {
+        try {
+          this.native_fs.unlink(target_path);
+        } catch (cleanup) {
+          throw database_cleanup_error(failure, cleanup);
+        }
+      }
+      if (AppErrors.is_app_error(failure)) throw failure;
+      if (failure instanceof Error && "code" in failure && failure.code === "EEXIST")
+        throw new AppErrors.AppError("project.already_exists", { cause: failure });
+      throw new AppErrors.AppError("file.io_failed", { cause: failure });
+    }
+  }
+
   /** 替换失败时恢复旧工程及其 WAL。备份清理失败按已提交错误报告。 */
   public replace_project_file(source_path: string, target_path: string): Promise<void> {
     return this.schedule(target_path, async () => {
@@ -234,155 +296,6 @@ export class ProjectDatabase {
         this.native_fs.unlink(project_path + suffix, { force: true });
     });
   }
-
-  /** 只读取工程表并生成稳定哈希；Agent 聊天/SDK 不参与，避免脚本前检测被聊天写入误触。 */
-  public async read_project_state(
-    project_path: string,
-  ): Promise<{ fingerprint: string; project_hash: string }> {
-    return await this.use_connection(
-      project_path,
-      async (record) => {
-        const meta_rows = record.db
-          .prepare("SELECT key, value FROM meta ORDER BY key")
-          .all() as Array<Record<string, unknown>>;
-        const fingerprint = createHash("sha256");
-        for (const row of meta_rows) {
-          const key = String(row["key"]);
-          if (key !== "updated_at" && !key.startsWith("project_runtime_revision.")) continue;
-          update_project_hash(fingerprint, key, row["value"]);
-        }
-        const project_hash = createHash("sha256");
-        for (const row of meta_rows) {
-          const key = String(row["key"]);
-          if (
-            key === "active_chat" ||
-            key === "updated_at" ||
-            key === "applied_writeback_migrations" ||
-            key === "target_app_version" ||
-            key.startsWith("project_runtime_revision.")
-          )
-            continue;
-          update_project_hash(project_hash, "meta", key, row["value"]);
-        }
-        for (const table of PROJECT_STATE_TABLES) {
-          const rows = record.db.prepare(table.sql).all() as Array<Record<string, unknown>>;
-          for (const row of rows) {
-            update_project_hash(
-              project_hash,
-              table.name,
-              ...table.columns.map((column) => row[column]),
-            );
-          }
-        }
-        return {
-          fingerprint: fingerprint.digest("hex"),
-          project_hash: project_hash.digest("hex"),
-        };
-      },
-      false,
-      "query",
-    );
-  }
-
-  /** 按范围恢复工程表，保留当前 Agent 对话和 SDK 表。 */
-  public restore_project_tables(
-    project_path: string,
-    snapshot_path: string,
-    scope: ProjectRestoreScope = "project",
-  ): Promise<void> {
-    return this.use_connection(
-      project_path,
-      async (record) => {
-        record.db
-          .prepare("ATTACH DATABASE ? AS snapshot")
-          .run(this.native_fs.to_native_path(snapshot_path));
-        try {
-          if (scope === "translations") {
-            this.restore_translation_tables(record.db);
-            return;
-          }
-          const active_chat = record.db
-            .prepare("SELECT value FROM main.meta WHERE key = ?")
-            .get("active_chat");
-          record.db.exec("BEGIN IMMEDIATE");
-          try {
-            for (const table of PROJECT_SNAPSHOT_TABLES) {
-              record.db.exec(`DELETE FROM main.${table}`);
-              record.db.exec(`INSERT INTO main.${table} SELECT * FROM snapshot.${table}`);
-            }
-            // 当前对话身份属于会话事实，不能被旧快照中的 active_chat 覆盖。
-            if (active_chat !== undefined) {
-              record.db
-                .prepare("INSERT OR REPLACE INTO main.meta (key, value) VALUES (?, ?)")
-                .run("active_chat", String(active_chat["value"]));
-            }
-            record.db.exec("COMMIT");
-          } catch (error) {
-            try {
-              record.db.exec("ROLLBACK");
-            } catch {
-              // 回滚失败统一由 database_cleanup_error 保留原始原因。
-            }
-            throw error;
-          }
-        } catch (error) {
-          throw new AppErrors.AppError("project.snapshot_incompatible", {
-            cause: error,
-            diagnostic_context: { operation: "restore_project_tables", scope },
-          });
-        } finally {
-          try {
-            record.db.exec("DETACH DATABASE snapshot");
-          } catch {
-            // 连接关闭时会自动分离；这里只做尽力清理。
-          }
-        }
-      },
-      true,
-      "write",
-    );
-  }
-
-  /** translations 只 patch 译文/姓名/状态与翻译 meta，不替换 items 行、不碰规则/知识/资产。 */
-  private restore_translation_tables(db: DatabaseSync): void {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const upsert_meta = db.prepare("INSERT OR REPLACE INTO main.meta (key, value) VALUES (?, ?)");
-      const translation_meta = db
-        .prepare(
-          "SELECT key, value FROM snapshot.meta WHERE key IN ('translation_extras','project_runtime_revision.items','project_runtime_revision.proofreading')",
-        )
-        .all() as Array<Record<string, unknown>>;
-      for (const row of translation_meta) {
-        upsert_meta.run(String(row["key"]), String(row["value"]));
-      }
-      const items = db
-        .prepare("SELECT id, data FROM snapshot.items ORDER BY id")
-        .all() as Array<Record<string, unknown>>;
-      const update_item = db.prepare(
-        "UPDATE main.items SET data = json_set(data, '$.dst', ?, '$.name_dst', json(?), '$.status', ?) WHERE id = ? AND json_extract(data, '$.src') = ? AND json_extract(data, '$.file_path') = ?",
-      );
-      for (const row of items) {
-        const item = JSON.parse(String(row["data"])) as Record<string, unknown>;
-        update_item.run(
-          String(item["dst"] ?? ""),
-          JSON.stringify(item["name_dst"] ?? null),
-          String(item["status"] ?? "NONE"),
-          Number(row["id"]),
-          String(item["src"] ?? ""),
-          String(item["file_path"] ?? ""),
-        );
-      }
-      db.exec("COMMIT");
-    } catch (error) {
-      try {
-        db.exec("ROLLBACK");
-      } catch {
-        // 回滚失败保留原始原因。
-      }
-      throw error;
-    }
-  }
   /** 排他创建文件，失败时按提交状态决定是否删除本次新文件。 */
   public async create_project(
     project_path: string,
@@ -390,6 +303,7 @@ export class ProjectDatabase {
   ): Promise<void> {
     await this.schedule(project_path, async () => {
       const normalized = path.resolve(project_path);
+      const identity = this.native_fs.to_identity_path(normalized);
       try {
         this.native_fs.create_file_exclusive(normalized);
       } catch (error) {
@@ -397,7 +311,7 @@ export class ProjectDatabase {
           throw new AppErrors.AppError("project.already_exists", { cause: error });
         throw database_error(error, normalized, "create_file");
       }
-      this.storage_maintenance_deferred_paths.delete(normalized);
+      this.storage_maintenance_deferred_paths.delete(identity);
       try {
         await this.execute_connection(
           normalized,
@@ -417,7 +331,7 @@ export class ProjectDatabase {
         if (AppErrors.is_app_error(error) && error.code === "data.committed_sync_failed")
           throw error;
         try {
-          const record = this.connection_records.get(normalized);
+          const record = this.connection_records.get(identity);
           if (record) this.close_connection_record(record);
           this.native_fs.unlink(normalized, { force: true });
         } catch (cleanup) {
@@ -433,7 +347,7 @@ export class ProjectDatabase {
   /** 批次结束撤销句柄，阻止异步延续跨批次访问。 */
   public read<T>(project_path: string, callback: (reader: ProjectDatabaseAccess) => T): Promise<T> {
     return this.use_connection(project_path, async (record) => {
-      const reader = new ProjectDatabaseAccess(record.normalized_path, record.db);
+      const reader = new ProjectDatabaseAccess(record.normalized_path, record.db, this.native_fs);
       try {
         return await callback(reader);
       } finally {
@@ -457,7 +371,7 @@ export class ProjectDatabase {
     record: ProjectDatabaseConnectionRecord,
     callback: (writer: ProjectDatabaseAccess) => T,
   ): Promise<T> {
-    const writer = new ProjectDatabaseAccess(record.normalized_path, record.db);
+    const writer = new ProjectDatabaseAccess(record.normalized_path, record.db, this.native_fs);
     try {
       return await record.access.transaction(async () => callback(writer));
     } catch (error) {
@@ -590,22 +504,24 @@ export class ProjectDatabase {
     normalized_path: string,
     read_only = false,
   ): ProjectDatabaseConnectionRecord {
-    const cached = this.connection_records.get(normalized_path);
+    const identity_path = this.native_fs.to_identity_path(normalized_path);
+    const cached = this.connection_records.get(identity_path);
     if (cached !== undefined) this.close_connection_record(cached);
     let record: ProjectDatabaseConnectionRecord | undefined;
     try {
       this.native_fs.make_dir(path.dirname(normalized_path));
-      const db = new DatabaseSync(this.native_fs.to_native_path(normalized_path), {
+      const db = new Database(this.native_fs.to_native_path(normalized_path), {
         timeout: SQLITE_BUSY_TIMEOUT_MS,
         readOnly: read_only,
       });
       record = {
+        identity_path,
         normalized_path,
         db,
         access: new NodeSqliteDatabase(db),
       };
       // 登记后再初始化，关闭失败仍由本实例持有并回收。
-      this.connection_records.set(normalized_path, record);
+      this.connection_records.set(identity_path, record);
       return record;
     } catch (error) {
       const failure = database_error(error, normalized_path, "open");
@@ -637,8 +553,9 @@ export class ProjectDatabase {
   /**
    * 将 .lg 物理回收模式统一为 FULL。整理暂缓不影响数据库事实读取，由后续实例重新尝试。
    */
-  private apply_project_storage_mode(normalized_path: string, db: DatabaseSync): void {
-    if (this.storage_maintenance_deferred_paths.has(normalized_path)) {
+  private apply_project_storage_mode(normalized_path: string, db: Database): void {
+    const identity = this.native_fs.to_identity_path(normalized_path);
+    if (this.storage_maintenance_deferred_paths.has(identity)) {
       return;
     }
     try {
@@ -650,7 +567,7 @@ export class ProjectDatabase {
       db.exec("VACUUM");
     } catch {
       // 物理回收不改变业务数据语义。当前实例暂缓后续整理，已提交的迁移事实继续有效。
-      this.storage_maintenance_deferred_paths.add(normalized_path);
+      this.storage_maintenance_deferred_paths.add(identity);
     }
   }
 
@@ -663,28 +580,8 @@ export class ProjectDatabase {
       throw database_error(error, record.normalized_path, "close");
     } finally {
       if (!record.db.isOpen) {
-        this.connection_records.delete(record.normalized_path);
+        this.connection_records.delete(record.identity_path);
       }
     }
   }
-}
-
-/** 哈希只拼接工程事实，区分文本与 BLOB，避免不同列组合产生同一字节流。 */
-function update_project_hash(
-  hash: ReturnType<typeof createHash>,
-  ...values: unknown[]
-): void {
-  for (const value of values) {
-    if (value === null || value === undefined) {
-      hash.update("n\0");
-    } else if (value instanceof Uint8Array) {
-      hash.update(`b${value.byteLength}\0`);
-      hash.update(value);
-    } else {
-      const text = String(value);
-      hash.update(`s${Buffer.byteLength(text)}\0`);
-      hash.update(text);
-    }
-  }
-  hash.update("\u0001");
 }

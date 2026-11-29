@@ -6,12 +6,9 @@ import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
 import { list_available_models } from "../llm/provider-model-list";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
-import {
-  adjust_model_thinking_level,
-  resolve_model_capability,
-  type PiCatalogModel,
-} from "../llm/model-capability";
+import { adjust_model_thinking_level, resolve_model_capability } from "../llm/model-capability";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
+import type { PiModelIndex } from "../llm/pi-model-index";
 import type { LLMClientPort, LLMTextMessage, LLMRequestResult } from "../llm/llm-types";
 import { collect_api_keys, read_model_request_snapshot } from "../llm/llm-request";
 import {
@@ -40,7 +37,7 @@ import { format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import { JsonTool } from "../../shared/utils/json-tool";
 import * as AppErrors from "../../shared/error";
 import { default_native_fs } from "../../native/native-fs";
-import type { RuntimeOperationGate } from "../runtime-operation-gate";
+import type { GlobalOperationGate } from "../runtime-operation-gate";
 import type { ModelSelectionSnapshot } from "../../shared/model-selection";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 
@@ -77,7 +74,7 @@ export class ModelService {
   private readonly paths: AppPathService; // 提供模型内置预设目录
   private readonly app_setting_service: AppSettingService; // 模型配置唯一持久化入口
   private readonly llm_client: LLMClientPort; // 父线程真实模型请求入口，与任务共用网络边界
-  private readonly runtime_gate: RuntimeOperationGate; // 接口测试独占运行时，配置管理不占用
+  private readonly runtime_gate: GlobalOperationGate; // 接口测试独占运行时，配置管理不占用
   private readonly log_manager: Pick<LogManager, "info" | "warning"> | undefined; // 只记录模型探测诊断
   private readonly native_fs = default_native_fs; // 统一读取内置模型预设文件
   private readonly catalog: PiModelCatalogReader; // 配置归一化与公开快照共用当前能力事实。
@@ -89,7 +86,7 @@ export class ModelService {
     paths: AppPathService,
     app_setting_service: AppSettingService,
     llm_client: LLMClientPort,
-    runtime_gate: RuntimeOperationGate,
+    runtime_gate: GlobalOperationGate,
     catalog: PiModelCatalogReader,
     log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
@@ -104,19 +101,19 @@ export class ModelService {
 
   /** 目录候选在运行租约空闲后，以同一次同步写租约归一配置并切换有效目录。 */
   public async apply_catalog(
-    models: readonly PiCatalogModel[],
+    catalog: PiModelIndex,
     commit: () => void,
     signal: AbortSignal,
     publish: () => void,
   ): Promise<void> {
     while (!signal.aborted) {
-      await this.runtime_gate.wait_for_idle(signal);
+      signal.throwIfAborted();
       try {
-        await this.runtime_gate.run_project_write(() => {
+        await this.runtime_gate.run_lifecycle(() => {
           signal.throwIfAborted();
           const config = this.app_setting_service.read_setting();
           const previous = read_config_model_records(config);
-          const updated = previous.map((model) => this.normalize_model(model, models));
+          const updated = previous.map((model) => this.normalize_model(model, catalog));
           if (JSON.stringify(updated) !== JSON.stringify(previous)) {
             config["models"] = updated as unknown as JsonValue;
             this.app_setting_service.save_setting(config);
@@ -212,7 +209,7 @@ export class ModelService {
         const model = models[index]!; // 查找成功保证对象存在，输入等级已在上方收窄。
         const capability = resolve_model_capability(
           Model.from_json(model, model_id),
-          this.catalog.read_models(),
+          this.catalog.read(),
         );
         if (!capability.available_thinking_levels.includes(level)) {
           throw new AppErrors.AppError("request.validation_failed", {
@@ -382,8 +379,8 @@ export class ModelService {
         ? [
             ...new Map(
               this.catalog
-                .read_models()
-                .filter(
+                .read()
+                .models.filter(
                   (entry) =>
                     entry.api === "google-vertex" &&
                     (entry.input === undefined || entry.input.includes("text")),
@@ -785,7 +782,7 @@ export class ModelService {
    * 归一模型对象并同步能力派生字段；已有 ID 不重新取 UUID，避免初始化消耗新增模型的确定 ID。
    * 思考等级在这里统一修正，保证快照与持久化模型不会暴露当前模型不支持的值。
    */
-  private normalize_model(model: JsonRecord, catalog = this.catalog.read_models()): JsonRecord {
+  private normalize_model(model: JsonRecord, catalog = this.catalog.read()): JsonRecord {
     const existing_id = String(model["id"] ?? "").trim();
     const fallback_id = existing_id === "" ? crypto.randomUUID() : existing_id;
     const normalized = Model.from_json(model, fallback_id);
@@ -913,9 +910,10 @@ export class ModelService {
     config: JsonRecord,
     presets: ReadonlyMap<string, JsonRecord>,
   ): JsonRecord {
+    const catalog = this.catalog.read();
     const models = read_config_model_records(config).map((model) => {
       const normalized = Model.from_json(model, String(model["id"] ?? ""));
-      const capability = resolve_model_capability(normalized, this.catalog.read_models());
+      const capability = resolve_model_capability(normalized, catalog);
       return {
         ...normalized.to_json(),
         can_reset: this.find_preset_model(model, presets) !== undefined,
@@ -931,11 +929,12 @@ export class ModelService {
 
   /** 生成任务入口需要的窄快照，只公开模型选择与直接控制所需的非敏感配置。 */
   private build_selection_snapshot(config: JsonRecord): ModelSelectionSnapshot {
+    const catalog = this.catalog.read();
     return {
       model_selection: normalize_model_selection(config["model_selection"]),
       models: read_config_model_records(config).map((model) => {
         const normalized = Model.from_json(model, String(model["id"] ?? ""));
-        const capability = resolve_model_capability(normalized, this.catalog.read_models());
+        const capability = resolve_model_capability(normalized, catalog);
         return {
           id: normalized.id,
           type: normalized.type,

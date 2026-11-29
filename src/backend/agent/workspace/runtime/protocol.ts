@@ -21,11 +21,20 @@ import type { InferenceConfiguration } from "../../inference/runtime";
 import type { WorkspaceSearchRequest, SearchResponse } from "../../search/schema";
 import type { AppErrorCode, AppErrorPublicDetails } from "../../../../shared/error";
 
+export type WorkspaceResource = "npm" | "uv" | "gpu";
+
 export type WorkspaceOperations = {
+  acquire_resource: {
+    request: { kind: "acquire_resource"; resource: WorkspaceResource };
+    response: number;
+  };
+  release_resource: {
+    request: { kind: "release_resource"; lease: number };
+    response: null;
+  };
   search: { request: WorkspaceSearchRequest; response: SearchResponse };
-  resolve_proxy: { request: { kind: "resolve_proxy"; url: string }; response: string };
   resolve_package_source: {
-    request: { kind: "resolve_package_source" }; // 对话身份由宿主绑定，子进程不携带
+    request: { kind: "resolve_package_source" };
     response: "official" | "mirror";
   };
   emit_image: { request: Static<typeof WORKSPACE_IMAGE_REQUEST_SCHEMA>; response: null };
@@ -64,8 +73,9 @@ export type AgentWorkspaceRuntimeParentMessage =
       type: "start";
       userSkillDirectory: string; // 应用级用户技能目录，直接写入并跨会话保留
       fontsDirectory: string; // 应用随附字体目录，只读
-      nodeRoot: string;
-      runtimeDirectory: string; // 当前应用规范化的运行目录，应用 SDK 不依赖用户安装树
+      nodeRoot: string; // 跨版本保留的用户 npm 工程
+      agentRuntimeDirectory: string; // 当前应用规范化的 Agent 运行目录
+      agentNpmCliDirectory: string; // 随包 npm 实现
       moduleRoots: readonly string[]; // 带尾斜线的原目录 file: URL，含逻辑入口与真实位置
       uv: UvConfiguration;
       inference: InferenceConfiguration;

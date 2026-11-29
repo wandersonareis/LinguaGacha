@@ -3,6 +3,7 @@ import { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_project = {
+  temporary: { name: "Unbenannt" },
   language: {
     short: en_us_project.language.short,
     title: "Projektsprachen",
@@ -10,16 +11,9 @@ export const de_de_project = {
     target_description: "Legt die Sprache des Ausgabetexts fest",
   },
   create: {
-    drop_title: "Klicken oder Quelldatei hierher ziehen",
-    ready_status: "{COUNT} Quelldateien ausgewählt",
-    unavailable: "Die Auswahl enthält keine unterstützten Quelldateien",
     title: "Projekt erstellen",
     loading_toast: "Projekt wird erstellt …",
     success: "Projekt erstellt …",
-    agent_draft: {
-      import:
-        "Erkenne übersetzbare Inhalte unter den folgenden Pfaden und füge sie in geeigneter Form zum Projekt hinzu:",
-    },
     default_preset_loaded: "Standard-Voreinstellungen geladen: {NAMES} …",
     default_presets: {
       glossary: "Glossar",
@@ -28,12 +22,6 @@ export const de_de_project = {
       post_translation_replacement: "Ersetzung nach Übersetzung",
       translation_prompt: "Übersetzungs-Prompt",
     },
-    project_name: {
-      title: "Projektname",
-      description: "Leer lassen, um den automatisch generierten Namen zu verwenden",
-      invalid: "Der Name enthält ungültige Zeichen oder einen reservierten Systemnamen",
-    },
-    action: "Projekt erstellen",
   },
   open: {
     title: "Projekt öffnen",
@@ -45,6 +33,7 @@ export const de_de_project = {
       "Diese Datei ist für App-Version <emphasis>v{VERSION}</emphasis> vorgesehen. Das Öffnen mit einer älteren App-Version kann Daten beschädigen. Trotzdem öffnen …?",
     missing_file_description: "Die Projektdatei ist ungültig. Aus der Liste entfernen …?",
   },
+  rename: "Projekt umbenennen",
   close: {
     action: "Schließen",
     confirm: "Aktuelles Projekt wirklich schließen …?",
@@ -56,62 +45,5 @@ export const de_de_project = {
     created_at: "Erstellt am",
     updated_at: "Zuletzt aktualisiert",
     progress: "Fortschritt",
-  },
-  formats: {
-    image: "Bilder",
-    media: "Audio und Video",
-    title_tooltip: "Schneller, besser und zuverlässiger",
-    deprecated_tooltip:
-      "Nicht mehr die beste Wahl. Bitte bevorzugt die oben genannten Formate verwenden",
-    empty_project_hint:
-      "Ohne Dateiauswahl auf „{ACTION}“ klicken, dann die Dateien ins AGENT-Eingabefeld ziehen …!",
-    generic: "Generisches Paket",
-    title: "Besonders optimierte Formate",
-    txt: "Nur Text",
-    md: "Markdown",
-    ass: "ASS-Untertitel",
-    ssa: "SSA-Untertitel",
-    lrc: "LRC-Untertitel",
-    srt: "SubRip-Untertitel",
-    vtt: "WebVTT-Untertitel",
-    epub: "EPUB-E-Book",
-    json: "JSON-Spieltext",
-    mtool: "MTool-Spieltext",
-    sextractor: "SExtractor-Spieltext",
-    vntextpatch: "VNTextPatch-Spieltext",
-    godot: "Godot-Spieldateien",
-    action_game_maker: "ACTION GAME MAKER Spieldateien",
-    renpy: "RenPy-Spieldateien",
-    tyrano: "Tyrano-Spieldateien",
-    wolfrpg: "WOLFRPG-Spieldateien",
-    rpgmaker_mv_mz: "RPGMAKER MV/MZ Spieldatei",
-    rpgmaker_rgss: "RPGMAKER XP/VX/VXAce Spieldatei",
-    deprecated_title: "Besonders optimierte Formate (Unterstützung endet bald)",
-    any_format_notice:
-      "Wir unterstützen auch andere Formate für Bilder, Comics, Spiele, E-Books, Audio und Video …!",
-    rpy: "RenPy-Spieltext",
-    xlsx: "XLSX-Spieltext",
-    trans_export: "Translator++ Spieltext",
-    wolf: "Vom offiziellen WOLF-Übersetzungstool exportierter Spieltext",
-    trans: "Translator++ Projektdatei",
-    ffx_json: "FFX Resources JSON",
-    ffx_json_desc:
-      "FFX Resources exportiertes JSON mit Metadaten, Zeilen und Hash-basierter Deduplizierung",
-    ffx_csv: "FFX Resources CSV",
-    ffx_csv_desc:
-      "FFX Resources exportiertes CSV (key, id, name, index, lang, hash, text, divergent)",
-    ffx_xlsx: "FFX Resources XLSX",
-    ffx_xlsx_desc: "FFX Resources exportiertes XLSX mit Blattschutz und Spaltenformatierung",
-    ffx_strings: "FFX Resources Strings",
-    ffx_strings_desc:
-      "FFX Resources exportiertes Strings-Format (Java properties-ähnlich key=value)",
-    ffx_po: "FFX Resources PO",
-    ffx_po_desc:
-      "Von FFX Resources exportiertes PO (gettext) mit Quelltext, Übersetzung und Eintragsmetadaten",
-    plugin_title: "Format-Plugins",
-    plugin_hint: "Plugin-Ordner: plugins im App-Datenverzeichnis",
-    plugin_enabled: "Aktiviert",
-    plugin_disabled: "Deaktiviert",
-    plugin_diagnostics: "Plugins, die nicht geladen werden konnten",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_project>;

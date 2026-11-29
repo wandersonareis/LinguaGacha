@@ -3,12 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
-import {
-  AppError,
-  is_app_error,
-  is_app_error_code,
-  read_error_message,
-} from "../../shared/error";
+import { AppError, is_app_error, is_app_error_code, read_error_message } from "../../shared/error";
 import {
   PLUGIN_API_VERSION,
   read_plugin_detect_result,

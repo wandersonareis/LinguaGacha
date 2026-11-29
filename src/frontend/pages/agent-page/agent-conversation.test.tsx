@@ -1,31 +1,18 @@
+import {
+  ProjectLifecycleContext,
+  type ProjectLifecycle,
+} from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
-import { build_project_translation_stats } from "@shared/project-translation-stats";
-vi.mock("@frontend/features/project-lifecycle/use-project-preview", () => ({
-  useProjectPreview: () => ({
-    status: "ready",
-    preview: {
-      file_paths: ["chapter.txt"],
-      created_at: "",
-      updated_at: "",
-      translation_stats: build_project_translation_stats([]),
-    },
-  }),
-}));
 const project_state = vi.hoisted(() => ({
-  loaded: true,
-  languages: { source_language: "JA", target_language: "ZH" },
-}));
-const lifecycle = vi.hoisted(() => ({
-  busy: false,
-  can_close: true,
-  request_close: vi.fn(),
-  show_create_dialog: vi.fn(),
-  create_from_paths: vi.fn(),
-  request_open: vi.fn(),
-  open_recent_project: vi.fn(),
-}));
-vi.mock("@frontend/app/session/project-lifecycle/project-lifecycle-context", () => ({
-  useProjectLifecycle: () => lifecycle,
+  active_project: undefined as
+    | { snapshot: { projectId: string; temporary: boolean; file_count: number } }
+    | undefined,
+  settings: {
+    source_language: "JA",
+    target_language: "ZH",
+    mtool_optimizer_enable: true,
+    skip_duplicate_source_text_enable: true,
+  },
 }));
 import { AgentTimelineStore } from "@frontend/app/session/agent/agent-timeline-store";
 vi.mock("./use-agent-mention-files", () => ({
@@ -33,11 +20,10 @@ vi.mock("./use-agent-mention-files", () => ({
 }));
 import type { AgentInputRequest } from "@frontend/app/navigation/types";
 import { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
+import { api_upload } from "@frontend/app/desktop/desktop-api";
 import { uploaded_file } from "../../../test/agent-upload-fixture";
 vi.mock("@frontend/app/session/batch-task/batch-task-session-context", () => ({
-  useBatchTaskSession: () => ({
-    batch_task: { task_metrics: { active: false } },
-  }),
+  useBatchTaskSession: () => ({ metrics: { kind: null } }),
 }));
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -45,6 +31,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
+import { build_project_translation_stats } from "@shared/project-translation-stats";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
 import type { AgentApprovalMode } from "@domain/setting";
@@ -54,6 +41,7 @@ import {
   type AgentAssistantMessageParts,
   type AgentEntryStatus,
   type AgentEntry,
+  type AgentSkillSnapshot,
 } from "@shared/agent";
 import type {
   AgentControlsSlice,
@@ -89,11 +77,12 @@ const settings_state = vi.hoisted(() => ({
   },
   save: vi.fn<(path: string, body: Record<string, unknown>) => Promise<SettingsSnapshotPayload>>(),
 }));
+const read_reference_skills = vi.hoisted(() => vi.fn<() => Promise<AgentSkillSnapshot[]>>());
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
-  api_fetch: settings_state.save,
+  api_fetch: (path: string, body: Record<string, unknown>) =>
+    path === "/api/agent/skills" ? read_reference_skills() : settings_state.save(path, body),
   api_blob: async () => new Blob([], { type: "image/png" }),
-  api_file_url: (path: string) => `http://localhost${path}`,
   api_upload: async (_path: string, file: File) => uploaded_file(`webp-${file.name}`),
 }));
 const model_thinking_state = vi.hoisted(() => ({
@@ -171,7 +160,8 @@ function install_scroll_metrics(target: HTMLElement, metrics: ScrollMetrics): vo
   });
 }
 
-vi.mock("@frontend/app/session/agent/agent-chat-context", () => ({
+vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
+  ...(await original<typeof import("@frontend/app/session/agent/agent-chat-context")>()),
   useAgentTokenSpeed: () => null,
   useAgentRunOutput: () => null,
   useAgentTimeline: () => read_test_timeline().read(),
@@ -180,15 +170,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", () => ({
     entryIds: read_test_timeline().round(id),
     latestAssistantId: read_test_timeline().latest_assistant(id),
   }),
-  useAgentControls: () => ({
-    state: page_state.current.state,
-    doing: page_state.current.doing,
-    pendingDecision: page_state.current.pendingDecision,
-    context: page_state.current.context,
-    usage: page_state.current.usage,
-    transport: page_state.current.transport,
-    command: page_state.current.command,
-  }),
+  useAgentControls: (): AgentControlsSlice => page_state.current,
   useAgentQueue: () => ({ inputQueue: page_state.current.inputQueue }),
   useAgentSkills: () => ({ skills: page_state.current.skills }),
   useAgentInput: () => page_state.current.input,
@@ -198,7 +180,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", () => ({
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useRuntimeSnapshot: () => runtime_state.current,
   useDesktopState: () => ({
-    initial_state_status: "ready",
+    active_project: project_state.active_project,
     project_snapshot: project_state,
     settings_snapshot: { ...settings_state.snapshot, recent_projects: [] },
     apply_settings_snapshot: settings_state.apply_snapshot,
@@ -240,6 +222,7 @@ vi.mock("@frontend/app/session/project-translation-stats-context", () => ({
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({
+    locale: "zh-CN",
     t: (key: string, params?: Record<string, string>) =>
       params === undefined ? key : `${key}:${Object.values(params).join(",")}`,
   }),
@@ -250,34 +233,44 @@ vi.mock("@frontend/app/appearance/appearance-context", () => ({
 
 import { AgentConversation } from "./agent-conversation";
 
+const lifecycle: ProjectLifecycle = {
+  busy: false,
+  request_create: vi.fn(),
+  save_temporary_project: vi.fn(async () => null),
+  request_open: vi.fn(),
+  open_recent_project: vi.fn(),
+  remove_recent_project: vi.fn(),
+  request_close: vi.fn(),
+  request_rename: vi.fn(),
+};
+
 describe("AgentConversation", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   beforeEach(() => {
-    project_state.loaded = true;
-    lifecycle.busy = false;
-    lifecycle.create_from_paths.mockClear();
-    lifecycle.request_open.mockClear();
+    vi.mocked(lifecycle.save_temporary_project).mockReset().mockResolvedValue(null);
+    vi.mocked(lifecycle.request_open).mockClear();
     vi.stubGlobal(
       "desktopApp",
       create_desktop_bridge_api_mock({
         methods: { getPathForFile: (file: File) => `E:/資料/${file.name}` },
       }),
     );
-    lifecycle.can_close = true;
-    lifecycle.request_close.mockClear();
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     resize_observers.clear();
     runtime_state.current = { revision: 0, owner: null };
     push_toast.mockReset();
     settings_state.snapshot = { agent_approval_mode: "manual" };
     settings_state.save.mockReset();
+    settings_state.save.mockResolvedValue({});
+    read_reference_skills.mockReset().mockResolvedValue([]);
     navigation.agent_input_request = null;
     navigation.clear_agent_input_request.mockReset();
     model_thinking_state.thinking_level = "OFF";
     model_thinking_state.available_thinking_levels = [];
     model_selection_commands.select_model.mockClear();
+    project_state.active_project = undefined;
   });
 
   afterEach(async () => {
@@ -293,6 +286,7 @@ describe("AgentConversation", () => {
   async function render_page(
     overrides: Partial<AgentPageState> = {},
     active = true,
+    Conversation = AgentConversation,
   ): Promise<HTMLDivElement> {
     // 真实 Store 在草稿 `revision` 变化前保留输入端口。普通运行态更新继续消费同一份草稿。
     const previous_input = root === null ? undefined : page_state.current.input;
@@ -307,7 +301,9 @@ describe("AgentConversation", () => {
       root?.render(
         <StrictMode>
           <TooltipProvider>
-            <AgentConversation active={active} />
+            <ProjectLifecycleContext value={lifecycle}>
+              <Conversation active={active} />
+            </ProjectLifecycleContext>
           </TooltipProvider>
         </StrictMode>,
       ),
@@ -315,143 +311,58 @@ describe("AgentConversation", () => {
     return container;
   }
 
-  it("工程打开和关闭时同步切换主输入占位文本与无障碍标签", async () => {
-    for (const loaded of [false, true, false]) {
-      project_state.loaded = loaded;
-      const view = await render_page();
-      const expected = loaded
-        ? "agent_page.input.placeholder"
-        : "agent_page.input.no_project_placeholder";
-      expect(view.querySelector(".cm-placeholder")?.textContent).toBe(expected);
-      expect(view.querySelector(".cm-content")?.getAttribute("aria-label")).toBe(expected);
-    }
-  });
-
-  it.each([".agent-page", ".cm-content"])(
-    "无工程时从 %s 拖入文件创建工程，忙碌时拒绝",
-    async (selector) => {
-      project_state.loaded = false;
-      const input = build_state().input;
-      input.draft.write({ text: "原草稿", attachments: [] });
-      const view = await render_page({ input });
-      await drop_image(view.querySelector(selector)!, "photo.png");
-      expect(lifecycle.create_from_paths).toHaveBeenCalledExactlyOnceWith(["E:/資料/photo.png"]);
-      expect(input.draft.read()).toEqual({ text: "原草稿", attachments: [] });
-      lifecycle.busy = true;
-      await render_page({ input });
-      await drop_image(view.querySelector(selector)!, "ignored.png");
-      expect(lifecycle.create_from_paths).toHaveBeenCalledOnce();
-      expect(input.draft.read().text).toBe("原草稿");
-      expect(lifecycle.request_open).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([".agent-page", ".cm-content"])(
-    "从 %s 拖入单个工程先预览，取消保留草稿，确认才打开",
-    async (selector) => {
-      project_state.loaded = false;
-      const input = build_state().input;
-      input.draft.write({ text: "原草稿", attachments: [] });
-      const view = await render_page({ input });
-      await drop_image(view.querySelector(selector)!, "project.LG");
-      expect(lifecycle.request_open).not.toHaveBeenCalled();
-      await drop_image(view.querySelector(selector)!, "ignored.png");
-      expect(input.draft.read().text).toBe("原草稿");
-      await act(async () =>
-        document.body
-          .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!
-          .click(),
-      );
-      expect(input.draft.read().text).toBe("原草稿");
-      await drop_image(view.querySelector(selector)!, "project.LG");
-      await act(async () =>
-        document.body
-          .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!
-          .click(),
-      );
-      expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith("E:/資料/project.LG");
-      expect(input.draft.read().text).toBe("原草稿");
-    },
-  );
-
-  it("无工程时多个文件包含工程也全部交给创建流程", async () => {
-    project_state.loaded = false;
-    const input = build_state().input;
-    const view = await render_page({ input });
-    const event = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", {
-      value: { types: ["Files"], files: [new File([], "a.lg"), new File([], "b.txt")] },
+  it("对话页拖入单个工程文件预览并锁定输入", async () => {
+    settings_state.save.mockImplementation(async (path) => {
+      if (path === "/api/session/project/preview") {
+        return {
+          preview: {
+            file_paths: ["a.txt"],
+            created_at: "2026-11-24T17:23:15",
+            updated_at: "2026-11-24T17:53:28",
+            translation_stats: build_project_translation_stats([]),
+          },
+        } as never;
+      }
+      return {};
     });
-    await act(async () => view.querySelector(".cm-content")!.dispatchEvent(event));
-    expect(lifecycle.create_from_paths).toHaveBeenCalledExactlyOnceWith([
-      "E:/資料/a.lg",
-      "E:/資料/b.txt",
-    ]);
-    expect(input.draft.read()).toEqual({ text: "", attachments: [] });
-    expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
+    const view = await render_page();
+    const input = get_editor(view);
+    await drop_files(input.contentDOM, "已有工程.LG");
+    expect(input.state.doc.toString()).toBe("");
+    expect(input.state.readOnly).toBe(true);
     expect(lifecycle.request_open).not.toHaveBeenCalled();
-  });
 
-  it("无工程时任一路径读取失败则整批拒绝", async () => {
-    project_state.loaded = false;
-    const read_path = vi.fn((file: File) =>
-      file.name === "invalid.txt" ? "" : `E:/資料/${file.name}`,
-    );
-    vi.stubGlobal(
-      "desktopApp",
-      create_desktop_bridge_api_mock({ methods: { getPathForFile: read_path } }),
-    );
-    const view = await render_page();
-    const event = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", {
-      value: { types: ["Files"], files: [new File([], "valid.txt"), new File([], "invalid.txt")] },
-    });
-    await act(async () => view.querySelector(".cm-content")!.dispatchEvent(event));
-    expect(read_path).toHaveBeenCalledTimes(2);
-    expect(lifecycle.create_from_paths).not.toHaveBeenCalled();
-    expect(push_toast).toHaveBeenCalledWith("warning", "agent_page.error.invalid_file_path", {
-      description: "invalid.txt",
-    });
-  });
-
-  it("无工程发送和附件共用拦截，草稿保留", async () => {
-    project_state.loaded = false;
-    lifecycle.can_close = false;
-    const send = vi.fn();
-    const input = build_state({}).input;
-    input.draft.write({ text: "待发送草稿", attachments: [] });
-    const view = await render_page({ send, input });
-    await act(async () => get_button_by_label(view, "agent_page.action.send").click());
-    expect(send).not.toHaveBeenCalled();
-    expect(input.draft.read()).toEqual({ text: "待发送草稿", attachments: [] });
-    expect(push_toast).toHaveBeenCalledWith("warning", "agent_page.project_required");
-    const picker = vi.spyOn(view.querySelector<HTMLInputElement>('input[type="file"]')!, "click");
-    await act(async () =>
-      view.querySelector<HTMLButtonElement>(".agent-composer__file-trigger")!.click(),
-    );
-    expect(picker).not.toHaveBeenCalled();
-    picker.mockRestore();
-    const file = new File(["data"], "source.txt");
-    const paste = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(paste, "clipboardData", { value: { files: [file], getData: () => "" } });
-    await act(async () => view.querySelector(".cm-content")!.dispatchEvent(paste));
-    expect(input.draft.read()).toEqual({ text: "待发送草稿", attachments: [] });
-    expect(push_toast).toHaveBeenCalledTimes(3);
-  });
-  it.each([false, true])("关闭工程指令排在首位且遵循可用性 %s", async (can_close) => {
-    lifecycle.can_close = can_close;
-    const view = await render_page();
-    await act(async () =>
-      view.querySelector<HTMLButtonElement>(".agent-composer__instructions-trigger")!.click(),
-    );
-    const first = view.querySelector<HTMLButtonElement>(
-      '[aria-labelledby="agent-mention-instructions-label"] [role="option"]',
+    const dialog = document.querySelector('[data-slot="alert-dialog-content"]')!;
+    expect(dialog.textContent).toContain("E:/資料/已有工程.LG");
+    const open_button = dialog.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-primary-action"]',
     )!;
-    expect(first.textContent).toContain("project.close.action");
-    expect(first.disabled).toBe(!can_close);
-    await act(async () => first.click());
-    expect(lifecycle.request_close).toHaveBeenCalledTimes(can_close ? 1 : 0);
+    await act(async () => open_button.click());
+    expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith("E:/資料/已有工程.LG");
   });
+
+  it("无文件临时工程的首条消息显示素材引导，其余状态使用通用提示", async () => {
+    project_state.active_project = {
+      snapshot: { projectId: "temporary", temporary: true, file_count: 0 },
+    };
+    const view = await render_page({ entries: [] });
+    expect(get_editor(view).contentDOM.getAttribute("aria-label")).toBe(
+      "agent_page.input.empty_project_placeholder",
+    );
+
+    project_state.active_project.snapshot.file_count = 1;
+    await render_page({ entries: [] });
+    expect(get_editor(view).contentDOM.getAttribute("aria-label")).toBe(
+      "agent_page.input.placeholder",
+    );
+
+    project_state.active_project.snapshot.file_count = 0;
+    await render_page();
+    expect(get_editor(view).contentDOM.getAttribute("aria-label")).toBe(
+      "agent_page.input.placeholder",
+    );
+  });
+
   it.each(["success", "failure"] as const)(
     "运行中保存审批偏好，%s 后展示已确认设置",
     async (outcome) => {
@@ -548,7 +459,7 @@ describe("AgentConversation", () => {
     const input = build_state().input;
     input.draft.write({ text: "原草稿", attachments: [] });
     navigation.agent_input_request = { text: "安装请求" };
-    await render_page({ input, command: "reset" });
+    await render_page({ input, command: "send" });
     expect(input.draft.read().text).toBe("原草稿");
     expect(navigation.clear_agent_input_request).not.toHaveBeenCalled();
     await render_page({ input, command: null });
@@ -561,7 +472,7 @@ describe("AgentConversation", () => {
     const view = await render_page({ input, state: "running" });
     for (const selector of [".agent-page", ".agent-page__conversation", ".cm-content"]) {
       const target = view.querySelector(selector)!;
-      await drop_image(target, "page.png");
+      await drop_files(target, "page.png");
     }
     expect(input.draft.read()).toEqual({
       text: "",
@@ -569,7 +480,7 @@ describe("AgentConversation", () => {
     });
   });
 
-  it("原位编辑时整页暂停接收，局部图片只写入编辑消息", async () => {
+  it("原位编辑时只接收局部拖放，工程文件以引用写入编辑消息", async () => {
     const input = build_state().input;
     const reviseRound = vi.fn(async () => undefined);
     const view = await render_page({ input, reviseRound });
@@ -579,7 +490,7 @@ describe("AgentConversation", () => {
       ),
     ].find((button) => button.textContent === "agent_page.action.edit")!;
     await act(async () => edit.click());
-    await drop_image(view.querySelector(".agent-page")!, "ignored.png");
+    await drop_files(view.querySelector(".agent-page")!, "ignored.png");
     const inline_editor = view.querySelector(".agent-composer--inline")!;
     const over = new DragEvent("dragover", { bubbles: true, cancelable: true });
     Object.defineProperty(over, "dataTransfer", {
@@ -587,7 +498,9 @@ describe("AgentConversation", () => {
     });
     await act(async () => inline_editor.dispatchEvent(over));
     expect(over.dataTransfer?.dropEffect).toBe("copy");
-    await drop_image(inline_editor, "inline.png");
+    await drop_files(inline_editor, "inline.png");
+    await drop_files(inline_editor, "other.lg");
+    expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
     expect(input.draft.read()).toEqual({ text: "", attachments: [] });
     await act(async () =>
       view.querySelector<HTMLButtonElement>(".agent-composer__inline-submit")!.click(),
@@ -595,6 +508,7 @@ describe("AgentConversation", () => {
     expect(reviseRound).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
+        text: expect.stringContaining('@file("E:/資料/other.lg")'),
         attachments: [uploaded_file("webp-inline.png")],
       }),
     );
@@ -608,7 +522,7 @@ describe("AgentConversation", () => {
     const submit = get_button_by_label(view, "agent_page.action.send");
     const suggestion_text = suggestion?.textContent?.trim();
     if (suggestion === null || suggestion_text === undefined) throw new Error("缺少任务建议");
-    expect(view.querySelector<HTMLButtonElement>(".agent-composer__reset")?.disabled).toBe(true);
+    expect(view.querySelector(".agent-composer__reset")).toBeNull();
 
     await act(async () => suggestion.click());
     expect(send).not.toHaveBeenCalled();
@@ -701,14 +615,15 @@ describe("AgentConversation", () => {
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
   });
 
-  it("从 mention 菜单选择压缩指令后立即执行且不发送消息", async () => {
+  it("当前会话可压缩且空闲时，菜单指令直接执行压缩", async () => {
     const compactContext = vi.fn(async () => undefined);
     const send = vi.fn(async () => undefined);
-    const view = await render_page({
+    const options: Partial<AgentPageState> = {
       context: { tokens: 64_000, compactable: true, limits: null },
       compactContext,
       send,
-    });
+    };
+    const view = await render_page({ ...options, state: "running" });
     const editor = EditorView.findFromDOM(view.querySelector<HTMLElement>(".cm-content")!);
     if (editor === null) throw new Error("缺少 Composer");
     await act(async () =>
@@ -722,14 +637,19 @@ describe("AgentConversation", () => {
     );
     if (instruction === null) throw new Error("缺少压缩指令");
 
+    expect(instruction.disabled).toBe(true);
+    await render_page({ ...options, context: { tokens: 0, compactable: false, limits: null } });
+    expect(instruction.disabled).toBe(true);
+
+    await render_page(options);
     await act(async () => instruction.click());
     expect(editor.state.doc.toString()).toBe("");
     expect(compactContext).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("从 mention 菜单选择导出翻译成果指令后保留输入并追加导出草稿", async () => {
-    const view = await render_page({});
+  it("选择导出翻译成果指令，保留输入并追加导出草稿", async () => {
+    const view = await render_page();
     const editor = EditorView.findFromDOM(view.querySelector<HTMLElement>(".cm-content")!);
     if (editor === null) throw new Error("缺少 Composer");
     await act(async () =>
@@ -782,34 +702,6 @@ describe("AgentConversation", () => {
     expect(editor.state.sliceDoc(from, to)).toBe("app.agent_input.path_placeholder");
     expect(send).not.toHaveBeenCalled();
   });
-
-  it.each(["batch_translation", "model_test"] as const)(
-    "%s 占用时暂停额外 Agent 执行入口",
-    async (owner) => {
-      const view = await render_page({
-        context: { tokens: 1_000, compactable: false, limits: null },
-      });
-      const editor = EditorView.findFromDOM(view.querySelector<HTMLElement>(".cm-content")!);
-      if (editor === null) throw new Error("缺少 Composer");
-      await act(async () =>
-        editor.dispatch({
-          changes: { from: 0, insert: "@compact" },
-          selection: EditorSelection.cursor(8),
-        }),
-      );
-      const idle_instruction = view.querySelector<HTMLButtonElement>(
-        '[aria-labelledby="agent-mention-instructions-label"] [role="option"]',
-      );
-      expect(idle_instruction?.disabled).toBe(true);
-
-      runtime_state.current = { revision: 1, owner };
-      await render_page({ context: { tokens: 1_000, compactable: false, limits: null } });
-      const busy_instruction = view.querySelector<HTMLButtonElement>(
-        '[aria-labelledby="agent-mention-instructions-label"] [role="option"]',
-      );
-      expect(busy_instruction?.disabled).toBe(true);
-    },
-  );
 
   it("恢复失败时显示单一重试入口并重新连接", async () => {
     const reconnect = vi.fn();
@@ -902,25 +794,6 @@ describe("AgentConversation", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+E");
-  });
-
-  it("工程打开和关闭时同步切换跟随按钮与快捷键入口", async () => {
-    for (const loaded of [false, true, false]) {
-      project_state.loaded = loaded;
-      const view = await render_page();
-      const button = view.querySelector('[aria-label="agent_page.action.follow_latest"]');
-      expect(button !== null).toBe(loaded);
-      const editor = view.querySelector<HTMLElement>(".cm-content");
-      if (editor === null) throw new Error("缺少消息编辑器");
-      const event = new KeyboardEvent("keydown", {
-        key: "e",
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-      });
-      await act(async () => editor.dispatchEvent(event));
-      expect(event.defaultPrevented).toBe(loaded);
-    }
   });
 
   it("离开底部自动取消跟随，按钮显式恢复并归底", async () => {
@@ -1047,45 +920,6 @@ describe("AgentConversation", () => {
     expect(get_follow_latest_button(view).getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("活动思考视口独立跟随并可由页面按钮重置", async () => {
-    const view = await render_page({
-      entries: [
-        user_entry("user-thinking", "开始检查", "running", 0, null),
-        assistant_parts_entry(
-          "assistant-thinking",
-          [{ kind: "thinking", text: "第一步\n第二步" }],
-          "running",
-          1,
-        ),
-      ],
-    });
-    const viewport = view.querySelector<HTMLElement>(".agent-thinking-entry__viewport");
-    const body = view.querySelector<HTMLPreElement>(".agent-thinking-entry__viewport pre");
-    if (viewport === null || body === null) throw new Error("缺少思考滚动容器");
-    const thinking_scroll = { top: 240, height: 480, viewport: 240 };
-    install_scroll_metrics(viewport, thinking_scroll);
-    const button = get_follow_latest_button(view);
-    await act(async () => notify_resize_observers(body));
-    await act(async () => next_animation_frame());
-
-    thinking_scroll.top = 80;
-    await act(async () => viewport.dispatchEvent(new Event("scroll")));
-    thinking_scroll.height = 640;
-    await act(async () => notify_resize_observers(body));
-    await act(async () => next_animation_frame());
-    expect(thinking_scroll.top).toBe(80);
-
-    await act(async () => button.click());
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-    await act(async () => button.click());
-    expect(thinking_scroll.top).toBe(scroll_end(thinking_scroll));
-    thinking_scroll.top = 80;
-    thinking_scroll.height = 800;
-    await act(async () => notify_resize_observers(body));
-    await act(async () => next_animation_frame());
-    expect(thinking_scroll.top).toBe(scroll_end(thinking_scroll));
-  });
-
   it("历史思考视口不受页面按钮归底", async () => {
     const view = await render_page({
       entries: [
@@ -1143,7 +977,7 @@ describe("AgentConversation", () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it("选择期间收起操作区并在恢复后保留草稿、编辑实例和跟随状态", async () => {
+  it("选择期间锁定操作区，Esc 只作用于前台待决卡片，离场后恢复编辑", async () => {
     const pending_write_decision = {
       kind: "write_approval" as const,
       id: "apply-1",
@@ -1156,15 +990,11 @@ describe("AgentConversation", () => {
         files: 0,
         knowledge: 0,
         prompts: 0,
-        mass_change: 0,
-        mass_items: 0,
-        same_dst: 0,
       },
-      preview: null,
     };
     const input: AgentInputState = {
       ...build_state().input,
-      draft: new AgentInputDraft({
+      draft: new AgentInputDraft(api_upload, {
         text: "",
         attachments: [
           { kind: "response_annotation", selectedText: "需要复核的段落", comment: "检查人称" },
@@ -1172,6 +1002,14 @@ describe("AgentConversation", () => {
       }),
     };
     const send = vi.fn(async () => undefined);
+    const resolveWriteApproval = vi.fn(async () => undefined);
+    const waiting = {
+      input,
+      send,
+      doing: "核验结果",
+      pendingDecision: pending_write_decision,
+      resolveWriteApproval,
+    };
     const view = await render_page({ input, send, doing: "检查章节" });
     const host = view.querySelector<HTMLElement>(".cm-content")!;
     const editor = EditorView.findFromDOM(host)!;
@@ -1179,7 +1017,7 @@ describe("AgentConversation", () => {
       editor.dispatch({ changes: { from: 0, insert: "保留这份草稿" }, selection: { anchor: 3 } });
       host.focus();
     });
-    await render_page({ input, send, doing: "核验结果", pendingDecision: pending_write_decision });
+    await render_page(waiting);
     const body = view.querySelector(".agent-page__composer-slot")!;
     expect(body.hasAttribute("inert")).toBe(true);
     const follow_button = get_button_by_label(view, "agent_page.action.follow_latest");
@@ -1192,7 +1030,26 @@ describe("AgentConversation", () => {
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(send).not.toHaveBeenCalled();
-    await render_page({ input, send, doing: "核验结果", pendingDecision: null });
+    const press_escape = () =>
+      act(async () =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+      );
+    await render_page(waiting, false);
+    await press_escape();
+    expect(resolveWriteApproval).not.toHaveBeenCalled();
+    await render_page(waiting);
+
+    // jsdom 没有布局和原生动画，用非零占位让卡片保留到离场完成。
+    const region = view.querySelector(".agent-page__bottom-region")!;
+    vi.spyOn(region, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 720, 120));
+    vi.spyOn(Element.prototype, "animate").mockImplementation(
+      () => ({ cancel: vi.fn() }) as unknown as Animation,
+    );
+    await render_page({ ...waiting, pendingDecision: null });
+    expect(view.querySelector(".agent-decision")).not.toBeNull();
+    await press_escape();
+    expect(resolveWriteApproval).not.toHaveBeenCalled();
+    await act(async () => window.dispatchEvent(new Event("resize")));
     expect(view.querySelector(".agent-doing__text")?.textContent).toBe("核验结果");
     expect(view.querySelector(".agent-doing .agent-status-mark--running")).toBeNull();
     expect(body.hasAttribute("inert")).toBe(false);
@@ -1269,10 +1126,7 @@ describe("AgentConversation", () => {
     expect(retry?.disabled).toBe(true);
     runtime_state.current = { revision: 1, owner: "batch_translation" };
     await render_page(options);
-    expect(retry?.disabled).toBe(true);
-
-    runtime_state.current = { revision: 2, owner: null };
-    await render_page(options);
+    expect(retry?.disabled).toBe(false);
     const error = new Error("offline");
     compactContext.mockRejectedValueOnce(error);
     await act(async () => retry?.click());
@@ -1507,6 +1361,21 @@ describe("AgentConversation", () => {
     });
   });
 
+  it("导出后显示点星胶囊，换到新导出轮次时关闭上一轮弹窗", async () => {
+    const view = await render_page();
+    const prompt = () => view.querySelector<HTMLButtonElement>(".agent-star-prompt");
+    const dialog = () => document.querySelector('[data-slot="alert-dialog-content"][data-open]');
+    expect(prompt()).toBeNull();
+
+    await render_page({ exportedRoundId: "first-export" });
+    await act(async () => prompt()!.click());
+    expect(dialog()).not.toBeNull();
+
+    await render_page({ exportedRoundId: "next-export" });
+    expect(prompt()).not.toBeNull();
+    expect(dialog()).toBeNull();
+  });
+
   it("完整轮次只在最后回复提供分叉，取消不提交，失败保留弹窗", async () => {
     const forkRound = vi.fn(async () => {
       throw new Error("offline");
@@ -1534,55 +1403,6 @@ describe("AgentConversation", () => {
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
     expect(push_toast).toHaveBeenCalledWith("app.feedback.modify_failed", expect.any(Error));
   });
-
-  it("新任务先确认，取消不调用，确认期间锁定并在成功后关闭", async () => {
-    let resolve_reset!: () => void;
-    const reset = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolve_reset = resolve;
-        }),
-    );
-    const view = await render_page({ reset });
-    const reset_button = view.querySelector<HTMLButtonElement>(".agent-composer__reset");
-    if (reset_button === null) throw new Error("缺少新任务按钮");
-
-    await act(async () => reset_button.click());
-    expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
-    await act(async () => get_portal_cancel_button().click());
-    expect(reset).not.toHaveBeenCalled();
-    expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
-
-    await act(async () => reset_button.click());
-    const confirm = get_portal_action_button();
-    await act(async () => {
-      confirm.click();
-      await Promise.resolve();
-    });
-    expect(reset).toHaveBeenCalledOnce();
-    await render_page({ reset, command: "reset" });
-    expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
-    expect(get_portal_cancel_button().disabled).toBe(true);
-
-    await act(async () => resolve_reset());
-    await act(async () =>
-      vi.waitFor(() =>
-        expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull(),
-      ),
-    );
-  });
-
-  it("重置失败后保留确认框供取消或重试", async () => {
-    const reset = vi.fn(() => Promise.reject(new Error("offline")));
-    const view = await render_page({ reset });
-    const reset_button = view.querySelector<HTMLButtonElement>(".agent-composer__reset");
-    if (reset_button === null) throw new Error("缺少新任务按钮");
-    await act(async () => reset_button.click());
-    await act(async () => get_portal_action_button().click());
-    expect(reset).toHaveBeenCalledOnce();
-    expect(push_toast).toHaveBeenCalledWith("agent_page.error.reset", expect.any(Error));
-    expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
-  });
 });
 
 /** 每次渲染创建独立会话快照，场景仅覆盖所需字段。 */
@@ -1590,6 +1410,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
   return {
     state: "idle",
     pendingDecision: null,
+    exportedRoundId: null,
     entries: [
       user_entry("user-1", "开始", "success", 0, 1),
       assistant_entry("assistant-1", "**变更方案**", "success", 1),
@@ -1603,7 +1424,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     command: null,
     input: {
       revision: 0,
-      draft: new AgentInputDraft(),
+      draft: new AgentInputDraft(api_upload),
       read_history: () => [],
       replace_history: vi.fn(),
     },
@@ -1616,8 +1437,8 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     sendQueuedMessage: vi.fn(async () => undefined),
     continue: vi.fn(async () => undefined),
     compactContext: vi.fn(async () => undefined),
-    stop: vi.fn(),
     reset: vi.fn(async () => undefined),
+    stop: vi.fn(),
     resolveQuestion: vi.fn(async () => undefined),
     resolveWriteApproval: vi.fn(async () => undefined),
     setQuestionFocused: vi.fn(),
@@ -1627,10 +1448,10 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
 }
 
 /** 从实际页面区域分发文件输入，观察最终草稿和保存行为。 */
-async function drop_image(target: Element, name: string): Promise<void> {
+async function drop_files(target: Element, ...names: string[]): Promise<void> {
   const event = new Event("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", {
-    value: { types: ["Files"], files: [new File([], name, { type: "image/png" })] },
+    value: { types: ["Files"], files: names.map((name) => new File([], name)) },
   });
   await act(async () => target.dispatchEvent(event));
 }
@@ -1648,7 +1469,6 @@ function user_entry(
     id,
     delivery: "round" as const,
     averageTokensPerSecond: null,
-    modelId: null,
     text,
     attachments: [],
     status,

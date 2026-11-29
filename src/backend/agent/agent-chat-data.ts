@@ -48,7 +48,7 @@ export type AgentRoundRecord = {
   checkpoint: EntryId;
   endedAt: number | null;
   averageTokensPerSecond: number | null;
-  modelId: string | null; // 本轮提交时固定的模型，旧记录没有该事实时为 null
+  modelId?: string | null; // 本轮提交时固定的模型，旧记录没有该事实时为 null
 };
 
 /** 产品命令记录受理事实，SDK submission 持有执行终态。 */

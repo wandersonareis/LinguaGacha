@@ -42,7 +42,9 @@ describe("AppPathService", () => {
     expect(service.get_agent_python_root_dir()).toBe(path.join(app_root, "userdata/python"));
     expect(service.get_agent_models_dir()).toBe(path.join(app_root, "userdata/models"));
     expect(service.get_agent_media_cache_dir()).toBe(path.join(app_root, "userdata/cache/media"));
-    expect(service.get_agent_execution_lock_path()).toBe(path.join(app_root, "userdata/node.lock"));
+    expect(service.get_agent_preparation_lock_path()).toBe(
+      path.join(app_root, "userdata/node.lock"),
+    );
     expect(service.get_berserker_version_dir("1.2.4")).toBe(
       path.join(app_root, "userdata", "berserker", "v1.2.4"),
     );
@@ -53,10 +55,6 @@ describe("AppPathService", () => {
     expect(service.get_agent_chat_seed_path()).toBe(path.join(builtin_root, "chat_seed.json"));
     expect(service.get_agent_builtin_skill_dir()).toBe(path.join(builtin_root, "skills"));
     expect(service.get_agent_user_skill_dir()).toBe(path.join(app_root, "userdata", "skills"));
-    expect(service.get_format_plugin_root_dir()).toBe(path.join(app_root, "userdata", "plugins"));
-    expect(service.get_format_plugin_state_path()).toBe(
-      path.join(app_root, "userdata", "plugins.json"),
-    );
     expect(service.get_quality_rule_builtin_preset_dir("glossary")).toBe(
       path.join(builtin_root, "glossary", "preset"),
     );
@@ -140,6 +138,7 @@ describe("resolve_preset_file", () => {
     "builtin:folder\\demo.txt",
     "builtin:/demo.txt",
     "builtin:C:\\demo.txt",
+    "builtin:demo\0.txt",
     "external:demo.txt",
     "builtin:demo.json",
   ])("拒绝逃逸、绝对路径、未知来源或错误扩展名：%s", (virtual_id) => {

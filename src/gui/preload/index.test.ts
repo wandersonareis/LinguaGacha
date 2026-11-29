@@ -4,9 +4,11 @@ import {
   IPC_CHANNEL_OPEN_LOG_WINDOW,
   IPC_CHANNEL_PICK_PATH,
   IPC_CHANNEL_QUIT_APP,
+  IPC_CHANNEL_REVEAL_PATH,
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
+  IPC_CHANNEL_UPDATE_CHECK_RELEASE,
   IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS,
   IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE,
   IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER,
@@ -89,16 +91,12 @@ describe("preload desktop bridge", () => {
     await expect(bridge.requestUserAttention()).resolves.toBe(true);
     await bridge.quitApp();
     await bridge.openLogWindow();
+    await bridge.revealPath("E:/工程 文件.lg");
     bridge.reportRendererDiagnostics({ route: "workbench" });
+    electron_mock.invoke.mockResolvedValueOnce(null);
+    await bridge.checkUpdate();
     electron_mock.invoke.mockResolvedValueOnce({ status: "fallback_to_release_page" });
-    await bridge.downloadUpdate(
-      {
-        latest_version: "1.2.4",
-        release_url: "https://github.com/neavo/LinguaGacha/releases/tag/v1.2.4",
-        windows_zip_urls: {},
-      },
-      vi.fn(),
-    );
+    await bridge.downloadUpdate({ latest_version: "1.2.4" }, vi.fn());
     await bridge.launchUpdate({
       latest_version: "1.2.4",
       zip_path: "E:/LinguaGacha/userdata/berserker/v1.2.4/LinguaGacha_v1.2.4_Windows_x64.zip",
@@ -109,12 +107,13 @@ describe("preload desktop bridge", () => {
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_REQUEST_USER_ATTENTION);
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_QUIT_APP);
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_OPEN_LOG_WINDOW);
+    expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_REVEAL_PATH, "E:/工程 文件.lg");
+    expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_UPDATE_CHECK_RELEASE);
     expect(electron_mock.invoke).toHaveBeenCalledWith(
       IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE,
       expect.objectContaining({
         latest_version: "1.2.4",
         request_id: "update-download-1",
-        windows_zip_urls: {},
       }),
     );
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER, {
@@ -153,6 +152,20 @@ describe("preload desktop bridge", () => {
 
     await bridge.pickPromptImportFilePath();
     expect(localStorage.getItem(LAST_DIALOG_DIRECTORY_STORAGE_KEY)).toBe("F:/games/demo");
+  });
+
+  it.each([
+    ["C:\\folder\\book.lg", "C:\\folder"],
+    ["C:\\folder\\", "C:\\"],
+    ["C:\\book.lg", "C:\\"],
+    ["C:\\", "C:\\"],
+    ["\\\\server\\share\\book.lg", "\\\\server\\share"],
+    ["\\\\server\\share\\", "\\\\server\\share"],
+  ])("文件选择在沙箱中保留跨平台父目录：%s", async (selected, expected) => {
+    await import_preload_with_startup_args();
+    electron_mock.invoke.mockResolvedValueOnce({ canceled: false, paths: [selected] });
+    await electron_mock.exposed_api!.pickProjectFilePath();
+    expect(localStorage.getItem(LAST_DIALOG_DIRECTORY_STORAGE_KEY)).toBe(expected);
   });
 
   it("浏览器本地存储不可用时仍正常完成路径选择", async () => {
@@ -230,18 +243,9 @@ describe("preload desktop bridge", () => {
     });
     const progress_values: number[] = [];
 
-    await bridge.downloadUpdate(
-      {
-        latest_version: "1.2.4",
-        release_url: "release",
-        windows_zip_urls: {
-          x64: "https://example.com/LinguaGacha_v1.2.4_Windows_x64.zip",
-        },
-      },
-      (progress) => {
-        progress_values.push(progress.progress_percent);
-      },
-    );
+    await bridge.downloadUpdate({ latest_version: "1.2.4" }, (progress) => {
+      progress_values.push(progress.progress_percent);
+    });
 
     expect(progress_values).toEqual([45.5]);
     expect(electron_mock.on).toHaveBeenCalledWith(

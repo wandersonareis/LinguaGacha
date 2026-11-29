@@ -48,6 +48,7 @@ export const ja_jp_app = {
     cancel: "キャンセル",
     confirm: "確認",
     close: "閉じる",
+    open: "開く",
     create: "追加",
     delete: "削除",
     edit: "編集",
@@ -66,6 +67,7 @@ export const ja_jp_app = {
     select_folder: "フォルダーを選択",
   },
   feedback: {
+    invalid_file_name: "ファイル名に使用できない文字が含まれています …",
     activate_link: "リンクを処理できませんでした …",
     load_failed: "読み込みに失敗しました …",
     refresh_failed: "更新に失敗しました …",
@@ -90,7 +92,7 @@ export const ja_jp_app = {
     import_success: "データをインポートしました",
     no_valid_data: "有効なデータがありません",
     update_failed: "更新できませんでした …",
-    project_settings_aligned: "現在の設定に合わせてプロジェクト設定を更新しました",
+    project_settings_saved: "プロジェクト設定を保存しました",
   },
   error_boundary: {
     eyebrow: "Renderer Runtime",
@@ -98,11 +100,44 @@ export const ja_jp_app = {
     description:
       "このウィンドウは保護画面に切り替わりました。エラーの詳細はログに記録されています …",
   },
-  project_settings_alignment: {
-    field: {
-      mtool_optimizer_enable: "MTool オプティマイザー",
-      skip_duplicate_source_text_enable: "重複する原文をスキップ",
+  project_prefilter: {
+    mtool_optimizer_enable: {
+      title: "MTool オプティマイザー",
+      description:
+        "MTool のテキスト翻訳で、<emphasis>翻訳時間と Token 消費を最大 40% 削減できます</emphasis>。\n既定で有効です。",
     },
+    skip_duplicate_source_text_enable: {
+      title: "重複する原文をスキップ",
+      description:
+        "プロジェクト全体でテキストが同じ項目は一度だけ翻訳し、<emphasis>訳文を再利用</emphasis>します。\n既定で有効です。",
+    },
+  },
+  project_storage: {
+    title: "プロジェクトの保存先",
+    description:
+      "このプロジェクトの訳文とバックアップの保存先を設定します。空欄はアプリの既定値に従います。",
+    mode: {
+      title: "訳文の出力先",
+      description: "プロジェクト設定はアプリの既定値より優先されます。",
+      inherit: "アプリの既定値に従う",
+      project: "プロジェクトと同じフォルダー",
+      fixed: "固定フォルダー",
+      manual: "書き出し時に選択",
+    },
+    fixed_path: {
+      title: "固定フォルダー",
+      description: "固定モードで訳文を書き込むフォルダーです。",
+      unset: "フォルダーが未選択です",
+    },
+    backup_directory: {
+      title: "バックアップ先",
+      description:
+        "プロジェクトのバックアップをこのフォルダーに保存します。空欄の場合は既定のバックアップ先を使用します。",
+      unset: "既定のバックアップ先を使用中",
+    },
+    action: { choose: "フォルダーを選択" },
+    reset: "アプリの既定値に戻す",
+    saved: "プロジェクトの保存設定を保存しました",
   },
   close_confirm: {
     description: "アプリを終了しますか …?",
@@ -116,23 +151,24 @@ export const ja_jp_app = {
     launching: "処理中 …",
   },
   drop: {
+    release: "離して適用",
+    project_only: "ここにドロップできるのは .lg プロジェクトファイルのみです",
     select_multiple_unavailable: "一度にドロップできるファイルまたはフォルダーは 1 個です",
     select_unavailable:
       "ドロップしたファイルのローカルパスを取得できません。クリックして選択してください …",
     multiple_unavailable: "一度にドロップできるファイルは 1 個です",
     unavailable:
       "ドロップしたファイルのローカルパスを取得できません。クリックしてインポートしてください …",
-    import_here: "ドロップしてルールファイルをインポート",
   },
   toggle: {
     option: {
-      disabled: "無効",
-      enabled: "有効",
+      disabled: "OFF",
+      enabled: "ON",
     },
   },
   state: {
-    disabled: "無効",
-    enabled: "有効",
+    disabled: "OFF",
+    enabled: "ON",
   },
   editor: {
     line_wrap: "自動折り返し",
@@ -166,9 +202,23 @@ export const ja_jp_app = {
     ID: "インドネシア語",
     VI: "ベトナム語",
   },
+  workspace: {
+    projects: "プロジェクト",
+    projects_empty: "プロジェクトはありません",
+    skills: "スキル",
+    workbench: "ワークベンチ",
+    quality: "翻訳品質",
+    more: "その他",
+    close_chat: "会話を閉じる",
+    close_chat_confirm: "会話を閉じますか …?",
+    reveal_path: "フォルダー内に表示",
+    remove_recent: "一覧から削除",
+    remove_confirm: "プロジェクトを閉じて最近の一覧から削除しますか …?",
+    close_busy: "プロジェクトの処理中です",
+    files: "ファイル",
+  },
   navigation_action: {
-    expand_sidebar: "サイドバーを展開",
-    collapse_sidebar: "サイドバーを折りたたむ",
+    resize_sidebar: "サイドバーの幅を調整",
     appearance: "外観",
     font: "フォント",
     font_size: "フォントサイズ",
@@ -197,8 +247,9 @@ export const ja_jp_app = {
     update_available_tooltip: "更新の確認画面を開く",
   },
   agent_input: {
+    import_sources:
+      "まず、以下のパスから翻訳可能な内容を識別し、適切な形式でプロジェクトに追加してください：",
     steps_intro: "次の手順を順番に実行してください：",
-    steps_intro_after_instruction: "その後、次の手順を順番に実行してください：",
     path_placeholder: "[ここにファイルパスを入力するか、ファイルをドラッグしてください]",
     steps: {
       glossary: "用語を抽出",
@@ -212,7 +263,7 @@ export const ja_jp_app = {
     confirmation: {
       agent_description:
         "このプロジェクトには AGENT による書き戻しが必要なアセットがあります。直接エクスポートでは対象外になります …",
-      description: "現在利用可能な翻訳成果物をエクスポートしますか？",
+      description: "現在利用可能な翻訳成果物をエクスポートしますか …?",
       checking: "プロジェクトのファイルと校正警告を確認中 …",
       check_failed:
         "ファイルまたは校正警告の確認に失敗しました。再確認するか、AGENT に処理を任せてください …",
@@ -268,6 +319,10 @@ export const ja_jp_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
+    package_source: {
+      official: "ネットワークの判定結果に基づき、npm と uv は公式レジストリを使用します …",
+      mirror: "ネットワークの判定結果に基づき、npm と uv は中国のミラーを使用します …",
+    },
     default_preset_loaded: "既定のプリセットを自動で読み込みました：{NAMES} …",
     system_closed_dropped: "ログシステムは終了しています。新しいログを破棄しました：{MESSAGE}",
     provider: "プロバイダー",
@@ -287,8 +342,8 @@ export const ja_jp_app = {
     request_failed: "リクエストに失敗しました：{ERROR} …",
     request_key_failed: "リクエスト失敗 - Key {KEY}：{ERROR}",
     request_timeout: "ネットワークリクエストがタイムアウトしました",
-    request_retry_exhausted: "モデルが {COUNT} 回連続で応答しなかったため、タスクを終了しました …",
-    agent_retry: "Agent リクエストで一時的なエラーが発生しました。再試行中（{ATTEMPT}/{LIMIT}）…",
+    request_retry_exhausted:
+      "ネットワーク応答のないまま {COUNT} 回再試行したため、リクエストを終了しました",
     batch_translation_ended: "一括翻訳タスクが終了しました …",
     batch_request_ended: "一括リクエストタスクが終了しました …",
     api_test_key: "テスト中のキー：",

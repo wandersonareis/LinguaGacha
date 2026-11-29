@@ -83,7 +83,9 @@ export class PluginHost {
       });
     }
     this.plugin = plugin as PluginModule;
-    this.options.log?.(`plugin ${this.options.manifest.id}@${this.options.manifest.version} loaded`);
+    this.options.log?.(
+      `plugin ${this.options.manifest.id}@${this.options.manifest.version} loaded`,
+    );
   }
 
   /** 每个请求独立结算，失败只影响当前文件。 */

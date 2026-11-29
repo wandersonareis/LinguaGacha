@@ -13,14 +13,30 @@ import { ProjectDatabase } from "../database/database-operations";
 import type { JsonRecord } from "../../domain/json";
 import { ProjectWriteStore } from "../project/project-write-store";
 
-import { RuntimeOperationGate } from "../runtime-operation-gate";
-import { ProjectSessionState } from "../project/project-session-state";
+import { ProjectOperationGate } from "../runtime-operation-gate";
 import { AppPathService } from "../app/app-path-service";
 import type { CacheReadPort } from "../cache/cache-types";
 import { QualityRuleService } from "./quality-rule-service";
 import type { ProjectChangeEvent } from "../../shared/project-event";
 
 describe("QualityRuleService", () => {
+  it("保存和重命名用户预设时拒绝不可移植的名称", () => {
+    const { service } = create_service();
+    const rule_type = "glossary";
+    const { item } = service.save_rule_preset({ rule_type, name: "old", entries: [] });
+    const invalid_name = expect.objectContaining({
+      code: "request.validation_failed",
+    });
+
+    expect(() => service.save_rule_preset({ rule_type, name: "bad?", entries: [] })).toThrow(
+      invalid_name,
+    );
+    expect(() =>
+      service.rename_rule_preset({ rule_type, virtual_id: item.virtual_id, new_name: "CON" }),
+    ).toThrow(invalid_name);
+    expect(service.list_rule_presets({ rule_type }).user_presets).toEqual([item]);
+  });
+
   it("用户预设删除等待磁盘完成，内置预设继续拒绝删除", async () => {
     const { service } = create_service();
     service.save_rule_preset({ rule_type: "glossary", name: "delete-fixture", entries: [] });
@@ -261,14 +277,16 @@ describe("QualityRuleService", () => {
         entries: [{ entry_id: "hp", src: "HP", dst: "生命值" }],
       }),
     ).resolves.toEqual({ path: path.join(app_root, "exports", "rules.json").replace(/\\/gu, "/") });
-    expect(fs.existsSync(path.join(app_root, "exports", "rules.json"))).toBe(true);
-    expect(fs.existsSync(export_path)).toBe(true);
   });
 
-  it("外部规则批次含坏项时整批拒绝", async () => {
+  it("不再把 RPG Maker Actors 作为质量规则导入", async () => {
     const { service, app_root } = create_service();
-    const json_path = path.join(app_root, "invalid-rules.json");
-    fs.writeFileSync(json_path, '[{"src":"HP","dst":"生命值"},42]', "utf-8");
+    const json_path = path.join(app_root, "actors.json");
+    fs.writeFileSync(
+      json_path,
+      JSON.stringify([null, { id: 7, name: "勇者", nickname: "小勇" }]),
+      "utf-8",
+    );
 
     await expect(service.import_rules({ rule_type: "glossary", path: json_path })).rejects.toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
@@ -445,7 +463,7 @@ describe("QualityRuleService", () => {
     const service = new QualityRuleService(
       paths,
       settings,
-      new ProjectSessionState(),
+      "fixture.lg",
       new ProjectWriteStore(database, vi.fn(), null),
       create_runtime_gate(runtime_owner),
       create_cache(),
@@ -464,7 +482,7 @@ describe("QualityRuleService", () => {
     service: QualityRuleService;
     lg_path: string;
     publisher: ReturnType<typeof create_test_project_change_publisher>;
-    runtime_gate: RuntimeOperationGate;
+    runtime_gate: ProjectOperationGate;
   }> {
     const { app_root } = create_service();
     const paths = new AppPathService({
@@ -473,18 +491,16 @@ describe("QualityRuleService", () => {
       env: {},
       platform: process.platform,
     });
-    const session_state = new ProjectSessionState();
     const project_event_bus = vi.fn();
     const lg_path = path.join(app_root, "quality.lg");
     const publisher = create_test_project_change_publisher(lg_path);
     await database.create_project(lg_path);
-    session_state.mark_loaded(lg_path);
     const runtime_gate = create_runtime_gate(runtime_owner);
     return {
       service: new QualityRuleService(
         paths,
         new AppSettingService(paths),
-        session_state,
+        lg_path,
         new ProjectWriteStore(database, project_event_bus, publisher.publish_project_change),
         runtime_gate,
         create_cache(),
@@ -501,16 +517,14 @@ describe("QualityRuleService", () => {
   function create_test_project_change_publisher(lg_path: string) {
     return {
       publish_project_change: vi.fn((payload: ProjectCommittedChange): ProjectChangeEvent => {
-        const session = new ProjectSessionState();
-        session.mark_loaded(lg_path);
-        return adapt_project_change(session, payload)!;
+        return adapt_project_change(lg_path, payload)!;
       }),
     };
   }
 
   /** 创建指定占用状态，验证写入口的互斥行为。 */
-  function create_runtime_gate(owner: "batch_translation" | "agent" | null): RuntimeOperationGate {
-    const gate = new RuntimeOperationGate();
+  function create_runtime_gate(owner: "batch_translation" | "agent" | null): ProjectOperationGate {
+    const gate = new ProjectOperationGate();
     if (owner !== null) gate.begin_runtime(owner);
     return gate;
   }

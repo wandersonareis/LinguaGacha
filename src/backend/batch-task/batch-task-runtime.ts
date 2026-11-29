@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
+import { create_batch_task_snapshot, EMPTY_BATCH_TASK_USAGE } from "../../domain/batch-task";
+import type { BatchTranslationOperation } from "../../domain/batch-translation";
 import type {
-  BatchTaskConfig,
+  BatchTranslationCompletion,
+  BatchTaskActivity,
+  BatchTaskEndpoint,
+  BatchTaskUsage,
   BatchTaskKind,
+  BatchTaskListSnapshot,
   BatchTaskProgress,
   BatchTaskRequestState,
   BatchTaskResult,
@@ -9,8 +15,7 @@ import type {
   BatchTaskSnapshotListener,
   BatchTaskStopSource,
 } from "../../domain/batch-task";
-import type { ProjectSessionState } from "../project/project-session-state";
-import type { RuntimeLease, RuntimeOperationGate } from "../runtime-operation-gate";
+import type { RuntimeLease, ProjectOperationGate } from "../runtime-operation-gate";
 import { AppError } from "../../shared/error";
 
 export const BATCH_TASK_REQUEST_STATE_PUBLISH_INTERVAL_MS = 500;
@@ -24,7 +29,11 @@ type ActiveRun = {
   controller: AbortController;
   lease: RuntimeLease | null;
   detach_parent: () => void;
-  previous: BatchTaskSnapshot; // 受理发布失败时恢复前一轮展示。
+  snapshot: BatchTaskSnapshot;
+  finishing: boolean;
+  request_state_timer: ReturnType<typeof setTimeout> | undefined;
+  request_state_flush: Promise<void>;
+  errors: Set<unknown>; // 同一发布错误也可能沿 runner 抛出。
   ready: Promise<void>; // 首次发布完成后才允许执行请求。
   attached: boolean; // 关闭时接管尚未交给 runner 的预约。
   stop_source?: BatchTaskStopSource;
@@ -44,51 +53,18 @@ export class BatchTaskCompletionError extends Error {
 }
 /** 只拥有批次生命周期。业务层负责提交和结果文件收尾。 */
 export class BatchTaskRuntime {
-  private snapshot: BatchTaskSnapshot = {
-    revision: 0,
-    run_id: null,
-    project_path: "",
-    kind: null,
-    source: null,
-    status: "idle",
-    stop_source: null,
-    config: null,
-    progress: null,
-    request_in_flight_count: 0,
-    request_recovery: null,
-  };
-  private active_run: ActiveRun | null = null;
+  private readonly active_runs = new Map<string, ActiveRun>();
+  private activity: BatchTaskActivity | null = null; // 记录先结束的并行批次用量，活跃批次在构造快照时合计。
+  private last_translation: BatchTranslationCompletion | null = null;
+  private revision = 0;
   private disposed = false;
   private readonly listeners = new Set<BatchTaskSnapshotListener>();
   private readonly completions = new Set<Promise<BatchTaskResult>>(); // 租约释放回调可同步启动下一批次，关闭仍等待全部完成链。
-  private request_state_timer: ReturnType<typeof setTimeout> | null = null;
-  private request_state_flush: Promise<void> = Promise.resolve();
-  private readonly publication_errors: unknown[] = [];
-  private readonly unsubscribe_session: () => void;
-  /** 绑定工程切换，确保旧工程的任务展示随会话失效。 */
+  /** 一个打开周期共用同一工程门禁和快照版本。 */
   public constructor(
-    private readonly session: ProjectSessionState,
-    private readonly gate: RuntimeOperationGate,
-  ) {
-    this.unsubscribe_session = session.subscribe_change(async () => {
-      if (this.disposed) return;
-      if (this.active_run !== null) throw new AppError("runtime.internal_invariant");
-      this.snapshot = {
-        ...this.snapshot,
-        run_id: null,
-        project_path: session.snapshot().projectPath,
-        kind: null,
-        source: null,
-        status: "idle",
-        stop_source: null,
-        config: null,
-        progress: null,
-        request_in_flight_count: 0,
-        request_recovery: null,
-      };
-      await this.publish_snapshot();
-    });
-  }
+    private readonly project_path: string,
+    private readonly gate: ProjectOperationGate,
+  ) {}
   /** 订阅者的异步工作属于终态发布屏障。 */
   public subscribe(listener: BatchTaskSnapshotListener): () => void {
     this.listeners.add(listener);
@@ -97,34 +73,68 @@ export class BatchTaskRuntime {
     };
   }
   /** 复制公开快照，隔离订阅者和调用方持有的引用。 */
-  public build_snapshot(): BatchTaskSnapshot {
-    return structuredClone(this.snapshot);
+  public build_snapshot(): BatchTaskListSnapshot {
+    return structuredClone(this.read_snapshot());
   }
-  /** 独立翻译取得全局租约后预约批次。 */
-  public begin_standalone(): BatchTaskRunHandle {
+
+  /** 活跃批次贡献当前用量，已收尾批次的用量保留到本轮结束。 */
+  private read_snapshot(): BatchTaskListSnapshot {
+    const tasks = [...this.active_runs.values()].map((run) => run.snapshot);
+    const activity = this.activity;
+    return {
+      revision: this.revision,
+      project_path: this.project_path,
+      activity:
+        activity === null
+          ? null
+          : {
+              ...activity,
+              usage: tasks.reduce((usage, task) => add_usage(usage, task.progress), activity.usage),
+            },
+      tasks,
+      last_translation: this.last_translation,
+    };
+  }
+
+  /** 独立翻译取得工程翻译租约后预约批次。 */
+  public begin_standalone(operation: BatchTranslationOperation = "translate"): BatchTaskRunHandle {
     this.assert_available();
-    return this.reserve("standalone", "translation", this.gate.begin_runtime("batch_translation"));
+    return this.reserve(
+      "standalone",
+      "translation",
+      this.gate.begin_runtime("batch_translation"),
+      operation,
+    );
   }
-  /** 借用当前 Agent 租约，父回合保留释放责任。 */
+  /** Agent 翻译与独立翻译争用同一工程租约，通用请求沿用父 Agent 租约。 */
   public begin_under_agent(
     lease: RuntimeLease,
     signal: AbortSignal,
     kind: BatchTaskKind,
+    operation: BatchTranslationOperation = "translate",
   ): BatchTaskRunHandle {
     this.assert_available();
-    this.gate.assert_current_runtime(lease, "agent");
-    return this.reserve("agent", kind, null, signal);
+    this.gate.assert_agent_runtime(lease);
+    const translation =
+      kind === "translation" ? this.gate.begin_runtime("batch_translation") : null;
+    return this.reserve(
+      "agent",
+      kind,
+      translation,
+      kind === "translation" ? operation : undefined,
+      signal,
+    );
   }
-  /** 预约前检查关闭状态与单批次互斥。 */
+  /** 预约前检查关闭状态。 */
   private assert_available(): void {
     if (this.disposed) throw new AppError("runtime.disposed");
-    if (this.active_run !== null) throw new AppError("runtime.busy");
   }
   /** 同步登记取消和完成句柄，再异步发布受理快照。 */
   private reserve(
     source: "standalone" | "agent",
     kind: BatchTaskKind,
     lease: RuntimeLease | null,
+    operation: BatchTranslationOperation | undefined,
     parent?: AbortSignal,
   ): BatchTaskRunHandle {
     const controller = new AbortController();
@@ -146,25 +156,24 @@ export class BatchTaskRuntime {
       lease,
       resolve,
       reject,
-      previous: this.snapshot,
+      snapshot: {
+        ...create_batch_task_snapshot(handle.run_id, kind, source),
+        ...(operation === undefined ? {} : { translation: { operation, pending_item_ids: [] } }),
+      },
+      finishing: false,
+      request_state_timer: undefined,
+      request_state_flush: Promise.resolve(),
+      errors: new Set(),
       detach_parent: () => parent?.removeEventListener("abort", abort),
       ready: Promise.resolve(),
       attached: false,
     };
-    this.active_run = run;
-    this.snapshot = {
-      ...this.snapshot,
-      run_id: handle.run_id,
-      project_path: this.session.snapshot().projectPath,
-      kind,
-      source,
-      status: "requested",
-      config: null,
-      progress: null,
-      stop_source: null,
-      request_in_flight_count: 0,
-      request_recovery: null,
+    this.activity ??= {
+      id: handle.run_id,
+      start_time: Date.now() / 1000,
+      usage: EMPTY_BATCH_TASK_USAGE,
     };
+    this.active_runs.set(handle.run_id, run);
     parent?.addEventListener("abort", abort, { once: true });
     if (parent?.aborted) abort();
     this.completions.add(completion);
@@ -172,26 +181,18 @@ export class BatchTaskRuntime {
       () => this.completions.delete(completion),
       () => this.completions.delete(completion),
     );
-    run.ready = this.publish_snapshot();
+    run.ready = this.publish_snapshot([run]);
     void run.ready.catch(() => undefined); // 原始拒绝由唯一完成链消费。
     return handle;
-  }
-  /** 按运行身份拒绝旧批次的迟到更新。 */
-  public is_current(run_id: string): boolean {
-    return this.active_run?.handle.run_id === run_id;
-  }
-  /** 固定本轮展示配置，后续设置修改不改变已运行任务。 */
-  public async publish_config(handle: BatchTaskRunHandle, config: BatchTaskConfig): Promise<void> {
-    if (!this.is_current(handle.run_id)) return;
-    this.snapshot = { ...this.snapshot, config: { ...config } };
-    await this.publish_snapshot();
   }
   /** 只发布已结算计数，并将发布失败并入完成链。 */
   public async publish_progress(
     handle: BatchTaskRunHandle,
     progress: BatchTaskProgress,
+    pending_item_ids?: readonly number[],
   ): Promise<void> {
-    if (!this.is_current(handle.run_id)) return;
+    const run = this.active_runs.get(handle.run_id);
+    if (run === undefined || run.finishing) return;
     if (
       progress.total < 0 ||
       progress.succeeded < 0 ||
@@ -199,46 +200,47 @@ export class BatchTaskRuntime {
       progress.succeeded + progress.failed > progress.total
     )
       throw new AppError("runtime.internal_invariant");
-    this.clear_request_state_timer();
-    this.snapshot = { ...this.snapshot, progress: { ...progress } };
-    try {
-      await this.publish_snapshot();
-    } catch (error) {
-      this.publication_errors.push(error);
-      throw error;
-    }
+    this.clear_request_state_timer(run);
+    run.snapshot = {
+      ...run.snapshot,
+      progress: { ...progress },
+      ...(run.snapshot.translation !== undefined && pending_item_ids !== undefined
+        ? { translation: { ...run.snapshot.translation, pending_item_ids: [...pending_item_ids] } }
+        : {}),
+    };
+    await this.publish_runs([run]);
   }
-  /** 取消优先于运行状态，停止请求的发布错误同样进入完成链。 */
-  public async publish_status(
-    handle: BatchTaskRunHandle,
-    status: "running" | "stopping",
-  ): Promise<void> {
-    if (!this.is_current(handle.run_id)) return;
-    this.snapshot = { ...this.snapshot, status: handle.signal.aborted ? "stopping" : status };
-    try {
-      await this.publish_snapshot();
-    } catch (error) {
-      this.publication_errors.push(error);
-      throw error;
-    }
+  /** 尊重准备期间收到的停止请求。 */
+  public async publish_running(handle: BatchTaskRunHandle): Promise<void> {
+    const run = this.active_runs.get(handle.run_id);
+    if (run === undefined || run.finishing) return;
+    run.snapshot = {
+      ...run.snapshot,
+      status: handle.signal.aborted ? "stopping" : "running",
+    };
+    await this.publish_runs([run]);
   }
-  /** 确认时固定的运行身份只允许停止对应批次。 */
-  public async request_stop(run_id: string): Promise<boolean> {
-    const run = this.active_run;
-    if (!run || run.handle.run_id !== run_id || !this.cancel_run(run, "user")) return false;
-    await this.publish_status(run.handle, "stopping");
+  /** 一次受理确认时锁定的批次，随后发布同一份停止快照。 */
+  public async request_stop(run_ids: readonly string[]): Promise<boolean> {
+    const stopped: ActiveRun[] = [];
+    for (const run_id of run_ids) {
+      const run = this.active_runs.get(run_id);
+      if (run && this.cancel_run(run, "user")) stopped.push(run);
+    }
+    if (stopped.length === 0) return false;
+    await this.publish_runs(stopped);
     return true;
   }
   /** 首次取消决定来源。所有取消入口都尊重已结算的终态。 */
   private cancel_run(run: ActiveRun, source: BatchTaskStopSource): boolean {
-    if (
-      !this.is_current(run.handle.run_id) ||
-      run.stop_source !== undefined ||
-      !["requested", "running", "stopping"].includes(this.snapshot.status)
-    )
-      return false;
+    if (run.stop_source !== undefined || run.finishing) return false;
     run.stop_source = source;
-    this.snapshot = { ...this.snapshot, stop_source: source, request_recovery: null };
+    run.snapshot = {
+      ...run.snapshot,
+      status: "stopping",
+      stop_source: source,
+      request_recovery: null,
+    };
     run.controller.abort();
     return true;
   }
@@ -248,7 +250,7 @@ export class BatchTaskRuntime {
     runner: () => Promise<"done" | "stopped" | "error">,
     finalize?: (result: BatchTaskResult) => Promise<void>,
   ): Promise<void> {
-    const run = this.active_run;
+    const run = this.active_runs.get(handle.run_id);
     if (run?.handle !== handle || run.attached) throw new AppError("runtime.internal_invariant");
     run.attached = true;
     void this.complete_run(run, runner, finalize);
@@ -264,7 +266,7 @@ export class BatchTaskRuntime {
     runner: () => Promise<"done" | "stopped" | "error">,
     finalize?: (result: BatchTaskResult) => Promise<void>,
   ): Promise<void> {
-    const errors: unknown[] = [];
+    const errors = run.errors;
     let started = false;
     let status: BatchTaskResult["status"] = "error";
     let progress: BatchTaskProgress | null = null; // 释放租约可能同步启动下一批次，回执先固定本轮事实。
@@ -273,81 +275,82 @@ export class BatchTaskRuntime {
       started = true;
       status = await runner();
     } catch (error) {
-      errors.push(error);
+      errors.add(error);
     }
     try {
-      if (this.request_state_timer !== null) {
-        this.clear_request_state_timer();
-        try {
-          await this.publish_snapshot();
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-      await this.request_state_flush;
-      errors.push(...this.publication_errors.splice(0));
-      if (!started) this.snapshot = { ...run.previous, revision: this.snapshot.revision };
-      else {
+      // 终态会清空请求压力，只等待已经开始的发布。
+      this.clear_request_state_timer(run);
+      await run.request_state_flush;
+      run.finishing = true;
+      if (started) {
         status =
-          errors.length > 0 || status === "error"
+          errors.size > 0 || status === "error"
             ? "error"
             : run.stop_source === undefined
               ? status
               : "stopped";
-        const current_progress = this.snapshot.progress;
-        this.snapshot = {
-          ...this.snapshot,
+        progress = run.snapshot.progress;
+        if (progress !== null)
+          progress = { ...progress, time: Math.max(0, Date.now() / 1000 - progress.start_time) };
+        try {
+          if (finalize !== undefined)
+            await finalize({
+              run_id: run.handle.run_id,
+              status,
+              ...(run.stop_source === undefined ? {} : { stop_source: run.stop_source }),
+              progress,
+            });
+        } catch (error) {
+          errors.add(error);
+          status = "error";
+        }
+        run.snapshot = {
+          ...run.snapshot,
           status,
           stop_source: run.stop_source ?? null,
-          progress:
-            current_progress === null
-              ? null
-              : {
-                  ...current_progress,
-                  time: Math.max(0, Date.now() / 1000 - current_progress.start_time),
-                },
+          progress,
           request_in_flight_count: 0,
           request_recovery: null,
+          ...(run.snapshot.translation === undefined
+            ? {}
+            : {
+                translation: { ...run.snapshot.translation, pending_item_ids: [] },
+              }),
         };
+        this.remember_translation(run, status);
       }
-      progress = this.snapshot.progress;
-      try {
-        if (finalize !== undefined)
-          await finalize({
-            run_id: run.handle.run_id,
-            status,
-            ...(run.stop_source === undefined ? {} : { stop_source: run.stop_source }),
-            progress,
-          });
-      } catch (error) {
-        errors.push(error);
-        this.snapshot = { ...this.snapshot, status: "error" };
-      }
-      await this.publish_snapshot();
+      this.remove_run(run);
+      await this.publish_snapshot([run]);
     } catch (error) {
-      errors.push(error);
+      errors.add(error);
     } finally {
-      this.active_run = null;
+      this.remove_run(run);
       run.detach_parent();
       try {
         if (run.lease !== null) this.gate.finish_runtime(run.lease);
       } catch (error) {
-        errors.push(error);
+        errors.add(error);
       }
     }
     const result: BatchTaskResult = Object.freeze({
       run_id: run.handle.run_id,
-      status: errors.length > 0 ? "error" : status,
+      status: errors.size > 0 ? "error" : status,
       ...(run.stop_source === undefined ? {} : { stop_source: run.stop_source }),
       progress,
     });
-    if (errors.length > 0) {
-      if (started && this.snapshot.run_id === run.handle.run_id)
-        this.snapshot = { ...this.snapshot, status: "error" };
+    if (errors.size > 0) {
+      if (started) {
+        run.snapshot = { ...run.snapshot, status: "error" };
+        if (this.last_translation?.run_id === run.handle.run_id) {
+          this.remember_translation(run, "error");
+          this.revision += 1; // 补读终态时能接收修正后的回执。
+        }
+      }
+      const first = errors.values().next().value;
       const cause =
-        errors.length === 1
-          ? errors[0]
-          : new AggregateError(errors, "Batch task completion failed.", { cause: errors[0] });
+        errors.size === 1
+          ? first
+          : new AggregateError(errors, "Batch task completion failed.", { cause: first });
       run.reject(
         started || run.stop_source !== undefined
           ? new BatchTaskCompletionError(result, cause)
@@ -355,41 +358,97 @@ export class BatchTaskRuntime {
       );
     } else run.resolve(result);
   }
+  /** 批次离开后，其已结算用量继续计入尚未完成的本轮。 */
+  private remove_run(run: ActiveRun): void {
+    const activity = this.activity;
+    if (!this.active_runs.delete(run.handle.run_id) || activity === null) return;
+    this.activity =
+      this.active_runs.size === 0
+        ? null
+        : {
+            ...activity,
+            usage: add_usage(activity.usage, run.snapshot.progress),
+          };
+  }
+
+  /** 独立翻译回执供当前工程会话交接通知与导出。 */
+  private remember_translation(run: ActiveRun, status: BatchTaskResult["status"]): void {
+    const { translation, source, run_id, progress } = run.snapshot;
+    if (source === "standalone" && translation !== undefined) {
+      this.last_translation = {
+        run_id,
+        operation: translation.operation,
+        status,
+        failed: progress?.failed ?? 0,
+      };
+    }
+  }
+  /** 本轮实际请求首次出现或发生变化时，经同一请求状态窗口发布接入点。 */
+  public update_endpoint(handle: BatchTaskRunHandle, endpoint: BatchTaskEndpoint): void {
+    const run = this.active_runs.get(handle.run_id);
+    if (run === undefined || run.finishing) return;
+    const previous = run.snapshot.endpoint;
+    if (
+      previous?.id === endpoint.id &&
+      previous.model_id === endpoint.model_id &&
+      previous.thinking_level === endpoint.thinking_level
+    )
+      return;
+    run.snapshot = { ...run.snapshot, endpoint: { ...endpoint } };
+    this.schedule_request_snapshot(run);
+  }
+
   /** 请求状态按窗口合并，取消后清空恢复提示。 */
   public update_request_state(handle: BatchTaskRunHandle, state: BatchTaskRequestState): void {
-    if (!this.is_current(handle.run_id)) return;
-    this.snapshot = {
-      ...this.snapshot,
+    const run = this.active_runs.get(handle.run_id);
+    if (run === undefined || run.finishing) return;
+    run.snapshot = {
+      ...run.snapshot,
       ...state,
       request_recovery:
         handle.signal.aborted || state.request_recovery === null
           ? null
           : { ...state.request_recovery },
     };
-    if (this.request_state_timer !== null) return;
-    this.request_state_timer = setTimeout(() => {
-      this.request_state_timer = null;
-      this.request_state_flush = this.request_state_flush
-        .then(async () => {
-          if (this.is_current(handle.run_id)) await this.publish_snapshot();
-        })
-        .catch((error) => {
-          this.publication_errors.push(error);
-        });
+    this.schedule_request_snapshot(run);
+  }
+
+  /** 一个窗口内只保留最新的请求压力和接入点。 */
+  private schedule_request_snapshot(run: ActiveRun): void {
+    if (run.request_state_timer !== undefined) return;
+    run.request_state_timer = setTimeout(() => {
+      run.request_state_timer = undefined;
+      run.request_state_flush = run.request_state_flush
+        .then(() => this.publish_runs([run]))
+        .catch(() => undefined); // publish_runs 已把原错误交给完成链。
     }, BATCH_TASK_REQUEST_STATE_PUBLISH_INTERVAL_MS);
   }
-  /** 撤下定时发布，收尾路径负责冲刷最后一次状态。 */
-  private clear_request_state_timer(): void {
-    if (this.request_state_timer !== null) clearTimeout(this.request_state_timer);
-    this.request_state_timer = null;
+  /** 进度发布或批次收尾已覆盖待发的请求压力。 */
+  private clear_request_state_timer(run: ActiveRun): void {
+    if (run.request_state_timer !== undefined) clearTimeout(run.request_state_timer);
+    run.request_state_timer = undefined;
+  }
+  /** 停止和定时发布可能脱离 runner 调用栈，失败统一汇入批次完成链。 */
+  private async publish_runs(runs: readonly ActiveRun[]): Promise<void> {
+    try {
+      await this.publish_snapshot(runs);
+    } catch (error) {
+      for (const run of runs) run.errors.add(error);
+      throw error;
+    }
   }
   /** 推进修订并等待所有订阅者，保留各自的发布异常。 */
-  private async publish_snapshot(): Promise<void> {
-    this.snapshot = { ...this.snapshot, revision: this.snapshot.revision + 1 };
-    const snapshot = this.build_snapshot();
+  private async publish_snapshot(runs: readonly ActiveRun[]): Promise<void> {
+    this.revision += 1;
+    const { snapshot, changes } = structuredClone({
+      snapshot: this.read_snapshot(),
+      changes: runs.map((run) => run.snapshot), // 终态已离开活跃列表，CLI 仍需读取最后一帧。
+    });
+    // 受理方先取得句柄，订阅者随后观察状态。
+    await Promise.resolve();
     const results = await Promise.allSettled(
       [...this.listeners].map(async (listener) => {
-        await listener(snapshot);
+        await listener(snapshot, changes);
       }),
     );
     const errors = results
@@ -400,12 +459,10 @@ export class BatchTaskRuntime {
         ? errors[0]
         : new AggregateError(errors, "Batch task snapshot publication failed.");
   }
-  /** 停止受理，取消当前批次并等待已登记的完成链。 */
+  /** 停止受理，取消所有活跃批次并等待已登记的完成链。 */
   public async dispose(): Promise<void> {
     this.disposed = true;
-    this.unsubscribe_session();
-    const run = this.active_run;
-    if (run !== null) {
+    for (const run of this.active_runs.values()) {
       this.cancel_run(run, "shutdown");
       if (!run.attached) {
         run.attached = true;
@@ -413,7 +470,16 @@ export class BatchTaskRuntime {
       }
     }
     await Promise.allSettled(this.completions);
-    this.clear_request_state_timer();
     this.listeners.clear();
   }
+}
+
+/** 准备阶段尚无已结算用量。 */
+function add_usage(total: BatchTaskUsage, usage: BatchTaskUsage | null): BatchTaskUsage {
+  if (usage === null) return total;
+  return {
+    input_tokens: total.input_tokens + usage.input_tokens,
+    reasoning_tokens: total.reasoning_tokens + usage.reasoning_tokens,
+    output_tokens: total.output_tokens + usage.output_tokens,
+  };
 }

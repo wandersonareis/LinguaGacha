@@ -1,5 +1,4 @@
 export const en_us_agent_page = {
-  project_required: "Please create or open a project file first …",
   document: {
     conversation: "Conversation",
     open: "Open",
@@ -20,9 +19,8 @@ export const en_us_agent_page = {
     translation_description:
       "Model used for batch translation. The main model decides when to use it.",
     media_description:
-      "Model used for audio and video recognition. The main model decides when to use it.\n<emphasis>Please note that most models do not support audio and video input. gemini and doubao-seed-lite are recommended.</emphasis>",
+      "Model used for audio and video. The main model decides when to use it.\n<emphasis>Most models don't support audio or video input, so try gemini or doubao-seed-lite.</emphasis>",
     follow: "Follow main model",
-    follow_translation: "Follow translation model",
   },
   title: "AGENT",
   thinking: "Thinking",
@@ -52,11 +50,10 @@ export const en_us_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "Drag in files or folders and translate with one click …!",
     placeholder: "Describe a task, or type @ to select a skill or instruction …",
+    empty_project_placeholder: "Drop the files or folders you want to translate here …",
     edit_assistant_placeholder: "Edit the model response …",
     newline: "New line",
-    drop_files: "Release to add files",
   },
   mention: {
     files: {
@@ -116,9 +113,6 @@ export const en_us_agent_page = {
     tooltip: "Write permission approval mode",
     title: "Writing project data",
     summary: {
-      mass_change: "Mass write detected. Please confirm.",
-      mass_items: "Items in batch: {count}",
-      same_dst: "Same translation: {count}",
       files: "{count} files",
       items: "Entry data: {count} entries",
       glossary: "{count} glossary rules",
@@ -129,29 +123,28 @@ export const en_us_agent_page = {
       prompts: "{count} custom prompts",
     },
     preview: {
-      cumulative: "This round: {count} entries · same translation: {same}",
-      top_dst: 'Same translation: {count} → "{text}"',
-      stats: "{total} entries · {distinct} distinct values · {files} files",
-      noop: "{count} unchanged",
-      empty: "{count} empty",
-      file_list: "Files: {files}",
-      show_sample: "Show sample ({shown} of {total})",
-      hide_sample: "Hide sample",
-      sample_id: "ID",
-      sample_file: "File",
-      sample_before: "Before",
-      sample_after: "After",
-      empty_value: "(empty)",
+      title: "Write preview",
+      total: "{COUNT} actual changes",
+      files: "{COUNT} files affected",
+      distinct: "{COUNT} distinct translations",
+      noop: "{COUNT} unchanged",
+      empty: "{COUNT} empty translations",
+      top: "Most repeated: {TEXT} ({COUNT} times)",
+      truncated: "Showing the first {COUNT} entries",
+    },
+    cumulative: {
+      title: "Cumulative writes this round",
+      total: "{COUNT} entries written this round",
+      same: "One translation appears {COUNT} times",
+      warning: "This is a mass write. Confirm that the translations are intentional.",
     },
     reject: "Reject",
     allow_once: "Allow this write",
   },
   decision: {
-    paused_remaining: "Paused · {time} remaining",
     remaining: "{time} remaining",
     custom: "Custom",
     custom_placeholder: "Enter a custom answer …",
-    cancel: "Cancel question",
   },
   compaction: {
     running: "Compacting context",
@@ -166,7 +159,6 @@ export const en_us_agent_page = {
     send: "Send",
     stop: "Stop",
     applying: "Applying project changes; this cannot be stopped until completion",
-    new_task: "New task",
     add_file: "Files",
     common_instructions: "Instructions",
     continue: "Continue",
@@ -190,7 +182,6 @@ export const en_us_agent_page = {
   },
   confirm: {
     fork: "Create a new conversation by forking from this response?",
-    new_task: "Confirm starting a new conversation task …?",
     thinking_off:
       "AGENT task intelligence will be significantly reduced when model thinking is disabled. Confirm continuing …?",
   },
@@ -223,7 +214,6 @@ export const en_us_agent_page = {
     continue: "The task could not continue. Try again …",
     queue_send: "The message could not be sent now. It remains queued …",
     stop: "The task could not be stopped. Try again …",
-    reset: "A new task could not be created. Try again …",
     approval_mode: "The write request approval mode could not be updated. Try again …",
     compact: "The context could not be compacted. Try again …",
   },
@@ -231,5 +221,12 @@ export const en_us_agent_page = {
     restoring: "Restoring the session",
     runtime_busy: "Another task is running",
     settling: "Finishing the current task",
+  },
+  star_prompt: {
+    action: "✨ Star me! ( •̀ ᗜ •́ )つ✮",
+    description:
+      "Your little star ✨ means a lot to LinguaGacha …!\nIf it felt handy, please light up a Star on the GitHub project page …!",
+    never_remind: "Don't remind again",
+    open_github: "Go to GitHub",
   },
 } as const;

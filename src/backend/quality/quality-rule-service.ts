@@ -16,13 +16,13 @@ import type { CacheReadPort } from "../cache/cache-types";
 import {
   AppPathService,
   find_existing_preset_path,
+  resolve_new_user_preset_file,
   resolve_preset_file,
 } from "../app/app-path-service";
 import { JsonTool } from "../../shared/utils/json-tool";
 import { ProjectWriteStore } from "../project/project-write-store";
 import { require_project_expected_section_revisions } from "../project/project-write-request";
-import { ProjectSessionState } from "../project/project-session-state";
-import type { RuntimeOperationGate } from "../runtime-operation-gate";
+import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteResult } from "../../shared/project-event";
 
 import { QualityRule, type QualityRuleKind, type QualityRuleEntry } from "../../domain/quality";
@@ -49,9 +49,9 @@ export class QualityRuleService {
   public constructor(
     private readonly paths: AppPathService, // 预设目录和路径身份
     private readonly settings: AppSettingService, // 默认预设引用的唯一持久化入口
-    private readonly session_state: ProjectSessionState, // 当前工程身份
+    private readonly project_path: string, // 当前工程身份
     private readonly write_store: ProjectWriteStore, // 工程事实提交
-    private readonly runtime_gate: RuntimeOperationGate, // 用户与 Agent 共用写入互斥
+    private readonly runtime_gate: ProjectOperationGate, // 用户与 Agent 共用写入互斥
     private readonly cache: CacheReadPort, // 工程规则热读快照
     private readonly native_fs: NativeFs = default_native_fs, // 预设与导入导出的磁盘操作
   ) {}
@@ -60,7 +60,7 @@ export class QualityRuleService {
    * 读取单个质量规则切片。
    */
   public query(request: JsonRecord): QualityRuleQueryResponse {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
     const quality_block = this.cache.quality.readBlock();
     return {
@@ -83,7 +83,7 @@ export class QualityRuleService {
   private async update_under_lease(request: JsonRecord): Promise<ProjectWriteResult> {
     this.assert_no_legacy_fields(request, ["expected_revision"]);
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     const has_entries = Object.hasOwn(request, "entries");
     const entries = has_entries
       ? this.normalize_rule_entries(rule_type, request["entries"])
@@ -133,13 +133,14 @@ export class QualityRuleService {
   }
 
   /**
-   * 导出规则到用户选择路径，避免页面处理文件格式细节
+   * 用用户选择的基名导出 JSON 与 XLSX，并返回 JSON 路径。
    */
   public async export_rules(request: JsonRecord): Promise<QualityRuleExportResponse> {
     const file_path = String(request["path"] ?? "");
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
     const entries = this.normalize_rule_entries(rule_type, request["entries"]);
-    const base_path = this.without_extension(file_path);
+    const parsed_path = path.parse(file_path);
+    const base_path = path.join(parsed_path.dir, parsed_path.name);
     await export_quality_rule_entries_to_files(base_path, entries, this.native_fs);
     return { path: `${base_path}.json`.replace(/\\/g, "/") };
   }
@@ -193,9 +194,13 @@ export class QualityRuleService {
    */
   public save_rule_preset(request: JsonRecord): QualityRulePresetSaveResponse {
     const rule = QualityRule.from_json(request["rule_type"]);
-    const name = this.normalize_preset_name(String(request["name"] ?? ""));
+    const { file_path } = resolve_new_user_preset_file(
+      String(request["name"] ?? ""),
+      ".json",
+      this.paths.get_quality_rule_user_preset_dir(rule.preset_directory),
+      this.native_fs,
+    );
     const entries = this.normalize_rule_entries(rule.kind, request["entries"]);
-    const { file_path } = this.resolve_rule_preset_file(rule.preset_directory, `user:${name}.json`);
     const directory = path.dirname(file_path);
     this.native_fs.make_dir(directory);
     const preset_entries = entries.map((entry) => {
@@ -220,13 +225,12 @@ export class QualityRuleService {
     const current = this.resolve_rule_preset_file(rule.preset_directory, id);
     if (current.source !== "user") throw new AppErrors.AppError("request.validation_failed");
     const directory = this.paths.get_quality_rule_user_preset_dir(rule.preset_directory);
-    const next_id = `user:${this.normalize_preset_name(String(request["new_name"] ?? ""))}.json`;
-    const next = resolve_preset_file({
-      virtual_id: next_id,
-      extension: ".json",
-      builtin_directory: directory,
-      user_directory: directory,
-    });
+    const next = resolve_new_user_preset_file(
+      String(request["new_name"] ?? ""),
+      ".json",
+      directory,
+    );
+    const next_id = `user:${next.file_name}`;
     if (id === next_id) return this.preset_change_snapshot(rule.kind);
     const existing_path = find_existing_preset_path(next.file_path, this.native_fs);
     if (
@@ -420,24 +424,5 @@ export class QualityRuleService {
       },
       this.native_fs,
     );
-  }
-
-  /**
-   * 归一预设显示名，保持文件名和 UI 文案一致
-   */
-  private normalize_preset_name(name: string): string {
-    const normalized_name = name.trim().normalize("NFC");
-    if (normalized_name === "") {
-      throw new AppErrors.AppError("request.validation_failed");
-    }
-    return normalized_name;
-  }
-
-  /**
-   * 移除文件扩展名，保持预设显示名生成一致
-   */
-  private without_extension(file_path: string): string {
-    const parsed = path.parse(file_path);
-    return path.join(parsed.dir, parsed.name);
   }
 }

@@ -1,3 +1,4 @@
+import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
 import {
   push_error_toast,
   dismiss_toast,
@@ -16,7 +17,7 @@ import {
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api_fetch } from "@frontend/app/desktop/desktop-api";
+import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import type {
   ProjectWriteOperation,
   ProjectWriteResultPayload,
@@ -29,9 +30,7 @@ import {
 import {
   useDesktopState,
   useProjectChangeSignal,
-  useRuntimeSnapshot,
-  useSyncBatchTranslationSnapshot,
-  useBatchTranslationSnapshot,
+  useBatchTaskSnapshot,
 } from "@frontend/app/state/use-desktop-state";
 import { is_runtime_busy } from "@frontend/app/state/runtime-activity-store";
 
@@ -93,14 +92,16 @@ type ListQueryChange = {
  * 聚合校对页 session 状态、后端 query、写入动作与生命周期，向页面暴露单一公开状态。
  */
 export function useProofreadingPageState(): UseProofreadingPageStateResult {
+  const api_fetch = useProjectFetch();
   const { t } = useI18n();
 
   const { proofreading_lookup_intent, clear_proofreading_lookup_intent } = useAppNavigation();
-  const { project_snapshot, commit_project_write, refresh_batch_translation } = useDesktopState();
-  const project_languages = project_snapshot.languages ?? DEFAULT_PROJECT_LANGUAGE_SETTINGS;
-  const task_snapshot = useBatchTranslationSnapshot();
-  const runtime_snapshot = useRuntimeSnapshot();
-  const sync_task_snapshot = useSyncBatchTranslationSnapshot();
+  const { project_snapshot, commit_project_write } = useDesktopState();
+  const project_languages = project_snapshot.settings ?? DEFAULT_PROJECT_LANGUAGE_SETTINGS;
+  const { tasks } = useBatchTaskSnapshot();
+  const pending_item_ids = tasks.find((task) => task.translation?.operation === "retranslate")
+    ?.translation?.pending_item_ids;
+  const runtime_snapshot = useProjectRuntimeSnapshot();
   const project_change_signal = useProjectChangeSignal();
   const table_ui_state = useProjectSessionTableUiState<
     ProofreadingViewFilterState,
@@ -172,7 +173,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   const filter_panel_request_id_ref = useRef(0);
   const filter_dialog_filters_ref = useRef(filter_dialog_filters);
   const sync_state_ref = useRef<ProofreadingSyncState | null>(null);
-  const proofreading_runtime_client_ref = useRef(createProofreadingApiClient());
+  const proofreading_runtime_client_ref = useRef(createProofreadingApiClient(api_fetch));
   // 记录 AppTable 最新可见范围，delta 刷新优先复用这个窗口。
   const visible_range_ref = useRef<ProofreadingListWindowBounds | null>(null);
   // 保存当前已预取窗口，首屏刷新时没有可见范围也能复用。
@@ -240,11 +241,8 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   }, [visible_items]);
   const readonly = is_runtime_busy(runtime_snapshot);
   const retranslating_row_ids = useMemo(
-    () =>
-      task_snapshot.operation === "retranslate"
-        ? task_snapshot.pending_item_ids.map(build_proofreading_row_id)
-        : [],
-    [task_snapshot.operation, task_snapshot.pending_item_ids],
+    () => pending_item_ids?.map(build_proofreading_row_id) ?? [],
+    [pending_item_ids],
   );
   const invalid_regex_message =
     list_view.invalid_regex_message === null
@@ -398,11 +396,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
               args.preferred_row_id ?? active_row_id_ref.current;
           },
         });
-        try {
-          await refresh_batch_translation();
-        } catch (error) {
-          handle_api_error(error, t("app.feedback.refresh_failed"));
-        }
 
         if (args.success_message_builder !== undefined) {
           // 成功数量只消费后端规范化事实，避免候选目标把部分变化或 no-op 计为已变更。
@@ -422,7 +415,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
         set_is_writing(false);
       }
     },
-    [commit_project_write, handle_api_error, refresh_batch_translation, t],
+    [api_fetch, commit_project_write, handle_api_error, t],
   );
 
   const resolve_preferred_row_id = useCallback(
@@ -495,7 +488,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     dialog_open: dialog_state.open,
     list_revisions,
     read_items_by_row_ids: read_items_by_row_ids_for_batch,
-    sync_task_snapshot,
     run_project_write,
     set_is_writing,
     resolve_preferred_row_id,

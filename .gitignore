@@ -31,6 +31,12 @@ lerna-debug.log*
 __pycache__
 .ruff_cache
 
+# Native
+/native/file-lock/build
+
+# Generated plugins
+/builtin/plugins/
+
 # app
 /log
 /tmp

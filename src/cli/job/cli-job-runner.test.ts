@@ -1,14 +1,16 @@
 import { AppError } from "../../shared/error";
-import { empty_batch_task_snapshot } from "../../shared/batch-task";
-import { empty_batch_task_progress } from "../../domain/batch-task";
+import { create_batch_task_snapshot, empty_batch_task_progress } from "../../domain/batch-task";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BackendServices } from "../../backend/bootstrap/backend-services";
-import type { BatchTaskSnapshot } from "../../domain/batch-task";
+import type {
+  BatchTaskProgress,
+  BatchTaskSnapshot,
+  BatchTaskSnapshotListener,
+} from "../../domain/batch-task";
 import type { CLICommandName, CLICommandOptions, CLICommandResources } from "../cli-parser";
 import { run_cli_job } from "./cli-job-runner";
 import { build_cli_task_input } from "./cli-task-input";
@@ -33,7 +35,7 @@ describe("run_cli_job", () => {
     const harness = create_backend_services_harness();
     const source_operation = { saved_assets: 1, directory_changes: ["game"] };
     harness.create_project_commit.mockResolvedValueOnce({ source_operation });
-    vi.spyOn(harness.backend_services.project.summary, "read_translation_stats").mockReturnValue({
+    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
       projectPath: "test.lg",
       stats: {
         total_items: 0,
@@ -58,7 +60,7 @@ describe("run_cli_job", () => {
   it.each(["GENERIC", "MEDIA", "IMAGE"])("零条目 %s 输入报告排除文件并跳过批量运行", async () => {
     const harness = create_backend_services_harness();
     const paths = create_cli_paths();
-    vi.spyOn(harness.backend_services.project.summary, "read_translation_stats").mockReturnValue({
+    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
       projectPath: "test.lg",
       stats: {
         total_items: 0,
@@ -93,7 +95,7 @@ describe("run_cli_job", () => {
       notify?.();
       return {};
     });
-    vi.spyOn(harness.backend_services.project.summary, "read_translation_stats").mockReturnValue({
+    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
       projectPath: "test.lg",
       stats: {
         total_items: 0,
@@ -126,22 +128,21 @@ describe("run_cli_job", () => {
     expect(harness.generate_files_to_directory).not.toHaveBeenCalled();
 
     await harness.emit_snapshot("running", {
-      total_line: 4,
-      processed_line: 2,
-      failed_line: 1,
+      total: 4,
+      succeeded: 2,
+      failed: 1,
     });
     expect(harness.generate_files_to_directory).not.toHaveBeenCalled();
 
     await harness.emit_snapshot("done", {
-      total_line: 4,
-      processed_line: 3,
-      failed_line: 1,
+      total: 4,
+      succeeded: 3,
+      failed: 1,
     });
     await expect(run_promise).resolves.toBeUndefined();
 
     expect(harness.start_task).toHaveBeenCalledWith({
       operation: "translate",
-      mode: "new",
       scope: { kind: "all" },
     });
     expect(harness.create_project_commit).toHaveBeenCalledWith(
@@ -304,7 +305,7 @@ describe("run_cli_job", () => {
 function create_backend_services_harness(failures: { unloadFailure?: Error } = {}) {
   const events: string[] = [];
   const created_project_paths: string[] = [];
-  const task_listeners = new Set<(snapshot: Readonly<BatchTaskSnapshot>) => void | Promise<void>>();
+  const task_listeners = new Set<BatchTaskSnapshotListener>();
   let started = false;
   let finish!: (result: {
     status: "done" | "idle" | "error";
@@ -337,7 +338,7 @@ function create_backend_services_harness(failures: { unloadFailure?: Error } = {
     fs.writeFileSync(request.path, "临时工程哨兵", "utf-8");
     return {};
   });
-  const apply_task_input = vi.fn(async () => {
+  const apply_task_input = vi.fn(async (_input: unknown) => {
     events.push("apply");
     return { accepted: true, changes: [] };
   });
@@ -363,47 +364,46 @@ function create_backend_services_harness(failures: { unloadFailure?: Error } = {
     };
   });
 
+  const project = {
+    summary: {
+      read_translation_stats: () => ({
+        projectPath: "test.lg",
+        stats: {
+          total_items: 4,
+          completed_count: 0,
+          skipped_count: 0,
+          pending_count: 4,
+          completion_percent: 0,
+        },
+      }),
+    },
+    generation: { generate_files_to_directory },
+    batchTasks: {
+      subscribe: (listener: BatchTaskSnapshotListener) => {
+        events.push("subscribe");
+        task_listeners.add(listener);
+        return () => {
+          events.push("unsubscribe");
+          task_listeners.delete(listener);
+        };
+      },
+    },
+    batchTranslation: {
+      start_current_project: start_task,
+    },
+  };
   return {
+    project,
     backend_services: {
-      app: {
-        settings: {
-          set_transient_overrides,
-        },
-      },
-      project: {
-        summary: {
-          read_translation_stats: () => ({
-            projectPath: "test.lg",
-            stats: {
-              total_items: 4,
-              completed_count: 0,
-              skipped_count: 0,
-              pending_count: 4,
-              completion_percent: 0,
-            },
-          }),
-        },
-        lifecycle: {
-          apply_task_input,
-          create_project_commit,
-          unload_project,
-        },
-      },
-      files: { translationGeneration: { generate_files_to_directory } },
-      batchTasks: {
-        subscribe: (listener: (snapshot: Readonly<BatchTaskSnapshot>) => void | Promise<void>) => {
-          events.push("subscribe");
-          task_listeners.add(listener);
-          return () => {
-            events.push("unsubscribe");
-            task_listeners.delete(listener);
-          };
-        },
-      },
-      batchTranslation: {
-        start_current_project: start_task,
-      },
-    } as unknown as BackendServices,
+      app: { settings: { set_transient_overrides } },
+      projects: { require: () => project },
+      create_project: async (request: { path: string }, notify?: () => void) => ({
+        ...(await create_project_commit(request, notify)),
+        project: { projectId: "fixture" },
+      }),
+      apply_task_input: (_project: typeof project, input: unknown) => apply_task_input(input),
+      close_project: unload_project,
+    } as unknown as import("./cli-job-runner").CLIJobServices,
     apply_task_input,
     created_project_paths,
     create_project_commit,
@@ -417,15 +417,32 @@ function create_backend_services_harness(failures: { unloadFailure?: Error } = {
     unload_project,
     emit_snapshot: async (
       status: BatchTaskSnapshot["status"],
-      progress: Partial<import("../../domain/batch-translation").BatchTranslationRunProgress> = {},
+      progress: Partial<BatchTaskProgress> = {},
     ): Promise<void> => {
       if (!started) {
         throw new Error("任务尚未启动");
       }
       const snapshot = create_task_snapshot(status, progress);
-      await Promise.all([...task_listeners].map(async (listener) => await listener(snapshot)));
-      if (status === "done" || status === "idle" || status === "error")
-        finish({ status, progress: snapshot.progress });
+      await Promise.all(
+        [...task_listeners].map(
+          async (listener) =>
+            await listener(
+              {
+                revision: 1,
+                project_path: "fixture.lg",
+                activity: {
+                  id: "fixture",
+                  start_time: 1,
+                  usage: { input_tokens: 0, reasoning_tokens: 0, output_tokens: 0 },
+                },
+                tasks: [snapshot],
+                last_translation: null,
+              },
+              [snapshot],
+            ),
+        ),
+      );
+      if (status === "done" || status === "error") finish({ status, progress: snapshot.progress });
     },
   };
 }
@@ -446,18 +463,15 @@ async function wait_for_task_start(
 /** 构造独立任务的公开进度快照。 */
 function create_task_snapshot(
   status: BatchTaskSnapshot["status"],
-  progress: Partial<import("../../domain/batch-translation").BatchTranslationRunProgress> = {},
+  progress: Partial<BatchTaskProgress> = {},
 ): BatchTaskSnapshot {
-  const snapshot = empty_batch_task_snapshot();
   return {
-    ...snapshot,
-    revision: 1,
+    ...create_batch_task_snapshot("fixture", "translation", "standalone"),
     status,
-    source: status === "idle" ? null : "standalone",
     progress: {
-      ...empty_batch_task_progress("item", progress.total_line ?? 0),
-      succeeded: progress.processed_line ?? 0,
-      failed: progress.failed_line ?? 0,
+      ...empty_batch_task_progress("item", progress.total ?? 0),
+      succeeded: progress.succeeded ?? 0,
+      failed: progress.failed ?? 0,
     },
   };
 }

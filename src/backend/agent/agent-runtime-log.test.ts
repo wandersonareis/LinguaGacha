@@ -34,17 +34,23 @@ it("图片工具日志只保留来源摘要和媒体类型", () => {
 describe("AgentRuntimeLog", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("run_start 记录本次模型，缺省为 null", () => {
+    const append = vi.fn<(payload: LogAppendPayload) => void>();
+    const log = new AgentRuntimeLog({ append }, "chat-test");
+    log.begin_run("round", "prompt", "gpt-5");
+    log.flush();
+    expect(append.mock.calls[0]?.[0].content).toMatchObject({
+      event: "run_start",
+      model_id: "gpt-5",
+    });
+  });
+
   it("按最终等级选择控制台输出，正常停止静默且刷新不重复提交", () => {
     const append = vi.fn<(payload: LogAppendPayload) => void>();
     const log = new AgentRuntimeLog({ append }, "chat-test");
-    log.begin_run("round", "prompt", null);
+    log.begin_run("round", "prompt");
     for (const level of ["debug", "info", "warning", "error", "fatal"] as const) {
-      log.handle_event({
-        type: "tool_execution_start",
-        toolCallId: level,
-        toolName: "fixture_tool",
-        args: {},
-      });
+      log.record_tool_start({ id: level, name: "fixture_tool", arguments: {} }, Date.now());
       log.record_tool_diagnostic(TOOL_RESULT_RECORD.byTaskId, {
         toolCallId: level,
         toolName: "fixture_tool",
@@ -90,13 +96,11 @@ describe("AgentRuntimeLog", () => {
       const input = { query: "原始输入", items: Array.from({ length: 40 }, (_, index) => index) };
       const details = { text: '正文 "引号"\n'.repeat(2_000), items: input.items };
       const expected = structuredClone(details);
-      log.begin_run("round", "prompt", null);
-      log.handle_event({
-        type: "tool_execution_start",
-        toolCallId: "call",
-        toolName: "fixture_tool",
-        args: input,
-      });
+      log.begin_run("round", "prompt");
+      log.record_tool_start(
+        { id: "call", name: "fixture_tool", arguments: input },
+        Date.parse("2026-09-13T00:00:01.875Z"),
+      );
       input.query = "修改后的输入";
       vi.setSystemTime("2026-09-13T00:00:02.000Z");
       const result = agent_tool_result(details);
@@ -105,7 +109,6 @@ describe("AgentRuntimeLog", () => {
         details,
         durationMs: 125,
       });
-      log.record_tool_result(TOOL_RESULT_RECORD, message);
       log.record_tool_result(TOOL_RESULT_RECORD, message);
       details.text = "修改后的结果";
       log.finish_run("success");
@@ -121,7 +124,7 @@ describe("AgentRuntimeLog", () => {
       expect(records[2].content).toMatchObject({
         event: "tool_end",
         status: "success",
-        started_at: "2026-09-13T00:00:00.000Z",
+        started_at: "2026-09-13T00:00:01.875Z",
         ended_at: "2026-09-13T00:00:02.000Z",
         duration_ms: 125,
       });
@@ -140,12 +143,12 @@ describe("AgentRuntimeLog", () => {
 
   it("独有 details 和不相同的 JSON 文本完整保留", () => {
     const output = {
-      content: [{ type: "text", text: "网页正文" }],
+      content: [{ type: "text" as const, text: "网页正文" }],
       details: { provider: "fixture", truncated: true },
     };
     expect(normalize_agent_tool_log_output(output)).toEqual({ kind: "content", ...output });
     const formatted = {
-      content: [{ type: "text", text: '{ "value": 1 }' }],
+      content: [{ type: "text" as const, text: '{ "value": 1 }' }],
       details: { value: 1 },
     };
     expect(normalize_agent_tool_log_output(formatted)).toEqual({ kind: "content", ...formatted });
@@ -153,7 +156,7 @@ describe("AgentRuntimeLog", () => {
 
   it("停止时保存后续流式正文，图片只记录类型", () => {
     const { log, records } = create_log();
-    log.begin_run("round", "prompt", null);
+    log.begin_run("round", "prompt");
     log.handle_event({
       type: "message_start",
       message: {
@@ -196,9 +199,9 @@ describe("AgentRuntimeLog", () => {
 
   it("继续执行分配新执行身份并保留轮次，压缩拥有独立起止记录", () => {
     const { log, records } = create_log();
-    log.begin_run("round", "prompt", "gpt-test");
+    log.begin_run("round", "prompt");
     log.finish_run("error");
-    log.begin_run("round", "continue", "gpt-next");
+    log.begin_run("round", "continue");
     log.handle_event({ type: "compaction_start", reason: "threshold", task_id: 1 });
     log.handle_event({
       type: "compaction_end",
@@ -214,8 +217,6 @@ describe("AgentRuntimeLog", () => {
     expect(starts[0]?.runtime_id).toBe(starts[1]?.runtime_id);
     expect(starts[0]?.round_id).toBe(starts[1]?.round_id);
     expect(starts[0]?.run_id).not.toBe(starts[1]?.run_id);
-    expect(starts[0]).toMatchObject({ model_id: "gpt-test" });
-    expect(starts[1]).toMatchObject({ model_id: "gpt-next" });
     expect(records().find((record) => record.event === "compaction_end")).toMatchObject({
       status: "error",
       task_id: 1,
@@ -226,13 +227,8 @@ describe("AgentRuntimeLog", () => {
 
   it("取消使用 SDK 诊断和原执行停止来源，不补造执行耗时", () => {
     const { log, records } = create_log();
-    log.begin_run("round", "prompt", null);
-    log.handle_event({
-      type: "tool_execution_start",
-      toolCallId: "call",
-      toolName: "fixture_tool",
-      args: {},
-    });
+    log.begin_run("round", "prompt");
+    log.record_tool_start({ id: "call", name: "fixture_tool", arguments: {} }, Date.now());
     log.record_tool_diagnostic(TOOL_RESULT_RECORD.byTaskId, {
       toolCallId: "call",
       toolName: "fixture_tool",
@@ -254,13 +250,8 @@ describe("AgentRuntimeLog", () => {
   it("未提交的工具异常在收尾时保留诊断，不生成工具完成事实", () => {
     const append = vi.fn<(payload: LogAppendPayload) => void>();
     const log = new AgentRuntimeLog({ append }, "chat-test");
-    log.begin_run("round", "prompt", null);
-    log.handle_event({
-      type: "tool_execution_start",
-      toolCallId: "call",
-      toolName: "fixture_tool",
-      args: {},
-    });
+    log.begin_run("round", "prompt");
+    log.record_tool_start({ id: "call", name: "fixture_tool", arguments: {} }, Date.now());
     const failure = new Error("工具故障", { cause: new Error("原始原因") });
     log.record_tool_diagnostic(7, {
       toolCallId: "call",

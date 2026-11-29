@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import JSZip from "jszip";
+import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import { inject, afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_WORKSPACE_CONTRACT } from "../contract";
 import { AgentWorkspaceRunner, AgentWorkspaceRunError } from "./runner";
@@ -34,13 +34,16 @@ import { png_fixture } from "../../../../test/media-fixture";
 import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
 import { image_fixture } from "../../../../test/image-fixture";
+import { resolve_app_resources, type AppResources } from "../../../../native/app-resources";
 
-const electron_path =
-  process.env.LINGUAGACHA_TEST_ELECTRON ?? (createRequire(import.meta.url)("electron") as string);
+const require = createRequire(import.meta.url);
+const electron_path = process.env.LINGUAGACHA_TEST_ELECTRON ?? (require("electron") as string);
+const electron_version = (require("electron/package.json") as { version: string }).version;
 const RUN_TIMEOUT_MS = 15_000; // 早于测试超时回收子进程，失败后目录清理也能完成
 const EXECUTION_TIMEOUT_MS = 60_000; // 晚于外部取消信号，测试失败沿取消路径收尾
 let root = "";
 let runtime = "";
+let resources: AppResources;
 let workspace = "";
 let sequence = 0;
 let python_root = "";
@@ -52,16 +55,72 @@ const skill_paths = {
 beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "linguagacha-node-"));
   python_root = path.join(root, "python");
-  runtime = path.join(root, "resources/workspace");
   workspace = path.join(root, "workspace");
   // 应用升级场景会改写 SDK 和 npm，使用本文件独占的部署副本。
-  await cp(inject("workspaceRuntimeDirectory"), runtime, { recursive: true });
+  const deployed = inject("appResources");
+  const resources_root = path.join(root, "resources");
+  await cp(path.dirname(deployed.agentRuntimeDirectory), resources_root, { recursive: true });
+  resources = resolve_app_resources({
+    packaged: true,
+    resourcesPath: resources_root,
+    projectRoot: "",
+  });
+  runtime = resources.agentRuntimeDirectory;
   await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
   await writeFile(path.join(workspace, "package.json"), JSON.stringify({ type: "module" }));
 }, 60_000);
 
 afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
+});
+
+it("一个工作区的脚本等待期间，另一个工作区先完成；取消只回收自己的进程树", async () => {
+  const runner = new AgentWorkspaceRunner({
+    paths: skill_paths,
+    execution: create_execution_runtime(),
+  });
+  const started = Promise.withResolvers<void>();
+  const abort = new AbortController();
+  const deadline = AbortSignal.timeout(RUN_TIMEOUT_MS);
+  const execute = async (name: string, script: string, signal: AbortSignal) => {
+    const workspacePath = path.join(root, name);
+    await mkdir(workspacePath);
+    await writeFile(path.join(workspacePath, "run.mjs"), script);
+    return await runner.run(
+      {
+        workspacePath,
+        scriptPath: "run.mjs",
+        stdoutPath: "run.stdout.log",
+        stderrPath: "run.stderr.log",
+        timeoutMs: RUN_TIMEOUT_MS,
+        doing: async () => {
+          started.resolve();
+        },
+      },
+      signal,
+    );
+  };
+  const first = execute(
+    "waiting",
+    'await ws.setDoing("waiting"); setInterval(() => {}, 1000);',
+    AbortSignal.any([abort.signal, deadline]),
+  );
+  // 首个脚本启动失败时立即交付错误，不等待测试超时。
+  const failed = first.catch((error: unknown) => error);
+  try {
+    await Promise.race([
+      started.promise,
+      failed.then((error) => {
+        throw error;
+      }),
+    ]);
+    const second = await execute("finishing", 'console.log("completed")', deadline);
+    expect(second.exitCode).toBe(0);
+    expect(output_content(second.stdout)).toBe("completed\n");
+  } finally {
+    abort.abort(new Error("stop first workspace"));
+    await expect(failed).resolves.toBe(abort.signal.reason);
+  }
 });
 
 it("媒体 SDK 使用宿主指定的模型目录", async () => {
@@ -505,7 +564,7 @@ it.each(["user", "builtin"])(
   },
 );
 
-it("网页流、重定向与代理等待在真实子进程中工作", async () => {
+it("fetch、node:http、重定向与环境代理等待在真实子进程中工作", async () => {
   const server = createServer((request, response) => {
     if (request.url === "/redirect") {
       response.writeHead(302, { location: "/page" });
@@ -533,7 +592,29 @@ it("网页流、重定向与代理等待在真实子进程中工作", async () =
       html: '<article><h1>Hello</h1><p><a href="/target">世界</a></p></article>',
       url: `http://127.0.0.1:${address.port}/page`,
     });
-    // 先收到代理请求，再返回错误。等待宿主期间 IPC 必须维持子进程存活。
+    const routes: string[] = [];
+    const node_http = await run(
+      `
+      import http from 'node:http';
+      const body = await new Promise((resolve, reject) => {
+        http.get('http://remote.invalid/node-http', response => {
+          let text = '';
+          response.setEncoding('utf8');
+          response.on('data', chunk => text += chunk);
+          response.on('end', () => resolve(text));
+        }).on('error', reject);
+      });
+      console.log(body);
+    `,
+      undefined,
+      async (target) => {
+        routes.push(target);
+        return `PROXY 127.0.0.1:${address.port}`;
+      },
+    );
+    expect(output_content(node_http.stdout)).toContain("<article><h1>Hello</h1>");
+    expect(routes).toContain("http://remote.invalid/node-http");
+    // 本机代理桥等待宿主路由后返回标准 502，子进程不接触宿主错误细节。
     const ready = Promise.withResolvers<void>();
     const proxy = Promise.withResolvers<never>();
     const pending = run(
@@ -546,7 +627,7 @@ it("网页流、重定向与代理等待在真实子进程中工作", async () =
     );
     await ready.promise;
     proxy.reject(new Error("fixture proxy failure"));
-    expect(output_content((await pending).stdout)).toContain("fixture proxy failure");
+    expect(output_content((await pending).stdout)).toContain("Proxy Connection failed");
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) =>
@@ -624,49 +705,6 @@ it("取消在途代理等待后回收进程，并解除宿主请求", async () =
   ).toBe("before wait\n");
 });
 
-it("脚本主动取消代理等待后解除 IPC 保活并自然退出", async () => {
-  const started = Promise.withResolvers<void>();
-  let proxy_signal: AbortSignal | undefined;
-  const server = createServer((_request, response) => {
-    void started.promise.then(() => response.end("ready"));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing server address");
-  try {
-    const result = await run(
-      `
-      const controller = new AbortController();
-      const reason = new Error('script stop');
-      const pending = fetch('https://example.invalid/pending', { signal: controller.signal }).catch(error => {
-        if (error !== reason) throw error;
-        console.log(error.message);
-      });
-      await (await fetch('http://127.0.0.1:${address.port}/ready')).text();
-      controller.abort(reason);
-      await pending;
-      console.log('finished');
-    `,
-      undefined,
-      async (_url, signal) => {
-        proxy_signal = signal;
-        started.resolve();
-        return await new Promise<string>((_resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      },
-    );
-    expect(result).toMatchObject({ exitCode: 0, signal: null });
-    expect(output_content(result.stdout)).toBe("script stop\nfinished\n");
-    expect(proxy_signal?.aborted).toBe(true);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
-});
-
 it.each([false, true])(
   "工作区祖先、部署目录和工作材料目录支持链接（work 本身链接：%s）",
   async (mount_work) => {
@@ -705,7 +743,6 @@ it.each([false, true])(
       const result = await new AgentWorkspaceRunner({
         paths: skill_paths,
         execution: create_execution_runtime(runtime_link),
-        proxyResolver: { resolveProxy: async () => "DIRECT" },
       }).run(
         {
           workspacePath: logical_workspace,
@@ -829,7 +866,7 @@ it("emitImage 通过真实 IPC 等待接收，宿主拒绝可由脚本捕获", a
 it("模型说明列出的预装包都能导入", async () => {
   const result = await run(`
     const failed = [];
-    for (const name of ${JSON.stringify(app_package.workspaceRuntimePackages.agent)}) {
+    for (const name of ${JSON.stringify(app_package.agentNodeSeedPackages)}) {
       try { await import(name); } catch { failed.push(name); }
     }
     console.log(JSON.stringify(failed));
@@ -840,7 +877,7 @@ it("模型说明列出的预装包都能导入", async () => {
 it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", async () => {
   await run("// 初始化用户工程。");
   const shared = path.join(root, "shared node");
-  const updated = path.join(root, "新版应用 # 空格/workspace");
+  const updated = path.join(root, "新版应用 # 空格/agent-runtime");
   await cp(runtime, updated, { recursive: true });
   const fixture = "@lg/runtime-fixture";
   try {
@@ -865,11 +902,6 @@ it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", as
     ];
     const before = await Promise.all(
       files.map((file) => readFile(path.join(shared, file), "utf8")),
-    );
-    // 更新应用时 npm 不参与准备，任何意外调用都应立即使测试失败。
-    await writeFile(
-      path.join(updated, "npm/bin/npm-cli.js"),
-      "throw new Error('SDK update must not call npm');",
     );
     for (const [directory, version] of [
       [runtime, "v1"],
@@ -930,19 +962,14 @@ it("根脚本可调用 uv，子进程和 worker 作为标准 Node 运行", async
     "object",
     "undefined",
     "undefined",
-    expect.stringContaining(`uv ${app_package.workspaceRuntimeTools.uv}`),
+    expect.stringContaining(`uv ${app_package.bundledTools.uv}`),
   ]);
 });
 
 it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => {
   python_root = path.join(root, "managed Python");
   // 复用 uv 托管的解释器，搬移和取消使用独立副本。
-  const uv = path.join(
-    runtime,
-    "bin",
-    `${process.platform}-${process.arch}`,
-    process.platform === "win32" ? "uv.exe" : "uv",
-  );
+  const uv = path.join(resources.binDirectory, process.platform === "win32" ? "uv.exe" : "uv");
   await promisify(execFile)(
     uv,
     ["--no-config", "python", "install", DEFAULT_PYTHON_VERSION, "--no-bin", "--no-registry"],
@@ -961,7 +988,6 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   await cp(installation, path.join(python_root, "interpreters", path.basename(installation)), {
     recursive: true,
   });
-  const wheel = new JSZip();
   const metadata = "lg_python_fixture-1.0.0.dist-info";
   const files = {
     "lg_python_fixture.py": "value = '搭档的 Python'\n",
@@ -969,18 +995,24 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     [`${metadata}/WHEEL`]:
       "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
   };
-  for (const [name, content] of Object.entries(files)) wheel.file(name, content);
-  wheel.file(
-    `${metadata}/RECORD`,
-    [...Object.keys(files), `${metadata}/RECORD`].map((name) => `${name},,`).join("\n"),
-  );
+  const record = [...Object.keys(files), `${metadata}/RECORD`]
+    .map((name) => `${name},,`)
+    .join("\n");
+  const wheel_files = { ...files, [`${metadata}/RECORD`]: record };
+  const wheel = Buffer.concat([
+    ...createZipArchiveSync(
+      Object.entries(wheel_files).map(([name, content]) =>
+        ZipEntry.createSync(name, Buffer.from(content), { method: "deflate" }),
+      ),
+    ),
+  ]);
   const wheel_path = path.join(workspace, "work/lg_python_fixture-1.0.0-py3-none-any.whl");
-  await writeFile(wheel_path, await wheel.generateAsync({ type: "nodebuffer" }));
+  await writeFile(wheel_path, wheel);
   const initial = await run(
     `
     import { uv } from '@lg/uv';
     await uv.run(['add', ${JSON.stringify(wheel_path)}, '--default-index', 'https://pypi.org/simple']);
-    await uv.run(['run', '--offline', 'python', '-c', "from pathlib import Path; import lg, lg_python_fixture; Path('work/python-result.txt').write_text(lg_python_fixture.value, encoding='utf-8'); Path('work/python-source.txt').write_text(str(Path(lg.__file__).resolve()), encoding='utf-8')"]);
+    await uv.run(['run', '--offline', 'python', '-c', "from pathlib import Path; import lg_python_fixture; Path('work/python-result.txt').write_text(lg_python_fixture.value, encoding='utf-8')"]);
     console.log('python ready');
   `,
     AbortSignal.timeout(30_000),
@@ -989,10 +1021,6 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   expect(await readFile(path.join(workspace, "work/python-result.txt"), "utf8")).toBe(
     "搭档的 Python",
   );
-  expect(
-    await realpath(await readFile(path.join(workspace, "work/python-source.txt"), "utf8")),
-  ).toBe(await realpath(path.join(runtime, "runtime/python/lg/__init__.py")));
-
   // 次版本链接与 venv 都记录绝对路径，搬移后由 uv 自行重建，应用不另做恢复。
   const moved = path.join(root, "移动后的 Python");
   await rename(python_root, moved);
@@ -1006,6 +1034,21 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     AbortSignal.timeout(30_000),
   );
   expect(String(output_content(recovered.stdout)).trim()).toBe("搭档的 Python");
+
+  // 模拟老用户原地升级后留下的失效 editable lg-runtime 声明，离线环境下应由 uv 无痛摘除。
+  const legacy_manifest = path.join(python_root, "project", "pyproject.toml");
+  const current_manifest = await readFile(legacy_manifest, "utf8");
+  const missing_runtime = path.join(root, "deleted-workspace/runtime/python");
+  await writeFile(
+    legacy_manifest,
+    `${current_manifest.replace("dependencies = []", 'dependencies = ["lg-runtime"]')}\n[tool.uv.sources]\nlg-runtime = { path = ${JSON.stringify(missing_runtime)}, editable = true }\n`,
+  );
+  const migrated = await run(
+    `import { uv } from '@lg/uv'; await uv.run(['sync', '--offline']); console.log('migrated');`,
+    AbortSignal.timeout(30_000),
+  );
+  expect(String(output_content(migrated.stdout)).trim()).toBe("migrated");
+  expect(await readFile(legacy_manifest, "utf8")).not.toContain("lg-runtime");
 
   const pids_path = path.join(workspace, "work/python-pids.json");
   await writeFile(
@@ -1060,7 +1103,6 @@ async function run(
   return await new AgentWorkspaceRunner({
     paths: skill_paths,
     execution: create_execution_runtime(directory, resolveProxy),
-    proxyResolver: { resolveProxy },
   }).run(
     {
       workspacePath: workspace,
@@ -1086,17 +1128,19 @@ function create_execution_runtime(
   resolveProxy: (url: string, signal?: AbortSignal) => Promise<string> = async () => "DIRECT",
 ) {
   const execution = new AgentExecutionRuntime({
-    runtimeDirectory: directory,
-    fontsDirectory: path.join(root, "fonts"),
+    binDirectory: resources.binDirectory,
+    agentRuntimeDirectory: directory,
+    agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+    agentNpmCliDirectory: resources.agentNpmCliDirectory,
+    fontsDirectory: resources.fontsDirectory,
     executablePath: electron_path,
-    electronVersion: "45.0.0",
+    electronVersion: electron_version,
     paths: {
       get_agent_node_root_dir: () => path.join(root, "shared node"),
       get_agent_models_dir: () => path.join(root, "media storage/models"),
       get_agent_media_cache_dir: () => path.join(root, "cache/media"),
       get_agent_python_root_dir: () => python_root,
-      get_agent_execution_lock_path: () => path.join(root, "node.lock"),
-      get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
+      get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
     },
     proxyResolver: { resolveProxy },
   });

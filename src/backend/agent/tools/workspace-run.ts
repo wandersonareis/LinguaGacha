@@ -20,30 +20,24 @@ import { format_project_typescript_api } from "../project/api-description";
 const { defaultTimeoutSeconds, minTimeoutSeconds, maxTimeoutSeconds } =
   AGENT_WORKSPACE_RUNTIME_POLICY;
 
-/** 执行端口结果可携带外部写入检测与预脚本恢复点。 */
-type AgentWorkspaceRunOutcome = Awaited<ReturnType<AgentWorkspacePort["run"]>> & {
-  external_project_write?: boolean;
-  restore_point?: string | null;
-};
-
 /** 执行程序并刷新技能事实，随后投影模型可见的执行记录与图片。 */
 export function create_agent_workspace_run_tool(options: {
   run: (
     request: Readonly<{ script: string; timeoutMs: number; callId: string }>, // `callId` 关联界面上的工具条目
     signal: AbortSignal,
-  ) => Promise<AgentWorkspaceRunOutcome>;
+  ) => ReturnType<AgentWorkspacePort["run"]>;
   refresh_skills: () => Promise<unknown>;
 }): ToolRegistration {
   return define_agent_tool({
     name: "workspace_run",
     description: [
-      "在工程工作区运行脚本，读取工程数据、处理文件和准备变更清单，执行前自动刷新过期的工程快照",
+      "在当前工程的工作区运行脚本，读取工程数据、处理文件或准备变更清单，执行前自动刷新过期的工程快照。",
       "",
       "### 工作方式",
       "",
-      "- 每次调用启动独立 Node.js 进程，跨调用的数据通过文件交接",
-      `- 每次执行的脚本与输出由宿主自动保存到 \`${AGENT_WORKSPACE_RUN_ROOT}/\`，脚本内的相对 \`import\` 从这里解析`,
-      "- 当前工作目录（`cwd`）是工作区根目录，文件相对路径从这里解析",
+      "- **并发边界**：同工程依次执行，不同工程并发执行，每次启动独立 Node 进程，跨调用通过文件交接数据。",
+      `- **脚本与工作目录**：脚本和输出自动保存到 \`${AGENT_WORKSPACE_RUN_ROOT}/\`，脚本内的相对 \`import\` 从该目录解析；\`cwd\` 始终为工作区根目录。`,
+      `- **目录生命周期**：\`${AGENT_WORKSPACE_WORK_ROOT}/\` 与 \`uploads/\` 仅属于当前工程，不跨工程共享，关闭重开工程后保留，重置对话或工作区回收时清理。`,
       "",
       "### 依赖",
       "",
@@ -57,7 +51,7 @@ export function create_agent_workspace_run_tool(options: {
       "  - `@lg/generic`：安全解包、封装数据包并校验通用记录，用法见 `generic-package` 技能",
       "  - `@lg/project`：识别来源、查询条目邻近语境、生成原生产物和通用写回输入，用法见下文及 `project-operation` 技能",
       "- 第三方包从共享 npm 工程加载，缺少的包先用 `@lg/npm` 安装，再在新的调用中导入",
-      `- 共享工程初始提供 ${app_package.workspaceRuntimePackages.agent.join("、")}`,
+      `- 共享工程初始提供 ${app_package.agentNodeSeedPackages.join("、")}`,
       "",
       UV_DESCRIPTION,
       "",
@@ -82,17 +76,14 @@ export function create_agent_workspace_run_tool(options: {
       "|`exitCode`、`signal`|进程退出码与退出信号|",
       "|`stdout`、`stderr`|`{ path, bytes, content }`，超额时以 `message` 补读提示代替 `content`|",
       "|`images`|`emitImage` 输出的图片信息|",
-      "|`external_project_write`|脚本直接改了 `.lg` 时为 `true`；此时必须停止，先恢复 `restore_point`，不要继续修正|",
-      "|`restore_point`|本次脚本前的 full 恢复点文件名，独立于快照数量与列表；用于 Agent 恢复，轮次正常结束后自动丢弃|",
       "",
       "### 失败与恢复",
       "",
-      "- 环境准备失败时脚本不会运行。应用 SDK、npm 或启动资源缺失表示应用安装损坏，需要修复应用安装",
-      "- 第三方包缺失或共享 npm 工程损坏时，用 `@lg/npm` 恢复",
-      "- 程序失败、停止或超时后，已完成的文件写入仍然保留，继续前检查受影响的文件，复用完整内容并修复未完成或损坏的部分",
-      "- 超时多半源于脚本缺陷，例如遗留的定时器、worker 或连接使程序无法退出，等待无响应的网络，正则回溯，全量两两比较。按超时回执中的无输出秒数处理，不盲目调大时限重试：",
-      "  - 长时间没有输出表示程序卡住，用小样本复现并修复脚本",
-      "  - 仍有输出时按进度估算总耗时，超出时限时先改进算法或从已保存结果分批续跑，无法通过修改脚本缩短时才按估算调大时限",
+      "- **环境异常**：环境准备失败时脚本不会运行，应用 SDK、npm 或启动资源缺失表示安装损坏；第三方包缺失或共享 npm 工程损坏时，用 `@lg/npm` 恢复。",
+      "- **中断续跑**：失败、停止或超时后，已完成的文件写入仍会保留，继续前先核对受影响文件，复用完整部分并修复未完成或损坏的内容。",
+      "- **超时排查**：不盲目调大时限重试，先按超时回执中的无输出秒数判断原因：",
+      "  - **长时间无输出**：先排除正在排队等待共享 npm、uv 或 GPU 租约；否则多为卡死（如未清理的定时器、worker、连接或正则回溯），用小样本复现并修复脚本。",
+      "  - **持续有输出**：按进度估算总耗时，优先改进算法或从已保存结果分批续跑；仅在无法缩短耗时时按估算调大时限。",
       "",
       "### 工作区数据",
       "",
@@ -178,8 +169,6 @@ export function create_agent_workspace_run_tool(options: {
       const { execution, images } = outcome.value;
       const result = agent_tool_result({
         ...execution,
-        external_project_write: outcome.value.external_project_write === true,
-        restore_point: outcome.value.restore_point ?? null,
         ...(images.length === 0
           ? {}
           : {

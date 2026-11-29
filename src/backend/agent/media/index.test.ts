@@ -6,6 +6,7 @@ import { AgentExecutionRuntime } from "../execution/runtime";
 import { AgentWorkspaceRunner } from "../workspace/runtime/runner";
 import { AGENT_WORKSPACE_RUN_ROOT } from "../workspace/runtime/policy";
 import { AgentPackageSources } from "../package-source";
+import { t_main_log } from "../../log/log-text";
 
 const ORT_VERSION = "1.30.0"; // 验收固定运行时版本，核对实际安装结果。
 
@@ -16,12 +17,15 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
     const workspace = path.join(root, "workspace");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     const executable =
       process.env.LINGUAGACHA_TEST_ELECTRON ??
       (createRequire(import.meta.url)("electron") as string);
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.resolve("public/fonts"),
       executablePath: executable,
       electronVersion: createRequire(import.meta.url)("electron/package.json").version as string,
@@ -30,8 +34,7 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
         get_agent_models_dir: () => path.join(root, "models"),
         get_agent_media_cache_dir: () => path.join(root, "cache/media"),
         get_agent_python_root_dir: () => path.join(root, "python"),
-        get_agent_execution_lock_path: () => path.join(root, "node.lock"),
-        get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
+        get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
       },
       proxyResolver: { resolveProxy: async () => "DIRECT" },
     });
@@ -61,7 +64,7 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
     await npm.run(['install', '--save-exact', \`ffmpeg-static-electron-v5-\${process.platform}-\${process.arch}@5.2.5\`, ${JSON.stringify(`onnxruntime-node@${ORT_VERSION}`)}]);
     const installedOrt = JSON.parse(await fs.readFile(ortPackage, 'utf8')).version;
     assert.equal(installedOrt, ${JSON.stringify(ORT_VERSION)});
-    await uv.run(['add', 'kaldi-native-fbank==1.23.1', 'numpy==2.5.5', 'opencv-python-headless==5.1.0.95', 'pyclipper==1.4.0']);
+    await uv.run(['add', 'kaldi-native-fbank==1.23.3', 'numpy==2.5.5', 'opencv-python-headless==5.1.0.95', 'pyclipper==1.4.0']);
     await media.prepare_models();
     const info = await media.inspect(source);
     const run = async device => {
@@ -84,7 +87,7 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
     console.log('completed', listened.asr.length, scanned.length, refined.length);
   `,
     );
-    const package_sources = new AgentPackageSources({ log: console.log }); // 同一验收对话共用判定
+    const package_sources = new AgentPackageSources({ log: console.log, t: t_main_log });
     try {
       const runner = new AgentWorkspaceRunner({
         paths: {
@@ -92,7 +95,6 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
           get_agent_builtin_skill_dir: () => path.join(root, "builtin"),
         },
         execution,
-        proxyResolver: { resolveProxy: async () => "DIRECT" },
       });
       const result = await runner.run(
         {
@@ -101,7 +103,7 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
           stdoutPath: `${AGENT_WORKSPACE_RUN_ROOT}/stdout.log`,
           stderrPath: `${AGENT_WORKSPACE_RUN_ROOT}/stderr.log`,
           timeoutMs: 900_000,
-          packageSource: (signal) => package_sources.resolve("acceptance", signal),
+          packageSource: (signal) => package_sources.resolve(signal),
         },
         AbortSignal.timeout(900_000),
       );

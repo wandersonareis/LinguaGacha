@@ -1,44 +1,19 @@
-import { zh_cn_project } from "../zh-CN/project";
+import { en_us_project } from "../en-US/project";
+import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_project = {
+  temporary: { name: "Sem título" },
   language: {
-    short: {
-      ALL: "ALL",
-      ZH: "ZH",
-      "ZH-HANT": "ZH-HANT",
-      EN: "EN",
-      JA: "JA",
-      KO: "KO",
-      RU: "RU",
-      AR: "AR",
-      DE: "DE",
-      FR: "FR",
-      PL: "PL",
-      ES: "ES",
-      IT: "IT",
-      PT: "PT",
-      HU: "HU",
-      TR: "TR",
-      TH: "TH",
-      ID: "ID",
-      VI: "VI",
-    },
+    short: en_us_project.language.short,
     title: "Idiomas do projeto",
     source_description: "Define o idioma do texto original",
     target_description: "Define o idioma do texto traduzido",
   },
   create: {
-    drop_title: "Clique ou arraste arquivos de origem",
-    ready_status: "{COUNT} arquivos de origem selecionados",
-    unavailable: "A seleção não contém arquivos de origem compatíveis",
     title: "Criar projeto",
     loading_toast: "Criando projeto …",
     success: "Projeto criado …",
-    agent_draft: {
-      import:
-        "Identifique o conteúdo traduzível dos seguintes caminhos e adicione-o ao projeto em um formato adequado:",
-    },
     default_preset_loaded: "Predefinições padrão carregadas: {NAMES} …",
     default_presets: {
       glossary: "Glossário",
@@ -47,12 +22,6 @@ export const pt_br_project = {
       post_translation_replacement: "Substituição pós-tradução",
       translation_prompt: "Prompt de tradução",
     },
-    project_name: {
-      title: "Nome do projeto",
-      description: "Deixe vazio para usar o nome gerado automaticamente",
-      invalid: "O nome contém caracteres inválidos ou um nome reservado do sistema",
-    },
-    action: "Criar projeto",
   },
   open: {
     title: "Abrir projeto",
@@ -64,6 +33,7 @@ export const pt_br_project = {
       "Este arquivo foi criado para a versão do aplicativo <emphasis>v{VERSION}</emphasis>. Abri-lo com uma versão mais antiga pode corromper dados. Confirma que deseja continuar …?",
     missing_file_description: "O arquivo de projeto é inválido. Deseja removê-lo da lista …?",
   },
+  rename: "Renomear projeto",
   close: {
     action: "Fechar",
     confirm: "Confirma o fechamento do projeto atual …?",
@@ -75,60 +45,5 @@ export const pt_br_project = {
     created_at: "Criado em",
     updated_at: "Última atualização",
     progress: "Progresso",
-  },
-  formats: {
-    image: "Imagens",
-    media: "Áudio e vídeo",
-    title_tooltip: "Mais rápido, melhor e mais confiável",
-    deprecated_tooltip: "Não é mais a melhor opção. Use preferencialmente os formatos acima",
-    empty_project_hint:
-      "Sem escolher arquivos, clique em “{ACTION}” e arraste-os para o campo de entrada do AGENT …!",
-    generic: "Pacote genérico",
-    title: "Formatos otimizados",
-    txt: "Texto simples",
-    md: "Markdown",
-    ass: "Legendas ASS",
-    ssa: "Legendas SSA",
-    lrc: "Legendas LRC",
-    srt: "Legendas SubRip",
-    vtt: "Legendas WebVTT",
-    epub: "E-book EPUB",
-    json: "Texto de jogo JSON",
-    mtool: "Texto de jogo MTool",
-    sextractor: "Texto de jogo SExtractor",
-    vntextpatch: "Texto de jogo VNTextPatch",
-    godot: "Arquivos de jogo Godot",
-    action_game_maker: "Arquivos de jogo ACTION GAME MAKER",
-    renpy: "Arquivos de jogo RenPy",
-    tyrano: "Arquivos de jogo Tyrano",
-    wolfrpg: "Arquivos de jogo WOLFRPG",
-    rpgmaker_mv_mz: "Arquivos de jogo RPGMAKER MV/MZ",
-    rpgmaker_rgss: "Arquivos de jogo RPGMAKER XP/VX/VXAce",
-    deprecated_title: "Formatos otimizados (suporte será encerrado)",
-    any_format_notice:
-      "Também aceitamos outros formatos de imagem, quadrinhos, jogos, e-books, áudio e vídeo …!",
-    rpy: "Texto de jogo RenPy",
-    xlsx: "Texto de jogo XLSX",
-    trans_export: "Texto de jogo Translator++",
-    wolf: "Texto de jogo exportado pela ferramenta oficial de tradução do WOLF",
-    trans: "Arquivo de projeto Translator++",
-    ffx_json: "FFX Resources JSON",
-    ffx_json_desc: "JSON exportado do FFX Resources, com metadados, linhas e deduplicação por hash",
-    ffx_csv: "FFX Resources CSV",
-    ffx_csv_desc:
-      "CSV exportado do FFX Resources (key, id, name, index, lang, hash, text, divergent)",
-    ffx_xlsx: "FFX Resources XLSX",
-    ffx_xlsx_desc: "XLSX exportado do FFX Resources, com proteção de planilha e formatação de colunas",
-    ffx_strings: "FFX Resources Strings",
-    ffx_strings_desc:
-      "Formato Strings exportado do FFX Resources (chave=valor, semelhante a Java properties)",
-    ffx_po: "FFX Resources PO",
-    ffx_po_desc:
-      "PO (gettext) exportado do FFX Resources, com texto original, tradução e metadados dos itens",
-    plugin_title: "Plugins de formato",
-    plugin_hint: "Pasta de plugins: plugins no diretório de dados do app",
-    plugin_enabled: "Ativado",
-    plugin_disabled: "Desativado",
-    plugin_diagnostics: "Plugins que falharam ao carregar",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_project>;

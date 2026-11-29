@@ -1,79 +1,69 @@
+import { ProjectWorkspace } from "./shell/project-workspace";
+import type { ProjectStore } from "./state/project-store-registry";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
+import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
-import { TranslationExportProvider } from "@frontend/app/session/translation-export/translation-export-provider";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
+import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { AppButton } from "@frontend/widgets/app-button";
 import {
   type JSX,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
 
-import { DEFAULT_ROUTE_ID, NAVIGATION_GROUPS } from "@frontend/app/navigation/schema";
+import { GLOBAL_ROUTE_IDS, NAVIGATION_GROUPS } from "@frontend/app/navigation/schema";
 import { AppearanceProvider } from "@frontend/app/appearance/appearance-provider";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
 import { SCREEN_REGISTRY } from "@frontend/app/navigation/screen-registry";
 import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provider";
-import { ScreenOutlet } from "@frontend/app/navigation/screen-outlet";
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
-import { ProjectSessionUiStateProvider } from "@frontend/app/session/project-session-ui-state-provider";
-import { AgentChatProvider } from "@frontend/app/session/agent/agent-chat-provider";
-import { ProjectTranslationStatsProvider } from "@frontend/app/session/project-translation-stats-provider";
-import { BatchTaskSessionProvider } from "@frontend/app/session/batch-task/batch-task-session-provider";
-import { QualityRuleStatisticsProvider } from "@frontend/app/session/quality-rule-statistics-provider";
-import {
-  api_fetch,
-  check_github_release_update,
-  open_external_url,
-  type GithubReleaseUpdate,
-} from "@frontend/app/desktop/desktop-api";
+import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
+import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
+import { api_fetch, open_external_url } from "@frontend/app/desktop/desktop-api";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
   summarize_task_snapshot_for_diagnostics,
 } from "@frontend/app/state/desktop-diagnostics";
 import { update_renderer_diagnostics_context } from "@frontend/app/diagnostics/renderer-error-reporter";
-import {
-  useDesktopState,
-  useBatchTranslationSnapshot,
-} from "@frontend/app/state/use-desktop-state";
-import { extract_project_display_name } from "@frontend/app/desktop/path";
+import { useDesktopState, useBatchTaskSnapshot } from "@frontend/app/state/use-desktop-state";
 import { DesktopProgressToast } from "@frontend/app/feedback/desktop-progress-toast";
-import { AgentAttention } from "@frontend/app/feedback/agent-attention";
 import "@frontend/app/shell/app-shell.css";
 import type { AgentInputRequest, RouteId } from "@frontend/app/navigation/types";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { SidebarInset, SidebarProvider } from "@frontend/shadcn/sidebar";
 import { Toaster } from "@frontend/shadcn/sonner";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import { UpdateDialog } from "@frontend/app/shell/update-dialog";
 import { AppSidebar } from "@frontend/app/shell/app-sidebar";
 import { AppTitlebar } from "@frontend/app/shell/app-titlebar";
-import { format_version_label } from "@frontend/app/shell/version-label";
-import { useAppSidebar } from "@frontend/app/shell/use-app-sidebar";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { LogWindowPage } from "@frontend/pages/log-window-page/page";
-import {
-  read_update_release,
-  resolve_disabled_route_ids,
-  resolve_route_after_project_snapshot,
-  type UpdateDialogState,
-} from "@frontend/app/app-shell-state";
-import type { DesktopUpdateDownloadProgress, DesktopUpdateDownloadResult } from "@gui/bridge-types";
+import { read_update_release, type UpdateDialogState } from "@frontend/app/app-shell-state";
+import type {
+  DesktopUpdateDownloadProgress,
+  DesktopUpdateDownloadResult,
+  DesktopUpdateInfo,
+} from "@gui/bridge-types";
 import {
   normalize_app_language,
   resolve_system_app_language,
   resolve_app_locale,
   type AppLanguage,
 } from "@domain/app-language";
+import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
 const LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY = "lg-log-window-app-language"; // 日志窗口不启动主运行态，首屏语言用独立缓存兜底
-const GITHUB_REPOSITORY_URL = "https://github.com/neavo/LinguaGacha";
+const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
+const NOOP_SUBSCRIBE = () => () => {};
 
 /** 根据宿主窗口角色选择 renderer 组合根。 */
 function is_log_window_mode(): boolean {
@@ -97,38 +87,46 @@ function AppContent(): JSX.Element {
     project_session_status,
     settings_snapshot,
     update_app_language,
+    active_project,
+    select_project,
   } = useDesktopState();
 
   const { t } = useI18n();
   const shell_info = window.desktopApp.shell;
   // 主窗口持有路由，页面通过共享导航入口提交跳转。
-  const [selected_route, set_selected_route] = useState<RouteId>(DEFAULT_ROUTE_ID);
-  // 请求与实际导航共同提交，离开目标流程时清除。
-  const [agent_input_request, set_agent_input_request] = useState<AgentInputRequest | null>(null);
-  const { is_sidebar_collapsed, on_open_change } = useAppSidebar();
-  const app_version = window.desktopApp.appVersion;
+  const [global_route, set_global_route] = useState<RouteId | null>(null);
+  const project_route = useSyncExternalStore(
+    active_project?.subscribe_route ?? NOOP_SUBSCRIBE,
+    active_project?.get_active_route ?? GET_DEFAULT_PROJECT_ROUTE,
+  );
+  const selected_route = global_route ?? project_route;
+  // 请求只交给指定工程或无工程草稿，离开目标流程时清除。
+  const [pending_agent_input, set_pending_agent_input] = useState<{
+    projectId: string | null;
+    request: AgentInputRequest;
+  } | null>(null);
+  const active_project_id = active_project?.snapshot.projectId;
+  const agent_input_request =
+    pending_agent_input !== null && pending_agent_input.projectId === (active_project_id ?? null)
+      ? pending_agent_input.request
+      : null;
   const [update_dialog_state, set_update_dialog_state] = useState<UpdateDialogState>({
     phase: "idle",
   });
   const [close_confirm_open, set_close_confirm_open] = useState<boolean>(false);
   const [close_confirm_submitting, set_close_confirm_submitting] = useState<boolean>(false);
-  const previous_project_loaded_ref = useRef<boolean>(project_snapshot.loaded);
   const log_badge_project_path_ref = useRef<string | null>(null);
   const [log_badge_visible, set_log_badge_visible] = useState<boolean>(false);
   const active_screen = SCREEN_REGISTRY[selected_route];
   const ScreenComponent = active_screen.component;
   const app_title = t("app.metadata.app_name");
-  const version_label = format_version_label(app_version);
-  const project_name = project_snapshot.loaded
-    ? extract_project_display_name(project_snapshot.path)
-    : null;
   const update_release = read_update_release(update_dialog_state);
   const update_release_url = update_release?.release_url ?? null;
 
   useEffect(() => {
     let is_disposed = false;
 
-    void check_github_release_update(app_version).then((release_update) => {
+    void window.desktopApp.checkUpdate().then((release_update) => {
       if (!is_disposed && release_update !== null) {
         set_update_dialog_state({
           phase: "confirming",
@@ -140,13 +138,11 @@ function AppContent(): JSX.Element {
     return () => {
       is_disposed = true;
     };
-  }, [app_version]);
+  }, []);
 
   useEffect(() => {
-    document.title = `${app_title} ${version_label}${
-      project_name === null ? "" : ` - ${project_name}`
-    }`;
-  }, [app_title, version_label, project_name]);
+    document.title = app_title;
+  }, [app_title]);
 
   useEffect(() => {
     return window.desktopApp.onWindowCloseRequest(() => {
@@ -154,40 +150,47 @@ function AppContent(): JSX.Element {
     });
   }, []);
 
-  useEffect(() => {
-    if (initial_state_status !== "ready") {
-      return;
-    }
-
-    const next_route = resolve_route_after_project_snapshot({
-      previous_project_loaded: previous_project_loaded_ref.current,
-      project_loaded: project_snapshot.loaded,
-    });
-    previous_project_loaded_ref.current = project_snapshot.loaded;
-    if (next_route !== null) set_selected_route(next_route);
-  }, [initial_state_status, project_snapshot.loaded]);
-
-  const disabled_route_ids = useMemo<ReadonlySet<RouteId>>(() => {
-    return resolve_disabled_route_ids({
-      project_loaded: project_snapshot.loaded,
-      project_session_status,
-    });
-  }, [project_snapshot.loaded, project_session_status]);
-
-  /** 离页保存成功后共同提交路由和输入请求，保存失败时保留当前页面。 */
+  /** 工程内导航沿用发起时的工程身份，离页保存成功后提交。 */
   function handle_select_route(route_id: RouteId, request?: AgentInputRequest): void {
-    if (disabled_route_ids.has(route_id)) return;
-    if (route_id === selected_route) {
-      set_agent_input_request(request ?? null);
-      return;
-    }
+    const is_global = GLOBAL_ROUTE_IDS.has(route_id);
     void (async () => {
-      if (!(await prepare_page_leave())) return;
-      set_selected_route(route_id);
-      set_agent_input_request(request ?? null);
-    })().catch((error: unknown) => {
-      push_error_toast(t("app.feedback.update_failed"), error);
-    });
+      if (route_id !== selected_route && !(await prepare_page_leave(view_scope()))) return;
+      if (is_global) {
+        set_global_route(route_id);
+        set_pending_agent_input(null);
+      } else {
+        active_project?.select_route(route_id);
+        set_global_route(null);
+        set_pending_agent_input(
+          request && (active_project || route_id === "agent")
+            ? { projectId: active_project_id ?? null, request }
+            : null,
+        );
+      }
+    })().catch((error: unknown) => push_error_toast(t("app.feedback.update_failed"), error));
+  }
+
+  /** 重选当前工程时直接回到工作区，离开其他页面时先保存。 */
+  async function select_open_project(project: ProjectStore): Promise<void> {
+    if (
+      (active_project !== project || global_route !== null) &&
+      !(await prepare_page_leave(view_scope()))
+    )
+      return;
+    show_project(project.snapshot.projectId);
+  }
+
+  /** 预填随前台工程切换一起提交，只交给本次打开的工程。 */
+  function show_project(projectId: string, request?: AgentInputRequest): void {
+    select_project(projectId);
+    set_global_route(null);
+    set_pending_agent_input(request ? { projectId, request } : null);
+  }
+
+  function view_scope() {
+    return global_route !== null || !active_project
+      ? { kind: "global" as const }
+      : { kind: "project" as const, projectId: active_project.snapshot.projectId };
   }
 
   useEffect(() => {
@@ -301,11 +304,7 @@ function AppContent(): JSX.Element {
       });
       try {
         const result = await window.desktopApp.downloadUpdate(
-          {
-            latest_version: release.latest_version,
-            release_url: release.release_url,
-            windows_zip_urls: release.windows_zip_urls,
-          },
+          { latest_version: release.latest_version },
           handle_update_download_progress,
         );
         handle_update_download_result(release, result);
@@ -353,7 +352,7 @@ function AppContent(): JSX.Element {
    * 把 main 返回的下载结果转换为 renderer 弹窗状态或发布页回退。
    */
   function handle_update_download_result(
-    release: GithubReleaseUpdate,
+    release: DesktopUpdateInfo,
     result: DesktopUpdateDownloadResult,
   ): void {
     if (result.status === "fallback_to_release_page") {
@@ -403,7 +402,7 @@ function AppContent(): JSX.Element {
     }
   }
 
-  return (
+  const shell = (
     <>
       <RendererDiagnosticsSync
         route={selected_route}
@@ -411,97 +410,77 @@ function AppContent(): JSX.Element {
         project_path={project_snapshot.path}
         project_session_status={project_session_status}
       />
-      <SidebarProvider
-        open={!is_sidebar_collapsed}
-        onOpenChange={on_open_change}
+      <div
+        className="app-shell"
         style={
           {
-            "--sidebar-width": "256px",
-            "--sidebar-width-icon": "72px",
+            "--titlebar-height": `${shell_info.titleBarHeight}px`,
+            "--titlebar-safe-area-start": `${shell_info.titleBarSafeAreaStart}px`,
+            "--titlebar-safe-area-end": `${shell_info.titleBarSafeAreaEnd}px`,
           } as CSSProperties
         }
       >
-        <main
-          className="app-shell"
-          style={
-            {
-              "--titlebar-height": `${shell_info.titleBarHeight}px`,
-              "--titlebar-safe-area-start": `${shell_info.titleBarSafeAreaStart}px`,
-              "--titlebar-safe-area-end": `${shell_info.titleBarSafeAreaEnd}px`,
-            } as CSSProperties
-          }
-        >
-          <AppTitlebar title={app_title} project_name={project_name} />
-          <section className="shell-body">
-            <AppSidebar
-              groups={NAVIGATION_GROUPS}
-              selected_route={selected_route}
-              disabled_route_ids={disabled_route_ids}
-              app_language={settings_snapshot.app_language}
-              is_language_updating={is_app_language_updating}
-              show_log_badge={log_badge_visible}
-              profile_label_key={
-                update_release_url === null ? "app.profile.status" : "app.profile.update_available"
-              }
-              profile_tooltip_key={
-                update_release_url === null
-                  ? "app.profile.status_tooltip"
-                  : "app.profile.update_available_tooltip"
-              }
-              is_profile_update_available={update_release_url !== null}
-              on_select_route={handle_select_route}
-              on_open_logs={handle_open_logs}
-              on_select_app_language={handle_select_app_language}
-              on_profile_action={handle_profile_action}
-            />
+        <AppTitlebar title={app_title} />
+        <section className="shell-body">
+          <AppSidebar
+            groups={NAVIGATION_GROUPS}
+            selected_route={selected_route}
+            app_language={settings_snapshot.app_language}
+            is_language_updating={is_app_language_updating}
+            show_log_badge={log_badge_visible}
+            profile_label_key={
+              update_release_url === null ? "app.profile.status" : "app.profile.update_available"
+            }
+            profile_tooltip_key={
+              update_release_url === null
+                ? "app.profile.status_tooltip"
+                : "app.profile.update_available_tooltip"
+            }
+            is_profile_update_available={update_release_url !== null}
+            on_select_route={handle_select_route}
+            on_open_logs={handle_open_logs}
+            on_select_app_language={handle_select_app_language}
+            on_profile_action={handle_profile_action}
+            projects={
+              initial_state_status === "ready"
+                ? { project_view_active: global_route === null, select: select_open_project }
+                : undefined
+            }
+          />
 
-            <SidebarInset
-              className="workspace-frame"
-              data-layout={active_screen.workspace_layout}
-              aria-label={t(active_screen.title_key)}
-            >
-              {initial_state_status === "ready" ? (
-                <AppNavigationProvider
-                  selected_route={selected_route}
-                  navigate_to_route={handle_select_route}
-                  agent_input_request={agent_input_request}
-                  clear_agent_input_request={() => set_agent_input_request(null)}
+          <main
+            className="workspace-frame"
+            data-layout={global_route === null ? "edge-to-edge" : active_screen.workspace_layout}
+            aria-label={t(active_screen.title_key)}
+          >
+            {initial_state_status === "ready" ? (
+              global_route !== null ? (
+                <ScreenComponent />
+              ) : active_project ? (
+                <ProjectScopeContext
+                  key={active_project.snapshot.projectId}
+                  value={{ projectId: active_project.snapshot.projectId }}
                 >
-                  <AgentChatProvider>
-                    <AgentAttention />
-                    <ProjectSessionUiStateProvider>
-                      <ProjectLifecycleProvider>
-                        <TranslationExportProvider>
-                          <ProjectTranslationStatsProvider>
-                            <BatchTaskSessionProvider>
-                              <QualityRuleStatisticsProvider>
-                                <ScreenOutlet
-                                  selected_route={selected_route}
-                                  active_component={ScreenComponent}
-                                />
-                              </QualityRuleStatisticsProvider>
-                            </BatchTaskSessionProvider>
-                          </ProjectTranslationStatsProvider>
-                        </TranslationExportProvider>
-                      </ProjectLifecycleProvider>
-                    </ProjectSessionUiStateProvider>
-                  </AgentChatProvider>
-                </AppNavigationProvider>
-              ) : initial_state_status === "error" ? (
-                <AppContentState
-                  status="error"
-
-                  on_retry={() => {
-                    void load_initial_state();
-                  }}
-                />
+                  <ProjectSessionProvider>
+                    <ProjectWorkspace project={active_project} selected={selected_route} />
+                  </ProjectSessionProvider>
+                </ProjectScopeContext>
               ) : (
-                <AppContentState status="loading" />
-              )}
-            </SidebarInset>
-          </section>
-        </main>
-      </SidebarProvider>
+                <EmptyWorkspaceState />
+              )
+            ) : initial_state_status === "error" ? (
+              <AppContentState
+                status="error"
+                on_retry={() => {
+                  void load_initial_state();
+                }}
+              />
+            ) : (
+              <AppContentState status="loading" />
+            )}
+          </main>
+        </section>
+      </div>
 
       <UpdateDialog
         state={update_dialog_state}
@@ -520,6 +499,64 @@ function AppContent(): JSX.Element {
       />
     </>
   );
+  if (initial_state_status !== "ready") return shell;
+  return (
+    <AppNavigationProvider
+      project_id={active_project_id}
+      selected_route={selected_route}
+      navigate_to_route={handle_select_route}
+      agent_input_request={agent_input_request}
+      clear_agent_input_request={() => set_pending_agent_input(null)}
+    >
+      <ProjectLifecycleProvider
+        before_open={() => prepare_page_leave(view_scope())}
+        show_project={show_project}
+      >
+        <EnsureTemporaryProject />
+        <OpenProjectAttention />
+        {shell}
+      </ProjectLifecycleProvider>
+    </AppNavigationProvider>
+  );
+}
+
+/** 每次进入零工程阶段只尝试创建一次；失败后由空态保留人工恢复入口。 */
+function EnsureTemporaryProject(): null {
+  const { open_projects } = useDesktopState();
+  const lifecycle = useProjectLifecycle();
+  const attempted_empty_state = useRef(false); // 同一零工程阶段失败后等待用户手动恢复。
+  useEffect(() => {
+    if (open_projects.length > 0) {
+      attempted_empty_state.current = false;
+      return;
+    }
+    if (lifecycle.busy || attempted_empty_state.current) return;
+    attempted_empty_state.current = true;
+    lifecycle.request_create({ silent: true });
+  }, [lifecycle, open_projects.length]);
+  return null;
+}
+
+/** 自动创建失败时保留两个生命周期入口，不维护第二套草稿。 */
+function EmptyWorkspaceState(): JSX.Element {
+  const { t } = useI18n();
+  const lifecycle = useProjectLifecycle();
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-muted-foreground">
+      <PackageOpen className="size-8" aria-hidden="true" />
+      <p>{t("app.workspace.projects_empty")}</p>
+      <div className="flex gap-2">
+        <AppButton variant="outline" onClick={() => lifecycle.request_create()}>
+          <FilePlus aria-hidden="true" />
+          {t("project.create.title")}
+        </AppButton>
+        <AppButton variant="outline" onClick={() => lifecycle.request_open()}>
+          <FolderOpen aria-hidden="true" />
+          {t("project.open.title")}
+        </AppButton>
+      </div>
+    </div>
+  );
 }
 
 /** 高频 task 诊断订阅隔离在无 UI 子节点，避免任务进度刷新整棵应用壳。 */
@@ -529,19 +566,24 @@ function RendererDiagnosticsSync(props: {
   project_path: string;
   project_session_status: "idle" | "warming" | "ready";
 }): null {
-  const task_snapshot = useBatchTranslationSnapshot();
+  const task_snapshot = useBatchTaskSnapshot();
   const { route, project_loaded, project_path, project_session_status } = props;
-  useEffect(() => {
-    update_renderer_diagnostics_context({
-      route,
-      project: summarize_project_state_for_diagnostics({
+  const project = useMemo(
+    () =>
+      summarize_project_state_for_diagnostics({
         loaded: project_loaded,
         path: project_path,
         sessionStatus: project_session_status,
       }),
+    [project_loaded, project_path, project_session_status],
+  ); // 批量进度高频发布，工程路径只在工程摘要变化时计算哈希。
+  useEffect(() => {
+    update_renderer_diagnostics_context({
+      route,
+      project,
       task: summarize_task_snapshot_for_diagnostics(task_snapshot),
     });
-  }, [project_loaded, project_path, project_session_status, route, task_snapshot]);
+  }, [project, route, task_snapshot]);
   return null;
 }
 

@@ -1,4 +1,4 @@
-import { AGENT_PENDING_WRITE_SUMMARY_FIELDS } from "@shared/agent";
+import { AGENT_PENDING_WRITE_SUMMARY_FIELDS, type AgentPendingWritePreview } from "@shared/agent";
 import { AgentTimelineStore } from "./agent-timeline-store";
 export type { AgentTimelineSlice } from "./agent-timeline-store";
 import { AppError } from "@shared/error";
@@ -11,7 +11,6 @@ import {
   AGENT_QUESTION_OPTION_MIN,
   AGENT_QUESTION_PROMPT_LIMIT,
   AGENT_CHAT_EVENT_TOPIC,
-  AGENT_INACTIVE_CHAT_ID,
   normalize_agent_assistant_message_parts,
   normalize_agent_message_input,
 } from "@shared/agent";
@@ -25,8 +24,6 @@ import type {
   AgentInputQueueSnapshot,
   AgentMessageInput,
   AgentPendingDecision,
-  AgentPendingWritePreview,
-  AgentPendingWriteSample,
   AgentQuestion,
   AgentQuestionResponse,
   AgentQueuedInput,
@@ -46,7 +43,8 @@ import type {
 import { normalize_agent_doing } from "@shared/agent-doing";
 import { is_json_record, read_json_record, type JsonRecord } from "@domain/json";
 import { LOCALES } from "@domain/app-language";
-import { api_fetch, api_get, open_event_stream } from "@frontend/app/desktop/desktop-api";
+import { createAgentApi } from "@frontend/app/desktop/scoped-api";
+import { subscribe_desktop_events } from "@frontend/app/desktop/desktop-events";
 import {
   read_agent_input_history,
   replace_agent_input_history,
@@ -64,9 +62,9 @@ export type AgentCommand =
   | "fork"
   | "revise"
   | "continue"
+  | "reset"
   | "compact"
   | "stop"
-  | "reset"
   | "queue_update"
   | "queue_delete"
   | "queue_reorder"
@@ -80,6 +78,7 @@ export type AgentControlsSlice = Readonly<{
   state: AgentChatStatus;
   doing: string | null; // 模型维护的任务阶段
   pendingDecision: AgentPendingDecision | null;
+  exportedRoundId: string | null;
   context: AgentContextSnapshot;
   usage: AgentUsageSnapshot;
   transport: AgentTransportState;
@@ -106,8 +105,8 @@ export type AgentChatActions = Readonly<{
   sendQueuedMessage: (id: string) => Promise<void>;
   continue: (message?: AgentMessageInput) => Promise<void>;
   compactContext: () => Promise<void>;
-  stop: () => Promise<void>;
   reset: () => Promise<void>;
+  stop: () => Promise<void>;
   resolveQuestion: (response: AgentQuestionResponse) => Promise<void>;
   resolveWriteApproval: (decision: AgentWriteApprovalDecision) => Promise<void>;
   setQuestionFocused: (id: string, focused: boolean) => void;
@@ -130,6 +129,7 @@ const EMPTY_CONTROLS: AgentControlsSlice = {
   state: "idle",
   doing: null,
   pendingDecision: null,
+  exportedRoundId: null,
   context: { tokens: null, compactable: false, limits: null },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   transport: "restoring",
@@ -155,12 +155,14 @@ export class AgentChatStore {
   private revision = 0;
   private loaded_once = false;
   private connection_generation = 0; // 每次连接或断开都推进，隔离迟到的 SSE / `snapshot` 异步结果
-  private event_source: EventSource | null = null;
+  private unsubscribe_events: (() => void) | undefined;
   private restoring_generation: number | null = null; // 同一连接世代只允许一个 `snapshot` 恢复请求
   private pending_events: AgentChatEvent[] = []; // `snapshot` 期间暂存，成功后按 `revision` 重放
-  private readonly draft = new AgentInputDraft();
+  private readonly draft: AgentInputDraft;
+  public readonly api: ReturnType<typeof createAgentApi>;
+  public readonly projectId: string | undefined;
   private input_history: string[];
-  private pending_input: PendingInputCommand | null;
+  private pending_input: PendingInputCommand | null = null;
   private readonly listeners: Record<StoreSlice, Set<Listener>> = {
     speed: new Set(),
     run_output: new Set(),
@@ -180,9 +182,12 @@ export class AgentChatStore {
   public constructor(
     storage: Storage,
     on_error: (error: unknown, context: "decision" | "restore") => void,
+    projectId?: string,
   ) {
     this.storage = storage;
-    this.pending_input = read_pending_input(storage);
+    this.projectId = projectId;
+    this.api = createAgentApi(projectId);
+    this.draft = new AgentInputDraft(this.api.upload);
     this.on_error = on_error;
     this.countdown = new AgentDecisionCountdown(
       () => this.emit("countdown"),
@@ -212,8 +217,8 @@ export class AgentChatStore {
       sendQueuedMessage: this.send_queued_message,
       continue: this.continue_chat,
       compactContext: this.compact_context,
+      reset: () => this.reset(),
       stop: this.stop,
-      reset: this.reset,
       resolveQuestion: this.resolve_question,
       resolveWriteApproval: this.resolve_write_approval,
       setQuestionFocused: (id, focused) => this.countdown.set_focused(id, focused),
@@ -269,8 +274,8 @@ export class AgentChatStore {
   /** Provider 挂载后先建立并订阅 SSE，再读取 `snapshot`。重复连接会令旧异步结果失效。 */
   public connect(): void {
     const generation = ++this.connection_generation;
-    this.event_source?.close();
-    this.event_source = null;
+    this.unsubscribe_events?.();
+    this.unsubscribe_events = undefined;
     this.restoring_generation = null;
     this.pending_events = [];
     this.set_controls({ transport: "restoring" });
@@ -282,9 +287,46 @@ export class AgentChatStore {
     this.connection_generation += 1;
     this.restoring_generation = null;
     this.pending_events = [];
-    this.event_source?.close();
-    this.event_source = null;
+    this.unsubscribe_events?.();
+    this.unsubscribe_events = undefined;
     this.sync_countdown();
+  }
+
+  /** 工程关闭后释放订阅和未完成的上传。 */
+  public dispose(): void {
+    this.disconnect();
+    this.draft.cancel_uploads();
+    this.set_controls({ transport: "disconnected" });
+  }
+
+  /** 重置可用性同时取决于会话事实和本地草稿。 */
+  public readonly subscribe_reset = (listener: Listener): (() => void) => {
+    const unsubscribe = [
+      this.subscribe_controls(listener),
+      this.subscribe_timeline(listener),
+      this.subscribe_queue(listener),
+      this.draft.subscribe(listener),
+    ];
+    return () => unsubscribe.forEach((dispose) => dispose());
+  };
+
+  /** 草稿和待发队列也是重置可清理的内容。 */
+  public readonly can_reset = (): boolean => {
+    const draft = this.draft.read();
+    return (
+      this.controls.transport === "ready" &&
+      this.controls.state === "idle" &&
+      this.controls.command === null &&
+      (this.get_timeline().entryIds.length > 0 ||
+        this.queue.inputQueue.items.length > 0 ||
+        draft.text.trim() !== "" ||
+        draft.attachments.length > 0)
+    );
+  };
+
+  /** 重置完成仍通过权威快照切换身份，命令回执只提供修订号。 */
+  public async reset(): Promise<void> {
+    await this.execute_command("reset", () => this.api.post<AgentCommandAck>("/api/agent/reset"));
   }
 
   /** 连接世代阻止断开或重连前的迟到响应覆盖当前会话。 */
@@ -292,26 +334,30 @@ export class AgentChatStore {
     return generation === this.connection_generation;
   }
 
-  /** 拿到 EventSource 后立即挂载事件监听，再读取 `snapshot`，避免恢复窗口丢失增量。 */
+  /** 先订阅共享事件流再读快照，避免恢复窗口丢失增量。 */
   private async connect_event_stream(generation: number): Promise<void> {
     try {
-      const source = open_event_stream();
-      if (!this.is_current(generation)) {
-        source.close();
-        return;
-      }
-      this.event_source = source;
       let opened_once = false;
-      source.addEventListener(AGENT_CHAT_EVENT_TOPIC, ((message: MessageEvent<string>) =>
-        this.receive_message(message, generation)) as EventListener);
-      source.onopen = () => {
-        if (!this.is_current(generation)) return;
-        if (opened_once) void this.restore_snapshot(generation);
-        opened_once = true;
-      };
-      source.onerror = () => {
-        if (this.is_current(generation)) this.set_transport_failure();
-      };
+      this.unsubscribe_events = subscribe_desktop_events({
+        projectId: this.projectId,
+        events: {
+          [AGENT_CHAT_EVENT_TOPIC]: (payload) => this.receive_event(payload, generation),
+        },
+        onMalformed: () => this.recover_event_stream(generation),
+        onOpen: () => {
+          if (!this.is_current(generation)) return;
+          if (
+            opened_once ||
+            this.controls.transport === "disconnected" ||
+            this.controls.transport === "restore_failed"
+          )
+            void this.restore_snapshot(generation);
+          opened_once = true;
+        },
+        onError: () => {
+          if (this.is_current(generation)) this.set_transport_failure();
+        },
+      });
       await this.restore_snapshot(generation);
     } catch (error) {
       if (this.is_current(generation)) {
@@ -343,6 +389,7 @@ export class AgentChatStore {
       next.state === this.controls.state &&
       next.doing === this.controls.doing &&
       next.pendingDecision === this.controls.pendingDecision &&
+      next.exportedRoundId === this.controls.exportedRoundId &&
       next.context.tokens === this.controls.context.tokens &&
       next.context.compactable === this.controls.context.compactable &&
       next.context.limits?.context_window === this.controls.context.limits?.context_window &&
@@ -365,7 +412,7 @@ export class AgentChatStore {
   private sync_countdown(): void {
     this.countdown.sync(
       this.controls.pendingDecision,
-      this.event_source !== null &&
+      this.unsubscribe_events !== undefined &&
         this.restoring_generation === null &&
         this.controls.transport === "ready" &&
         this.controls.command === null,
@@ -373,10 +420,10 @@ export class AgentChatStore {
   }
 
   /** 按修订实时接收事件，只在快照恢复期间暂存。 */
-  private receive_message(message: MessageEvent<string>, generation: number): void {
+  private receive_event(payload: unknown, generation: number): void {
     if (!this.is_current(generation)) return;
     try {
-      const event = normalize_agent_event(JSON.parse(message.data) as unknown);
+      const event = normalize_agent_event(payload);
       if (event === null) return;
       if (this.restoring_generation === generation) {
         this.pending_events.push(event);
@@ -385,9 +432,15 @@ export class AgentChatStore {
         void this.restore_snapshot(generation);
       }
     } catch {
-      this.set_transport_failure();
-      void this.restore_snapshot(generation);
+      this.recover_event_stream(generation);
     }
+  }
+
+  /** 损坏帧或应用失败时，从当前连接世代重新读取完整快照。 */
+  private recover_event_stream(generation: number): void {
+    if (!this.is_current(generation)) return;
+    this.set_transport_failure();
+    void this.restore_snapshot(generation);
   }
 
   /** 首次恢复失败与已连接后的断线具有不同的页面恢复语义。 */
@@ -403,7 +456,7 @@ export class AgentChatStore {
     try {
       try {
         const snapshot = normalize_snapshot(
-          await api_get<AgentChatSnapshot>("/api/agent/snapshot"),
+          await this.api.get<AgentChatSnapshot>("/api/agent/snapshot"),
         );
         if (!this.is_current(generation)) return;
         this.apply_snapshot(snapshot);
@@ -434,17 +487,16 @@ export class AgentChatStore {
     if (snapshot.revision < this.revision) return;
     this.batching = true;
     try {
-      // 无工程时禁止添加附件，正文草稿可安全带入首个工程对话。
-      if (
-        this.chat_id !== null &&
-        this.chat_id !== AGENT_INACTIVE_CHAT_ID &&
-        snapshot.chatId !== this.chat_id
-      ) {
+      if (this.chat_id !== null && snapshot.chatId !== this.chat_id) {
+        this.storage.removeItem(pending_input_key(this.chat_id));
         this.draft.clear();
         this.input = this.create_input_state(this.input.revision + 1);
         this.emit("input");
       }
-      this.chat_id = snapshot.chatId;
+      if (this.chat_id !== snapshot.chatId) {
+        this.pending_input = read_pending_input(this.storage, snapshot.chatId);
+        this.chat_id = snapshot.chatId;
+      }
       this.revision = snapshot.revision;
       this.set_token_speed(snapshot.tokenSpeed);
       this.set_run_output(snapshot.runOutput);
@@ -456,6 +508,7 @@ export class AgentChatStore {
         state: snapshot.state,
         doing: snapshot.doing,
         pendingDecision: snapshot.pendingDecision,
+        exportedRoundId: snapshot.exportedRoundId,
         context: snapshot.context,
         usage: snapshot.usage,
       };
@@ -543,6 +596,9 @@ export class AgentChatStore {
       case "run_output":
         this.set_run_output(change.runOutput);
         break;
+      case "exported_round":
+        this.set_controls({ exportedRoundId: change.exportedRoundId });
+        break;
       case "chat_status":
         this.set_controls({ state: change.state });
         break;
@@ -571,12 +627,14 @@ export class AgentChatStore {
   /** 命令槽只负责串行提交，回执用于核对事件投影是否追上后端。 */
   private async execute_command(
     command: Exclude<AgentCommand, null>,
-    request: () => Promise<AgentCommandAck>,
+    request: () => Promise<AgentCommandAck | undefined>,
   ): Promise<void> {
     if (this.controls.command !== null) return;
     this.set_controls({ command });
     try {
-      const acknowledgement = normalize_acknowledgement(await request());
+      const result = await request();
+      if (result === undefined) return;
+      const acknowledgement = normalize_acknowledgement(result);
       if (acknowledgement.revision > this.revision)
         await this.restore_snapshot(this.connection_generation);
     } finally {
@@ -607,15 +665,15 @@ export class AgentChatStore {
         chatId: chatId!,
         commandId: crypto.randomUUID(),
         kind,
-        request: structuredClone(request),
-        message: message === null ? null : structuredClone(message),
+        request, // 各入口已生成本次命令的独立载荷。
+        message,
       };
     }
     const pending = this.pending_input;
     // 命令身份必须先持久化，存储失败直接阻止发送，避免重载后失去幂等依据。
-    this.storage.setItem(PENDING_INPUT_KEY, JSON.stringify(pending));
+    this.storage.setItem(pending_input_key(pending.chatId), JSON.stringify(pending));
     const result = normalize_input_ack(
-      await api_fetch<AgentInputCommandAck>(path, {
+      await this.api.post<AgentInputCommandAck>(path, {
         ...pending.request,
         chatId: pending.chatId,
         commandId: pending.commandId,
@@ -632,13 +690,8 @@ export class AgentChatStore {
   private async reconcile_input(): Promise<AgentInputCommandAck | null> {
     const pending = this.pending_input;
     if (pending === null) return null;
-    if (pending.chatId !== this.chat_id) {
-      this.pending_input = null;
-      this.storage.removeItem(PENDING_INPUT_KEY);
-      return null;
-    }
     const result = normalize_input_ack(
-      await api_fetch<AgentInputCommandAck>("/api/agent/input-status", {
+      await this.api.post<AgentInputCommandAck>("/api/agent/input-status", {
         chatId: pending.chatId,
         commandId: pending.commandId,
       }),
@@ -652,7 +705,7 @@ export class AgentChatStore {
   /** 消费已确认命令，只清除仍与该命令一致的草稿。 */
   private finish_input(pending: PendingInputCommand, result: AgentInputCommandAck): void {
     if (this.pending_input !== pending) return;
-    this.storage.removeItem(PENDING_INPUT_KEY);
+    this.storage.removeItem(pending_input_key(pending.chatId));
     this.pending_input = null;
     const message = pending.message;
     if (result.status === "accepted" && message !== null) {
@@ -677,15 +730,38 @@ export class AgentChatStore {
     if (this.controls.transport === "restoring" || !this.loaded_once) return;
     const normalized = normalize_agent_message_input(message);
     if (normalized === null) return;
-    await this.execute_command("send", () =>
-      this.submit_input(
-        "send",
-        "/api/agent/message",
-        agent_message_request(normalized),
-        normalized,
-      ),
-    );
+    await this.execute_command("send", () => this.submit_message(normalized));
   };
+
+  /** 转正后的新周期先恢复会话，再提交已经完成上传的原消息。 */
+  public async send_after_ready(message: AgentMessageInput): Promise<void> {
+    await this.execute_command("send", async () => {
+      if (!(await this.wait_for_ready())) {
+        return;
+      }
+      const normalized = normalize_agent_message_input(message);
+      if (normalized === null) throw new AppError("runtime.cancelled");
+      return this.submit_message(normalized);
+    });
+  }
+
+  /** 恢复期间订阅连接状态，终态或释放后解除监听。 */
+  private wait_for_ready(): Promise<boolean> {
+    if (this.controls.transport !== "restoring")
+      return Promise.resolve(this.controls.transport === "ready");
+    return new Promise((resolve) => {
+      const unsubscribe = this.subscribe_controls(() => {
+        if (this.controls.transport === "restoring") return;
+        unsubscribe();
+        resolve(this.controls.transport === "ready");
+      });
+    });
+  }
+
+  /** 普通发送与建项交接共用受理入口和可重试的命令身份。 */
+  private submit_message(message: AgentMessageInput): Promise<AgentCommandAck> {
+    return this.submit_input("send", "/api/agent/message", agent_message_request(message), message);
+  }
 
   /** 规范替换内容，队列事实由后端事件更新。 */
   private readonly update_queued_message = async (
@@ -695,7 +771,7 @@ export class AgentChatStore {
     const normalized = normalize_agent_message_input(message);
     if (normalized === null) return;
     await this.execute_command("queue_update", () =>
-      api_fetch<AgentCommandAck>("/api/agent/queue/update", {
+      this.api.post<AgentCommandAck>("/api/agent/queue/update", {
         id,
         message: agent_message_request(normalized),
       }),
@@ -705,14 +781,14 @@ export class AgentChatStore {
   /** 提交删除意图，等待后端发布新队列。 */
   private readonly delete_queued_message = async (id: string): Promise<void> => {
     await this.execute_command("queue_delete", () =>
-      api_fetch<AgentCommandAck>("/api/agent/queue/delete", { id }),
+      this.api.post<AgentCommandAck>("/api/agent/queue/delete", { id }),
     );
   };
 
   /** 复制顺序载荷，避免调用者后续修改影响请求。 */
   private readonly reorder_queued_messages = async (ids: readonly string[]): Promise<void> => {
     await this.execute_command("queue_reorder", () =>
-      api_fetch<AgentCommandAck>("/api/agent/queue/reorder", { ids: [...ids] }),
+      this.api.post<AgentCommandAck>("/api/agent/queue/reorder", { ids: [...ids] }),
     );
   };
 
@@ -787,19 +863,14 @@ export class AgentChatStore {
       return;
     }
     await this.execute_command("compact", () =>
-      api_fetch<AgentCommandAck>("/api/agent/context/compact"),
+      this.api.post<AgentCommandAck>("/api/agent/context/compact"),
     );
   };
 
   /** 仅运行中的会话接受停止请求。 */
   private readonly stop = async (): Promise<void> => {
     if (this.controls.state !== "running") return;
-    await this.execute_command("stop", () => api_fetch<AgentCommandAck>("/api/agent/stop"));
-  };
-
-  /** 请求后端重置，通过快照和事件清理前端会话。 */
-  private readonly reset = async (): Promise<void> => {
-    await this.execute_command("reset", () => api_fetch<AgentCommandAck>("/api/agent/reset"));
+    await this.execute_command("stop", () => this.api.post<AgentCommandAck>("/api/agent/stop"));
   };
 
   /** 普通问题只向对应窄入口提交当前 pending 的身份与答案。 */
@@ -807,7 +878,7 @@ export class AgentChatStore {
     const pending = this.controls.pendingDecision;
     if (pending?.kind !== "question") return;
     await this.submit_decision(pending.id, () =>
-      api_fetch<AgentCommandAck>("/api/agent/question/resolve", { id: pending.id, response }),
+      this.api.post<AgentCommandAck>("/api/agent/question/resolve", { id: pending.id, response }),
     );
   };
 
@@ -818,7 +889,7 @@ export class AgentChatStore {
     const pending = this.controls.pendingDecision;
     if (pending?.kind !== "write_approval") return;
     await this.submit_decision(pending.id, () =>
-      api_fetch<AgentCommandAck>("/api/agent/write-approval/resolve", {
+      this.api.post<AgentCommandAck>("/api/agent/write-approval/resolve", {
         id: pending.id,
         decision,
       }),
@@ -885,6 +956,7 @@ function normalize_snapshot(value: unknown): AgentChatSnapshot {
   const doing = normalize_doing(record["doing"]);
   const token_speed = normalize_token_speed(record["tokenSpeed"]);
   const run_output = normalize_run_output(record["runOutput"]);
+  const exported_round_id = normalize_exported_round_id(record["exportedRoundId"]);
   const context = normalize_context(record["context"]);
   const usage = normalize_usage(record["usage"]);
   if (
@@ -894,7 +966,8 @@ function normalize_snapshot(value: unknown): AgentChatSnapshot {
     context === null ||
     usage === null ||
     token_speed === undefined ||
-    run_output === undefined
+    run_output === undefined ||
+    exported_round_id === undefined
   ) {
     throw new TypeError("Agent snapshot is invalid.");
   }
@@ -911,6 +984,7 @@ function normalize_snapshot(value: unknown): AgentChatSnapshot {
     usage,
     tokenSpeed: token_speed,
     runOutput: run_output,
+    exportedRoundId: exported_round_id,
   };
 }
 
@@ -963,6 +1037,12 @@ function normalize_agent_change(value: unknown): AgentChatChange | null {
       const run_output = normalize_run_output(record["runOutput"]);
       return run_output === undefined ? null : { type: "run_output", runOutput: run_output };
     }
+    case "exported_round": {
+      const exported_round_id = normalize_exported_round_id(record["exportedRoundId"]);
+      return exported_round_id === undefined
+        ? null
+        : { type: "exported_round", exportedRoundId: exported_round_id };
+    }
     case "context": {
       const context = normalize_context(record["context"]);
       return context === null ? null : { type: "context", context };
@@ -993,6 +1073,12 @@ function normalize_token_speed(value: unknown): AgentTokenSpeedSnapshot | undefi
     speed >= 0
     ? { roundId: round_id, tokensPerSecond: speed }
     : undefined;
+}
+
+/** 快照与增量共用导出轮次契约，`undefined` 表示载荷无效。 */
+function normalize_exported_round_id(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 /** 运行输出必须带条目身份和三段文本。`null` 表示无运行输出，`undefined` 表示载荷无效。 */
@@ -1156,6 +1242,9 @@ function normalize_entry(value: unknown): AgentEntry[] {
       return [{ ...base, delivery: "steer", status: "success", endedAt: ended_at }];
     }
     const average_speed = value["averageTokensPerSecond"];
+    // 模型标识只用于展示，未知值降级为 null 而不是丢弃整条轮次。
+    const model_id =
+      typeof value["modelId"] === "string" && value["modelId"] !== "" ? value["modelId"] : null;
     if (
       value["delivery"] !== "round" ||
       (ended_at !== null && (typeof ended_at !== "number" || !Number.isInteger(ended_at))) ||
@@ -1168,9 +1257,6 @@ function normalize_entry(value: unknown): AgentEntry[] {
     ) {
       return [];
     }
-    // 模型标识只用于展示，未知值降级为 null 而不是丢弃整条轮次。
-    const model_id =
-      typeof value["modelId"] === "string" && value["modelId"] !== "" ? value["modelId"] : null;
     return [
       {
         ...base,
@@ -1178,7 +1264,7 @@ function normalize_entry(value: unknown): AgentEntry[] {
         status,
         endedAt: ended_at,
         averageTokensPerSecond: average_speed,
-        modelId: model_id,
+        ...(model_id === null ? {} : { modelId: model_id }),
       },
     ];
   }
@@ -1269,112 +1355,91 @@ function normalize_pending_decision(value: unknown): AgentPendingDecision | null
     summary[field] = count;
   }
   if (Object.values(summary).every((count) => count === 0)) return undefined;
+  const preview = normalize_write_preview(value["preview"]);
   return {
     kind: "write_approval",
     id,
     summary,
-    preview: normalize_write_preview(value["preview"]),
+    ...(preview === null ? {} : { preview }),
   };
 }
 
-/** 预览是可选展示，字段损坏时退回仅摘要，不阻断当前决定。 */
+/** 预览只用于展示；字段不合法时整块丢弃，授权仍按摘要进行。 */
 function normalize_write_preview(value: unknown): AgentPendingWritePreview | null {
   if (!is_json_record(value)) return null;
-  const total = read_nonnegative_integer(value["total"]);
-  const file_total = read_nonnegative_integer(value["file_total"]);
-  const distinct_dst = read_nonnegative_integer(value["distinct_dst"]);
-  const noop = read_nonnegative_integer(value["noop"]);
-  const empty = read_nonnegative_integer(value["empty"]);
+  const total = read_preview_count(value["total"]);
+  const file_total = read_preview_count(value["file_total"]);
+  const distinct_dst = read_preview_count(value["distinct_dst"]);
+  const noop = read_preview_count(value["noop"]);
+  const empty = read_preview_count(value["empty"]);
   if (
     total === null ||
     file_total === null ||
     distinct_dst === null ||
     noop === null ||
-    empty === null ||
-    typeof value["truncated"] !== "boolean"
+    empty === null
   )
     return null;
-  const files = read_write_preview_files(value["files"]);
-  const sample = read_write_preview_sample(value["sample"]);
-  const top_dst = read_write_preview_top(value["top_dst"]);
-  const cumulative = read_write_preview_cumulative(value["cumulative"]);
-  if (files === null || sample === null || top_dst === undefined || cumulative === undefined)
-    return null;
+  const files = Array.isArray(value["files"]) ? value["files"] : [];
+  const sample = Array.isArray(value["sample"]) ? value["sample"] : [];
   return {
     total,
     file_total,
-    files,
     distinct_dst,
-    top_dst,
-    sample,
     noop,
     empty,
-    truncated: value["truncated"],
-    cumulative,
+    files: files.flatMap((entry) => {
+      if (!is_json_record(entry) || typeof entry["path"] !== "string") return [];
+      const count = read_preview_count(entry["count"]);
+      return count === null ? [] : [{ path: entry["path"], count }];
+    }),
+    sample: sample.flatMap((entry) => {
+      if (
+        !is_json_record(entry) ||
+        !Number.isSafeInteger(entry["item_id"]) ||
+        typeof entry["file_path"] !== "string" ||
+        typeof entry["src"] !== "string" ||
+        typeof entry["before"] !== "string" ||
+        typeof entry["after"] !== "string"
+      )
+        return [];
+      return [
+        {
+          item_id: entry["item_id"] as number,
+          file_path: entry["file_path"],
+          src: entry["src"],
+          before: entry["before"],
+          after: entry["after"],
+        },
+      ];
+    }),
+    top_dst: normalize_top_dst(value["top_dst"]),
+    cumulative: normalize_cumulative(value["cumulative"]),
+    truncated: value["truncated"] === true,
   };
 }
 
-/** 文件计数只展示有界列表；单项损坏时整段预览退回摘要。 */
-function read_write_preview_files(value: unknown): { path: string; count: number }[] | null {
-  if (!Array.isArray(value)) return null;
-  const files: { path: string; count: number }[] = [];
-  for (const row of value) {
-    if (!is_json_record(row) || typeof row["path"] !== "string") return null;
-    const count = read_nonnegative_integer(row["count"]);
-    if (count === null) return null;
-    files.push({ path: row["path"], count });
-  }
-  return files;
+function normalize_cumulative(value: unknown): AgentPendingWritePreview["cumulative"] {
+  if (!is_json_record(value)) return null;
+  const total = read_preview_count(value["total"]);
+  const same_dst = read_preview_count(value["same_dst"]);
+  if (total === null || same_dst === null) return null;
+  return {
+    total,
+    same_dst,
+    top_dst: normalize_top_dst(value["top_dst"]),
+    risky: value["risky"] === true,
+  };
 }
 
-function read_write_preview_top(
-  value: unknown,
-): { text: string; count: number } | null | undefined {
-  if (value === null) return null;
-  if (!is_json_record(value) || typeof value["text"] !== "string") return undefined;
-  const count = read_nonnegative_integer(value["count"]);
-  return count === null ? undefined : { text: value["text"], count };
+function normalize_top_dst(value: unknown): Readonly<{ text: string; count: number }> | null {
+  if (!is_json_record(value) || typeof value["text"] !== "string") return null;
+  const count = read_preview_count(value["count"]);
+  return count === null ? null : { text: value["text"], count };
 }
 
-function read_write_preview_sample(value: unknown): AgentPendingWriteSample[] | null {
-  if (!Array.isArray(value)) return null;
-  const sample: AgentPendingWriteSample[] = [];
-  for (const row of value) {
-    if (!is_json_record(row)) return null;
-    const item_id = read_nonnegative_integer(row["item_id"]);
-    if (
-      item_id === null ||
-      typeof row["file_path"] !== "string" ||
-      typeof row["src"] !== "string" ||
-      typeof row["before"] !== "string" ||
-      typeof row["after"] !== "string"
-    )
-      return null;
-    sample.push({
-      item_id,
-      file_path: row["file_path"],
-      src: row["src"],
-      before: row["before"],
-      after: row["after"],
-    });
-  }
-  return sample;
-}
-
-function read_write_preview_cumulative(
-  value: unknown,
-): AgentPendingWritePreview["cumulative"] | undefined {
-  if (value === undefined || value === null) return null;
-  if (!is_json_record(value) || typeof value["risky"] !== "boolean") return undefined;
-  const total = read_nonnegative_integer(value["total"]);
-  const same_dst = read_nonnegative_integer(value["same_dst"]);
-  const top_dst = read_write_preview_top(value["top_dst"]);
-  if (total === null || same_dst === null || top_dst === undefined) return undefined;
-  return { total, same_dst, top_dst, risky: value["risky"] };
-}
-
-function read_nonnegative_integer(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+function read_preview_count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 /** 问题投影复核选项数量、文本与身份唯一性。 */
@@ -1455,14 +1520,21 @@ function normalize_input_ack(value: unknown): AgentInputCommandAck {
 }
 
 /** 本地存储是输入边界，损坏的记录不能成为可重发命令。 */
-function read_pending_input(storage: Storage): PendingInputCommand | null {
-  const raw = storage.getItem(PENDING_INPUT_KEY);
+function pending_input_key(chatId: string): string {
+  return `${PENDING_INPUT_KEY}:${chatId}`;
+}
+
+function read_pending_input(storage: Storage, chatId: string): PendingInputCommand | null {
+  const key = pending_input_key(chatId);
+  const scoped = storage.getItem(key);
+  const raw = scoped ?? storage.getItem(PENDING_INPUT_KEY);
   if (raw === null) return null;
+  let pending: PendingInputCommand;
   try {
     const value: unknown = JSON.parse(raw);
     if (
       !is_json_record(value) ||
-      typeof value["chatId"] !== "string" ||
+      value["chatId"] !== chatId ||
       typeof value["commandId"] !== "string" ||
       !is_json_record(value["request"])
     )
@@ -1476,8 +1548,8 @@ function read_pending_input(storage: Storage): PendingInputCommand | null {
       kind !== "continue"
     )
       return null;
-    return {
-      chatId: value["chatId"],
+    pending = {
+      chatId,
       commandId: value["commandId"],
       kind,
       request: value["request"],
@@ -1486,4 +1558,10 @@ function read_pending_input(storage: Storage): PendingInputCommand | null {
   } catch {
     return null; // 无效 JSON 没有可识别的发送身份，不能恢复执行。
   }
+  if (scoped === null) {
+    // 已发布版本只持有一条待确认记录。原对话恢复时迁移，保留提交身份。
+    storage.setItem(key, raw);
+    storage.removeItem(PENDING_INPUT_KEY);
+  }
+  return pending;
 }

@@ -32,8 +32,6 @@ import type { Supervisor } from "../../../../native/supervisor";
 import { read_agent_process_output } from "../../process-output";
 import type { AgentImageOptions } from "../../../../shared/agent-image";
 import { default_native_fs } from "../../../../native/native-fs";
-import { resolve_workspace_runtime_entry } from "../../../../native/workspace-runtime";
-import type { ProxyResolver } from "../../../network/proxy-route";
 import type { AppPathService } from "../../../app/app-path-service";
 import type { PackageSource } from "../../package-source";
 import {
@@ -54,7 +52,7 @@ export type AgentWorkspaceRunRequest = AgentExecutionRequest &
     inspectSources?: WorkspaceInspectSourcesPort; // 父进程内绑定本次工作区执行，不经过 IPC 序列化
     emitImage?: (path: string, signal: AbortSignal, options?: AgentImageOptions) => Promise<void>;
     doing?: (text: string | null) => Promise<void>; // 本次执行借用会话写入口，不持有状态副本
-    packageSource?: (signal: AbortSignal) => Promise<PackageSource>; // 已绑定受理时的对话
+    packageSource?: (signal: AbortSignal) => Promise<PackageSource>; // 应用共用的默认源查询
   }>;
 
 type WorkspaceProcessResult = {
@@ -80,20 +78,17 @@ export class AgentWorkspaceRunError extends Error {
 /** 父进程拥有执行、取消与回收。Node 自身拥有程序及其异步任务的完成语义。 */
 export class AgentWorkspaceRunner {
   private readonly execution: AgentExecutionRuntime;
-  private readonly proxy_resolver: ProxyResolver; // 经宿主查询当前 Session，子进程共用同一代理策略。
   private readonly paths: Pick<
     AppPathService,
     "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir"
   >;
 
-  /** 保存当前应用版本的启动资源与宿主代理端口。 */
+  /** 保存当前应用版本的共享执行环境与技能目录入口。 */
   public constructor(options: {
     execution: AgentExecutionRuntime;
-    proxyResolver: ProxyResolver;
     paths: Pick<AppPathService, "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir">;
   }) {
     this.execution = options.execution;
-    this.proxy_resolver = options.proxyResolver;
     this.paths = options.paths;
   }
 
@@ -129,8 +124,10 @@ export class AgentWorkspaceRunner {
     signal.throwIfAborted();
     // 宿主先解析祖先链接，cwd、预加载与模块根使用同一真实位置。
     const workspace_path = default_native_fs.real_path(request.workspacePath);
-    const runtime_directory = default_native_fs.real_path(this.execution.runtimeDirectory);
-    const bootstrap_path = resolve_workspace_runtime_entry(runtime_directory, "bootstrap");
+    const agent_runtime_directory = default_native_fs.real_path(
+      this.execution.agentRuntimeDirectory,
+    );
+    const bootstrap_path = path.join(agent_runtime_directory, "bootstrap.mjs");
     const user_skill_directory = this.paths.get_agent_user_skill_dir();
     default_native_fs.make_dir(user_skill_directory); // `ws.userSkillDirectory` 承诺目录存在
     // 技能模块可能经逻辑入口或真实位置加载，npm 依赖解析按两者匹配，每次 run 都重新解析。
@@ -163,13 +160,14 @@ export class AgentWorkspaceRunner {
         // 保留工作材料与技能的逻辑入口，模块解析钩子同时匹配逻辑位置和真实位置。
         "--preserve-symlinks",
         "--preserve-symlinks-main",
+        "--disable-warning=ExperimentalWarning",
         "--import",
         pathToFileURL(bootstrap_path).href,
       ],
       cwd: workspace_path,
       // 启动参数由 runner 拥有，禁止继承父进程的 Node 注入选项。入口标记只交给根进程。
       env: { ...env, [AGENT_WORKSPACE_ENTRY_ENV]: "1" },
-      // Windows 跳过 libuv 的隐式 Job，让所有目标共用监管程序持有的具名 Job。
+      // Windows 跳过 libuv 的隐式 Job，由本次监管程序登记目标。
       detached: true,
       windowsHide: true,
       stdio: ["ignore", stdout.fd, stderr.fd, "ipc"],
@@ -177,7 +175,7 @@ export class AgentWorkspaceRunner {
 
     const process_result = await this.run_process(
       path.resolve(workspace_path, request.scriptPath),
-      runtime_directory,
+      agent_runtime_directory,
       user_skill_directory,
       [...new Set(skill_module_roots.map((entry) => pathToFileURL(entry + path.sep).href))],
       launch_options,
@@ -200,7 +198,7 @@ export class AgentWorkspaceRunner {
   /** 子进程直接写入日志文件。父进程只处理 IPC 和生命周期，close 后再读取结果。 */
   private run_process(
     script_path: string,
-    runtime_directory: string,
+    agent_runtime_directory: string,
     user_skill_directory: string,
     skill_roots: readonly string[],
     launch_options: ForkOptions,
@@ -212,6 +210,7 @@ export class AgentWorkspaceRunner {
     return new Promise((resolve, reject) => {
       const child = fork(script_path, [], launch_options);
       const requests = new Map<number, AbortController>();
+      const leases = new Map<number, () => void>();
       const operations = new Set<Promise<void>>(); // 回收前等待宿主资源实际结算
       let closed = false;
       let terminal_error: unknown; // 首个终止原因拥有结果，close 只负责回收与结算
@@ -243,15 +242,33 @@ export class AgentWorkspaceRunner {
         requests.set(id, controller);
         // 生命周期归 runner，参数校验与业务执行归具体工具。
         const execute = async () => {
+          if (request.kind === "acquire_resource") {
+            const { resource } = request;
+            if (resource !== "npm" && resource !== "uv" && resource !== "gpu")
+              throw new Error("Invalid workspace resource.");
+            const release = await this.execution.acquire_resource(
+              owner,
+              resource,
+              controller.signal,
+            );
+            if (controller.signal.aborted) {
+              release();
+              throw controller.signal.reason;
+            }
+            leases.set(id, release);
+            return id;
+          }
+          if (request.kind === "release_resource") {
+            leases.get(request.lease)?.();
+            leases.delete(request.lease);
+            return null;
+          }
           if (request.kind === "search")
             return execute_search_request(request, controller.signal, run_request.search);
           if (request.kind === "doing")
             return execute_doing_request(request, controller.signal, run_request.doing);
           if (request.kind === "emit_image")
             return await execute_image_request(request, controller.signal, run_request.emitImage);
-          if (request.kind === "resolve_proxy" && typeof request.url === "string") {
-            return this.proxy_resolver.resolveProxy(request.url, controller.signal);
-          }
           if (request.kind === "resolve_package_source") {
             if (!run_request.packageSource) throw new Error("Package source unavailable.");
             return run_request.packageSource(controller.signal);
@@ -366,7 +383,8 @@ export class AgentWorkspaceRunner {
             userSkillDirectory: user_skill_directory,
             fontsDirectory: this.execution.fontsDirectory,
             nodeRoot: this.execution.nodeRoot,
-            runtimeDirectory: runtime_directory,
+            agentRuntimeDirectory: agent_runtime_directory,
+            agentNpmCliDirectory: this.execution.agentNpmCliDirectory,
             moduleRoots: skill_roots,
             uv: this.execution.uv,
             inference: this.execution.inference,

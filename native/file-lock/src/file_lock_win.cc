@@ -1,5 +1,4 @@
-// Mantém um handle de diretório sem FILE_SHARE_DELETE: o Windows recusa
-// renomear ou apagar o diretório enquanto este handle estiver aberto.
+// 持有目录句柄且不共享删除权限：句柄打开期间 Windows 拒绝重命名或删除该目录。
 #include <node_api.h>
 #include <windows.h>
 

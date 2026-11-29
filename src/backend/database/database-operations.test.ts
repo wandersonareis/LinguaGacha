@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { NativeFs } from "../../native/native-fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -65,7 +65,7 @@ function has_project_sidecar(lg_path: string): boolean {
 /** 复制持有未检查点 WAL 的工程，模拟异常退出后遗留的主文件与 WAL，返回副本路径。 */
 function create_crashed_project(lg_path: string, name: string): string {
   const crashed_path = project_path(name);
-  using holder = new DatabaseSync(lg_path); // 保持连接，阻止检查点合并 WAL。
+  using holder = new Database(lg_path); // 保持连接，阻止检查点合并 WAL。
   holder.exec("PRAGMA wal_autocheckpoint=0");
   holder.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run("wal_probe", '"wal"');
   fs.copyFileSync(lg_path, crashed_path);
@@ -82,14 +82,14 @@ function read_project_data(lg_path: string): Array<Buffer | null> {
 
 /** 读取 SQLite 文件头中的自动回收模式，直接观察 .lg 物理契约。 */
 function read_auto_vacuum_mode(lg_path: string): number {
-  using db = new DatabaseSync(lg_path);
+  using db = new Database(lg_path);
   const row = db.prepare("PRAGMA auto_vacuum").get();
   return Number(row?.["auto_vacuum"] ?? 0);
 }
 
 /** 构造使用旧物理模式的最小工程，供首次打开场景验证真实转换。 */
 function create_legacy_project(lg_path: string, name: string): void {
-  using db = new DatabaseSync(lg_path);
+  using db = new Database(lg_path);
   db.exec(`
     PRAGMA auto_vacuum=NONE;
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -172,7 +172,7 @@ describe("ProjectDatabase", () => {
     await database.read_project_preview(lg_path);
     expect(fs.readFileSync(lg_path)).toEqual(before);
     expect(has_project_sidecar(lg_path)).toBe(false);
-    let handle: DatabaseSync | undefined;
+    let handle: Database | undefined;
     vi.spyOn(preview, "read_project_preview").mockImplementationOnce((db) => {
       handle = db;
       db.exec("DELETE FROM meta");
@@ -192,7 +192,7 @@ describe("ProjectDatabase", () => {
       writer.set_meta(lg_path, "target_app_version", "02.001.0"),
     );
     {
-      using db = new DatabaseSync(lg_path);
+      using db = new Database(lg_path);
       db.exec("ALTER TABLE assets DROP COLUMN sort_order");
     }
     const original = fs.readFileSync(lg_path);
@@ -224,7 +224,7 @@ describe("ProjectDatabase", () => {
   it("无效版本字段允许准备并在事务中修正，缺失文件不会被查询创建", async () => {
     const { database, lg_path } = await create_database_project("invalid-version");
     {
-      using db = new DatabaseSync(lg_path);
+      using db = new Database(lg_path);
       db.exec("UPDATE meta SET value = 'invalid-json' WHERE key = 'target_app_version'");
     }
     await database.prepare(lg_path);
@@ -244,7 +244,7 @@ describe("ProjectDatabase", () => {
     const { database, lg_path } = await create_database_project("scope-timing");
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    const close = vi.spyOn(Database.prototype, "close");
     const read = (reader: ProjectDatabaseAccess) => {
       expect(reader.get_all_meta(lg_path).probe).toBe("scope-timing");
       expect(close).not.toHaveBeenCalled();
@@ -281,7 +281,7 @@ describe("ProjectDatabase", () => {
       for (const close_fails of [false, true]) {
         const close = new Error("close failed");
         if (close_fails)
-          vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+          vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
             throw close;
           });
         const operation = () => {
@@ -326,9 +326,9 @@ describe("ProjectDatabase", () => {
   it("WAL 初始化失败会关闭连接并删除本次创建的空文件", async () => {
     const database = create_database();
     const target = project_path("failed-wal.lg");
-    const original = DatabaseSync.prototype.exec;
-    const failure = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
-      this: DatabaseSync,
+    const original = Database.prototype.exec;
+    const failure = vi.spyOn(Database.prototype, "exec").mockImplementation(function (
+      this: Database,
       sql,
     ) {
       if (sql === "PRAGMA journal_mode=WAL")
@@ -348,7 +348,7 @@ describe("ProjectDatabase", () => {
   it("提交后关闭失败保留工程并明确禁止重放写入", async () => {
     const database = create_database();
     const target = project_path("committed.lg");
-    vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+    vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
       throw new Error("close failed");
     });
     await expect(
@@ -394,15 +394,15 @@ describe("ProjectDatabase", () => {
     "真实进程持锁：持续占用=%s",
     async (persistent) => {
       const target = project_path("locked.lg");
-      // 子进程独立释放锁，父进程阻塞在 DatabaseSync 时仍能观察真实 SQLite 等待行为。
+      // 子进程独立释放锁，父进程阻塞在 Database 时仍能观察真实 SQLite 等待行为。
       const child = spawn(
         process.execPath,
         [
           "--input-type=commonjs",
           "-e",
           `
-      const { DatabaseSync } = require('node:sqlite');
-      const db = new DatabaseSync(process.argv[1]);
+      const { Database } = require('node:sqlite');
+      const db = new Database(process.argv[1]);
       db.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
       process.on('message', (delay) => {
         setTimeout(() => { db.exec('COMMIT'); db.close(); process.disconnect(); }, delay);
@@ -465,7 +465,7 @@ describe("ProjectDatabase", () => {
     const lg_path = project_path("legacy-auto-vacuum.lg");
     create_legacy_project(lg_path, "legacy-auto-vacuum");
     {
-      using db = new DatabaseSync(lg_path);
+      using db = new Database(lg_path);
       db.exec("CREATE TABLE retired_payload (data BLOB NOT NULL)");
       db.prepare("INSERT INTO retired_payload (data) VALUES (?)").run(
         Buffer.alloc(2 * 1024 * 1024, 0x41),
@@ -487,9 +487,9 @@ describe("ProjectDatabase", () => {
     const lg_path = project_path("deferred-auto-vacuum.lg");
     create_legacy_project(lg_path, "deferred-auto-vacuum");
     const database = create_database();
-    const original_exec = DatabaseSync.prototype.exec;
+    const original_exec = Database.prototype.exec;
     let vacuum_failed = false;
-    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+    vi.spyOn(Database.prototype, "exec").mockImplementation(function (this: Database, sql) {
       if (sql === "VACUUM") {
         vacuum_failed = true;
         throw new Error("vacuum unavailable");
@@ -524,6 +524,83 @@ describe("ProjectDatabase", () => {
       database.export_snapshot(project_path("missing.lg"), missing_output),
     ).rejects.toMatchObject({ code: "project.not_found" });
     expect(fs.existsSync(missing_output)).toBe(false);
+  });
+
+  it("重命名保留遗留 WAL 中已提交的数据", async () => {
+    const { database, lg_path } = await create_database_project("rename-clean");
+    const source_path = create_crashed_project(lg_path, "rename-crashed.lg");
+    const target_path = project_path("renamed.lg");
+
+    await database.move_project_file(source_path, target_path);
+
+    expect(await read_meta(database, target_path, "wal_probe", null)).toBe("wal");
+    expect(fs.existsSync(source_path)).toBe(false);
+    expect(has_project_sidecar(source_path)).toBe(false);
+  });
+
+  it("跨文件系统移动在目标目录原子复制后删除源工程", async () => {
+    const { lg_path: source_path } = await create_database_project("move-cross-volume");
+    const target_path = project_path("moved-cross-volume.lg");
+    const native = new NativeFs();
+    const rename = native.rename.bind(native);
+    vi.spyOn(native, "rename").mockImplementation((source, destination) => {
+      if (source === source_path && destination === target_path) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      rename(source, destination);
+    });
+    const database = new ProjectDatabase("1.0.0", native);
+    cleanup_databases.push(database);
+
+    await database.move_project_file(source_path, target_path);
+
+    expect(fs.existsSync(source_path)).toBe(false);
+    expect(await read_meta(database, target_path, "probe", null)).toBe("move-cross-volume");
+  });
+
+  it("跨文件系统复制完成但源文件无法删除时移除目标副本", async () => {
+    const { lg_path: source_path } = await create_database_project("move-source-locked");
+    const target_path = project_path("move-source-locked-target.lg");
+    const native = new NativeFs();
+    const rename = native.rename.bind(native);
+    const unlink = native.unlink.bind(native);
+    vi.spyOn(native, "rename").mockImplementation((source, destination) => {
+      if (source === source_path && destination === target_path)
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      rename(source, destination);
+    });
+    vi.spyOn(native, "unlink").mockImplementation((target, options) => {
+      if (target === source_path) throw new Error("source locked");
+      unlink(target, options);
+    });
+    const database = new ProjectDatabase("1.0.0", native);
+    cleanup_databases.push(database);
+
+    await expect(database.move_project_file(source_path, target_path)).rejects.toMatchObject({
+      code: "file.io_failed",
+    });
+
+    expect(fs.existsSync(source_path)).toBe(true);
+    expect(fs.existsSync(target_path)).toBe(false);
+  });
+
+  it("改名预检区分目标副文件与源工程自己的 WAL", async () => {
+    const { database, lg_path } = await create_database_project("rename-source");
+    for (const suffix of ["-wal", "-shm"]) {
+      const target = project_path(`occupied${suffix}.lg`);
+      fs.writeFileSync(target + suffix, "occupied");
+      expect(() => database.check_rename_project_target(lg_path, target)).toThrow(
+        expect.objectContaining({ code: "project.already_exists" }),
+      );
+    }
+    if (process.platform === "win32") {
+      const source = create_crashed_project(lg_path, "rename-wal.lg");
+      const target = project_path("RENAME-WAL.lg");
+      expect(fs.existsSync(source + "-wal")).toBe(true);
+      expect(() => database.check_rename_project_target(source, target)).not.toThrow();
+      await database.move_project_file(source, target);
+      expect(await read_meta(database, target, "wal_probe", null)).toBe("wal");
+    }
   });
 
   it("替换失败时被覆盖工程连同遗留 WAL 原样归位，成功后新工程不重放旧 WAL", async () => {
@@ -604,7 +681,7 @@ describe("ProjectDatabase", () => {
     await database.close_project(lg_path);
     // 新工程已执行全部迁移，移除目标 id 才能模拟历史工程首次打开。
     {
-      using legacy_db = new DatabaseSync(lg_path);
+      using legacy_db = new Database(lg_path);
       legacy_db
         .prepare("UPDATE meta SET value = ? WHERE key = ?")
         .run(
@@ -637,23 +714,25 @@ describe("ProjectDatabase", () => {
 
   it("作用域结束后旧访问对象失效，排队读取等待事务提交", async () => {
     const { database, lg_path } = await create_database_project("queued");
+    const read_path =
+      process.platform === "win32" ? path.join(path.dirname(lg_path), "QUEUED.lg") : lg_path;
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     let saved: ProjectDatabaseAccess | undefined;
     const transaction = database.transaction(lg_path, async (writer) => {
       saved = writer;
-      writer.set_meta(lg_path, "value", 42);
+      writer.set_meta(read_path, "value", 42);
       entered.resolve();
       await finish.promise;
     });
     await entered.promise;
     let read_finished = false;
-    const read = database.get_all_meta(lg_path).then((meta) => {
+    const read = database.get_all_meta(read_path).then((meta) => {
       read_finished = true;
       return meta;
     });
     let preview_finished = false;
-    const preview = database.read_project_preview(lg_path).then((value) => {
+    const preview = database.read_project_preview(read_path).then((value) => {
       preview_finished = true;
       return value;
     });
@@ -671,7 +750,7 @@ describe("ProjectDatabase", () => {
 
   it("关闭失败保留连接，后续收尾可以重试", async () => {
     const { database, lg_path } = await create_database_project("close-retry");
-    vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+    vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
       throw new Error("close failed");
     });
     await expect(database.get_all_meta(lg_path)).rejects.toThrow();
@@ -738,8 +817,8 @@ describe("ProjectDatabase", () => {
 
   it("回滚失败时保留两个原因并关闭失效连接", async () => {
     const { database, lg_path } = await create_database_project("rollback-failed");
-    const original = DatabaseSync.prototype.exec;
-    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+    const original = Database.prototype.exec;
+    vi.spyOn(Database.prototype, "exec").mockImplementation(function (this: Database, sql) {
       if (sql === "ROLLBACK") throw new Error("rollback failed");
       return original.call(this, sql);
     });

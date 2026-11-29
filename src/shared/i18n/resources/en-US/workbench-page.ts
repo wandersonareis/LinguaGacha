@@ -2,7 +2,6 @@ import { zh_cn_workbench_page } from "../zh-CN/workbench-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_workbench_page = {
-  title: "Workbench",
   unit: {
     item: "Items",
   },
@@ -38,7 +37,6 @@ export const en_us_workbench_page = {
     },
     rename: {
       exists: "A file or folder with this name already exists",
-      invalid_name: 'Name must not be empty, contain \\ / : * ? " < > |, or end with a dot',
     },
     reset: {
       description: "Confirm resetting the selected file and all of its translation entries …?",

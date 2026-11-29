@@ -25,27 +25,20 @@ export const ITEM_FILE_TYPES = [
   "VTT",
   "LRC",
   "EPUB",
-  "XLSX",
-  "WOLFXLSX",
   "WOLFRPG",
   "RENPY_RPY",
   "RENPY",
-  "TRANS",
   "RPGMAKER_MV_MZ",
   "RPGMAKER_RGSS",
   "GODOT",
   "TYRANO",
   "KVJSON",
   "MESSAGEJSON",
-  "FFX_JSON",
-  "FFX_CSV",
-  "FFX_XLSX",
-  "FFX_STRINGS",
-  "FFX_PO",
   "GENERIC",
   "MEDIA",
   "IMAGE",
 ] as const;
+
 /** 内置格式身份；插件格式使用同形大写标识并随工程持久化。 */
 export type BuiltinItemFileType = (typeof ITEM_FILE_TYPES)[number];
 /** 格式身份只约束形状；未安装插件的旧工程仍保留原值，避免回写时丢失。 */
@@ -60,10 +53,9 @@ const ITEM_BUSINESS_SCHEMA = Type.Object({
   name_dst: ITEM_NAME_SCHEMA, // 角色姓名译文。
   extra_field: JSON_VALUE_SCHEMA, // 随条目持久化的格式私有扩展数据。
   tag: Type.String(), // 格式标签或资产内部定位信息。
-  file_type: Type.String({ pattern: ITEM_FILE_TYPE_PATTERN.source }), // 解析来源格式，决定导出处理器；插件格式同样持久化
+  file_type: Type.String({ pattern: ITEM_FILE_TYPE_PATTERN.source }), // 解析来源格式，决定导出处理器；插件格式同样持久化。
   file_path: Type.String(), // 工程内相对路径，对应原始资产。
   status: Type.Enum(ITEM_STATUSES), // 条目处理状态，用于统计和译文生成。
-  skip_internal_filter: Type.Boolean(), // 本条目是否跳过规则和语言过滤。
 });
 /** 格式解析尚未分配身份，迁移也可使用临时身份。 */
 const ITEM_SCHEMA = Type.Object({
@@ -117,7 +109,6 @@ const DEFAULT_ITEM: Omit<Item, "id"> = {
   file_type: "NONE",
   file_path: "",
   status: "NONE",
-  skip_internal_filter: false,
 };
 /** 格式输入与历史 JSON 在此补齐字段，已收窄的内部条目直接传递。 */
 export function create_item(payload: unknown = {}): Item {
@@ -136,7 +127,6 @@ export function create_item(payload: unknown = {}): Item {
     file_type,
     file_path: String(record["file_path"] ?? DEFAULT_ITEM.file_path),
     status: normalize_item_status(record["status"]),
-    skip_internal_filter: record["skip_internal_filter"] === true,
   };
 }
 /** 字段名转换只发生在公开与存储边界。 */
@@ -171,7 +161,7 @@ export function is_item_manual_status(value: unknown): value is ItemManualStatus
   return ITEM_MANUAL_STATUS_SET.has(value as ItemManualStatus);
 }
 
-// 文件格式只表示解析来源，不能用它替代文本规则语义
+// 文件格式只表示解析来源，不能用它替代文本规则语义；插件格式按同一形状持久化。
 export function is_item_file_type(value: unknown): value is ItemFileType {
   return typeof value === "string" && ITEM_FILE_TYPE_PATTERN.test(value);
 }

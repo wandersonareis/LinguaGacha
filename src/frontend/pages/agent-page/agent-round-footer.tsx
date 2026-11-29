@@ -30,7 +30,7 @@ export function AgentRoundFooter({ user }: { user: RoundEntry }): JSX.Element {
       <small className="agent-round-footer__label">
         {t(ROUND_LABEL_KEYS[user.status], { duration })}
       </small>
-      {user.modelId === null ? null : (
+      {user.modelId == null ? null : (
         <small className="agent-round-footer__model">
           <span className="agent-round-footer__separator" aria-hidden="true">
             ·

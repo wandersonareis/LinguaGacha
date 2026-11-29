@@ -1,5 +1,5 @@
 import { execa } from "execa";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Arch } from "builder-util";
 import { deploy_uv } from "./uv.mjs";
@@ -16,13 +16,7 @@ export function resolve_builder_arch(arch) {
 }
 
 /** afterPack 只负责目标平台产物，共享 npm 与种子在资源生成阶段完成。 */
-export async function deploy_packaged_tools({
-  root,
-  appDirectory,
-  workspaceDirectory,
-  platform,
-  arch,
-}) {
+export async function deploy_packaged_tools({ root, appDirectory, binDirectory, platform, arch }) {
   if (platform === "win32") {
     for (const name of ["cli", "berserker"]) {
       await build_native_tool({
@@ -34,43 +28,42 @@ export async function deploy_packaged_tools({
       });
     }
   }
-  await deploy_workspace_tools({ root, workspaceDirectory, platform, arch });
+  await deploy_bundled_tools({ root, binDirectory, platform, arch });
 }
 
 /** 开发与测试补齐宿主工具，发行调用方显式提供目标平台与架构。 */
-export async function deploy_workspace_tools({ root, workspaceDirectory, platform, arch }) {
-  const directory = path.join(workspaceDirectory, "bin", `${platform}-${arch}`);
+export async function deploy_bundled_tools({ root, binDirectory, platform, arch }) {
   await build_native_tool({
     root,
     name: "supervisor",
     platform,
     arch,
-    binary: path.join(directory, platform === "win32" ? "supervisor.exe" : "supervisor"),
+    binary: path.join(binDirectory, platform === "win32" ? "supervisor.exe" : "supervisor"),
   });
-  await deploy_uv({ root, workspaceDirectory, platform, arch });
-  await deploy_aria2({ root, workspaceDirectory, platform, arch });
+  await deploy_uv({ root, binDirectory, platform, arch });
+  await deploy_aria2({ root, binDirectory, platform, arch });
   if (platform === "win32") {
     await build_native_tool({
       root,
       name: "node",
       platform,
       arch,
-      binary: path.join(directory, "node.exe"),
+      binary: path.join(binDirectory, "node.exe"),
     });
     for (const name of ["npm", "npx"])
       await writeFile(
-        path.join(directory, `${name}.cmd`),
+        path.join(binDirectory, `${name}.cmd`),
         `@ECHO OFF\r\nSETLOCAL\r\nSET ELECTRON_RUN_AS_NODE=1\r\n"%LG_NODE_EXECUTABLE%" "%LG_NPM_CLI_ROOT%\\${name}-cli.js" %*\r\nEXIT /B %ERRORLEVEL%\r\n`,
       );
   } else {
     await writeFile(
-      path.join(directory, "node"),
+      path.join(binDirectory, "node"),
       '#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec "$LG_NODE_EXECUTABLE" "$@"\n',
       { mode: 0o755 },
     );
     for (const name of ["npm", "npx"])
       await writeFile(
-        path.join(directory, name),
+        path.join(binDirectory, name),
         `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec "$LG_NODE_EXECUTABLE" "$LG_NPM_CLI_ROOT/${name}-cli.js" "$@"\n`,
         { mode: 0o755 },
       );
@@ -83,16 +76,9 @@ async function build_native_tool({ root, name, platform, arch, binary }) {
     throw new Error(`Unsupported native target: ${platform}-${arch}`);
   const cwd = path.join(root, "buildtools/builder", name);
   await mkdir(path.dirname(binary), { recursive: true });
-  // 部分安全软件会拦截名为 *.test.exe 的临时测试二进制；显式命名后编译并执行。
-  const test_directory = path.join(root, "build", "native-test");
-  await mkdir(test_directory, { recursive: true });
-  const test_binary = path.join(
-    test_directory,
-    `${name}-check-${process.pid}${process.platform === "win32" ? ".exe" : ""}`,
-  );
   try {
     // 测试固定使用宿主平台与架构，交叉构建只影响最终可执行文件。
-    await execa("go", ["test", "-c", "-o", test_binary, "."], {
+    await execa("go", ["test", "./..."], {
       cwd,
       env: {
         ...process.env,
@@ -102,7 +88,6 @@ async function build_native_tool({ root, name, platform, arch, binary }) {
       },
       stdio: "inherit",
     });
-    await execa(test_binary, [], { cwd, stdio: "inherit" });
     await execa(
       "go",
       [
@@ -124,8 +109,6 @@ async function build_native_tool({ root, name, platform, arch, binary }) {
     if (cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOENT")
       throw new Error("Building native tools requires Go on PATH.", { cause });
     throw cause;
-  } finally {
-    await rm(test_binary, { force: true }).catch(() => undefined);
   }
   let info;
   try {

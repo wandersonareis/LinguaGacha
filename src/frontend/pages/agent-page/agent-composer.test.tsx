@@ -1,4 +1,5 @@
 import { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
+import { api_upload } from "@frontend/app/desktop/desktop-api";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,13 +23,13 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 describe("AgentComposer", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
-  let draft = new AgentInputDraft();
+  let draft = new AgentInputDraft(api_upload);
   afterEach(async () => {
     if (root) await act(async () => root?.unmount());
     container?.remove();
     container = null;
     root = null;
-    draft = new AgentInputDraft();
+    draft = new AgentInputDraft(api_upload);
     vi.useRealTimers();
   });
 
@@ -198,7 +199,6 @@ describe("AgentComposer", () => {
             command={null}
             can_continue_queue={false}
             queue_full={false}
-            can_reset={true}
             context={{ tokens: null, compactable: false, limits: null }}
             usage={{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }}
             model_selection={{
@@ -227,7 +227,6 @@ describe("AgentComposer", () => {
             approval_disabled={false}
             on_approval_mode_change={vi.fn()}
             on_stop={async () => {}}
-            on_reset={vi.fn()}
             {...options}
           />
         </TooltipProvider>,

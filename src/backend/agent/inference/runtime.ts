@@ -1,7 +1,10 @@
+import { acquire_workspace_resource } from "../workspace/runtime/request-channel";
+
 export type InferenceConfiguration = Readonly<{
-  modelsDirectory: string;
-  cacheDirectory: string;
-  runtimeDirectory: string;
+  modelsDirectory: string; // 跨版本保留的模型目录。
+  cacheDirectory: string; // 推理准备过程的可重建缓存。
+  binDirectory: string; // `aria2c` 所在的随包工具目录。
+  agentRuntimeDirectory: string; // 图片与媒体推理 Worker 入口目录。
 }>;
 
 let configuration: InferenceConfiguration | undefined; // 仅根脚本绑定，后代进程保持未绑定状态。
@@ -31,7 +34,16 @@ export function run_inference_operation<T>(
     return await action();
   };
   if (device === "cpu") return run();
-  const result = gpu_pending.then(run);
+  const result = gpu_pending.then(async () => {
+    if (shutdown_failure) throw shutdown_failure;
+    const release = await acquire_workspace_resource("gpu");
+    try {
+      return await run();
+    } finally {
+      // 回收未确认时继续占用，直至宿主结束整棵脚本进程树。
+      if (!shutdown_failure) await release();
+    }
+  });
   gpu_pending = result.catch(() => undefined); // 调用者接收错误，队尾只记录收尾顺序。
   return result;
 }

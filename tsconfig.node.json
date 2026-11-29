@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2025", "DOM", "DOM.Iterable"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["node", "electron-vite/node", "vite/client"],
     "tsBuildInfoFile": "./build/tsconfig.node.tsbuildinfo"
   },
@@ -14,7 +14,8 @@
     "src/gui",
     "src/index.ts",
     "src/native",
-    "src/shared"
+    "src/shared",
+    "src/virtual-modules.d.ts"
   ],
   "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/test"]
 }

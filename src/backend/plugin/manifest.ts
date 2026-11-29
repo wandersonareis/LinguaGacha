@@ -31,13 +31,14 @@ export type PluginDiscoveryResult = Readonly<{
 export function discover_plugins(
   plugins_root: string,
   native_fs: NativeFs = default_native_fs,
+  reserved_extensions: readonly string[] = [],
 ): PluginDiscoveryResult {
   const plugins: DiscoveredPlugin[] = [];
   const diagnostics: PluginDiscoveryDiagnostic[] = [];
   if (!native_fs.exists(plugins_root)) return { plugins, diagnostics };
 
   const seen_ids = new Set<string>();
-  const seen_extensions = new Set<string>();
+  const seen_extensions = new Set<string>(reserved_extensions);
   const seen_file_types = new Set<string>(ITEM_FILE_TYPES); // 内置格式优先占用身份。
   for (const name of native_fs
     .read_dir_names(plugins_root)

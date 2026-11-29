@@ -1,6 +1,6 @@
 ---
 name: godot
-description: 翻译、审校、分析、修改 Godot 或 ACTION GAME MAKER 游戏前必须加载。
+description: 翻译、审校、分析、修改 Godot 或 ACTION GAME MAKER 游戏前必须加载
 ---
 
 内置解析器识别 Godot 游戏，每个游戏导入为一个工程资产。ACTION GAME MAKER 基于 Godot 二次开发，按本技能处理。本技能提供 Godot 在各阶段的方法。
@@ -199,8 +199,6 @@ locale 精确比较，`en` 和 `en_US` 不算匹配。`project.binary.reference.
 - 可见文本补漏和依赖协调依据静态代码调查，无法证明没有遗漏。建议用户在游戏中抽查，并用截图定位遗漏。
 
 # 字体
-
-本引擎在百宝箱「修改游戏字体」的支持范围内。修改字体前用 `ask_user` 建议用户改用百宝箱。用户接受时结束本次修改。
 
 - 资源仍在 PCK 或 EXE 内嵌包中时，先展开为散装目录再修改。
 - `.import` 文件的 `[remap]` 节为 `type="FontFile"` 时，只把该节的 `path` 指向新字体资源，其余内容不变。

@@ -1,11 +1,10 @@
 import { normalize_setting_snapshot } from "@domain/setting";
 import { type JSX, act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import type {
-  ProjectSnapshot,
   SettingsSnapshot,
   SettingsSnapshotPayload,
 } from "@frontend/app/state/desktop-state-context";
@@ -14,10 +13,9 @@ import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-moc
 
 type SettingsFixture = {
   settings_snapshot: SettingsSnapshot;
-  project_snapshot: ProjectSnapshot;
   apply_settings_snapshot: ReturnType<typeof vi.fn>;
-  refresh_settings: ReturnType<typeof vi.fn>;
   commit_project_write: ReturnType<typeof vi.fn>;
+  refresh_settings: ReturnType<typeof vi.fn>;
 };
 
 const settings_fixture: { current: SettingsFixture } = {
@@ -72,13 +70,6 @@ function create_settings_fixture(): SettingsFixture {
   const settings_snapshot = create_settings_snapshot();
   return {
     settings_snapshot,
-    project_snapshot: {
-      path: "",
-      loaded: false,
-      file_count: 0,
-      languages: null,
-      storage: null,
-    },
     apply_settings_snapshot: vi.fn((payload: SettingsSnapshotPayload) => {
       const next_settings_snapshot = normalize_setting_snapshot(payload.settings);
       settings_fixture.current = {
@@ -87,11 +78,8 @@ function create_settings_fixture(): SettingsFixture {
       };
       return next_settings_snapshot;
     }),
+    commit_project_write: vi.fn(),
     refresh_settings: vi.fn(async () => settings_fixture.current.settings_snapshot),
-    commit_project_write: vi.fn(async ({ run }: { run: () => Promise<unknown> }) => ({
-      payload: await run(),
-      write_result: { accepted: true, changes: [] },
-    })),
   };
 }
 
@@ -99,13 +87,6 @@ describe("useFunctionSettingsState", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
   let latest_state: ReturnType<typeof useFunctionSettingsState> | null = null;
-
-  beforeEach(() => {
-    vi.mocked(api_fetch).mockImplementation(async (path) => {
-      if (path === "/api/settings/directory/available") return { available: true } as never;
-      throw new Error(`unexpected api_fetch: ${String(path)}`);
-    });
-  });
 
   afterEach(async () => {
     vi.unstubAllGlobals();
@@ -142,6 +123,21 @@ describe("useFunctionSettingsState", () => {
       root?.render(createElement(FunctionSettingsProbe));
     });
   }
+
+  it("提示词增强作为应用设置保存", async () => {
+    vi.mocked(api_fetch).mockResolvedValue({
+      settings: create_settings_snapshot({ prompt_enhancement_enable: false }),
+    } as never);
+    await render_hook();
+    await act(async () => {
+      await latest_state?.update_boolean_setting("prompt_enhancement_enable", false);
+    });
+    expect(api_fetch).toHaveBeenCalledExactlyOnceWith("/api/settings/update", {
+      prompt_enhancement_enable: false,
+    });
+    expect(latest_state?.snapshot.prompt_enhancement_enable).toBe(false);
+    expect(settings_fixture.current.commit_project_write).not.toHaveBeenCalled();
+  });
 
   it("超时设置经应用设置入口保存", async () => {
     vi.mocked(api_fetch).mockResolvedValue({
@@ -225,17 +221,10 @@ describe("useFunctionSettingsState", () => {
     await act(async () => {
       await latest_state?.update_translation_save_mode("FIXED");
     });
-    expect(
-      vi.mocked(api_fetch).mock.calls.filter(([path]) => path === "/api/settings/update"),
-    ).toEqual([
-      [
-        "/api/settings/update",
-        {
-          translation_save_mode: "FIXED",
-          translation_fixed_path: "E:/new",
-        },
-      ],
-    ]);
+    expect(api_fetch).toHaveBeenLastCalledWith("/api/settings/update", {
+      translation_save_mode: "FIXED",
+      translation_fixed_path: "E:/new",
+    });
     expect(latest_state?.snapshot.project_fixed_path).toBe("E:/projects");
     await act(async () => {
       await latest_state?.update_translation_save_mode("FIXED");
@@ -258,50 +247,6 @@ describe("useFunctionSettingsState", () => {
       "E:/projects",
     ]);
     pick.mockRestore();
-  });
-
-  it("工程打开时存储设置写入 .lg，并显示工程覆盖与可用性", async () => {
-    settings_fixture.current.project_snapshot = {
-      path: "E:/demo.lg",
-      loaded: true,
-      file_count: 1,
-      languages: null,
-      storage: {
-        translation_save_mode: "FIXED",
-        translation_fixed_path: "E:/project-translations",
-        project_backup_directory: "E:/project-backups",
-      },
-    };
-    vi.mocked(api_fetch).mockImplementation(async (path, body) => {
-      if (path === "/api/settings/directory/available") {
-        const requested = (body as { path: string }).path;
-        return { available: requested === "E:/project-translations" } as never;
-      }
-      if (path === "/api/project/settings/update") return { accepted: true, changes: [] } as never;
-      throw new Error(`unexpected api_fetch: ${String(path)}`);
-    });
-    await render_hook();
-    await act(async () => {});
-    expect(latest_state?.project_loaded).toBe(true);
-    expect(latest_state?.snapshot).toMatchObject({
-      translation_save_mode: "FIXED",
-      translation_fixed_path: "E:/project-translations",
-      project_backup_directory: "E:/project-backups",
-    });
-    expect(latest_state?.directory_availability).toEqual({
-      translation_fixed_path: true,
-      project_backup_directory: false,
-    });
-    await act(async () => {
-      await latest_state?.update_translation_save_mode("PROJECT");
-    });
-    expect(settings_fixture.current.commit_project_write).toHaveBeenCalledWith({
-      operation: "project.settings.update",
-      run: expect.any(Function),
-    });
-    expect(
-      vi.mocked(api_fetch).mock.calls.filter(([path]) => path === "/api/project/settings/update"),
-    ).toEqual([["/api/project/settings/update", { translation_save_mode: "PROJECT" }]]);
   });
 
   it("选择和保存期间分别标记对应行忙碌", async () => {
@@ -328,7 +273,6 @@ describe("useFunctionSettingsState", () => {
     expect(latest_state?.choosing_directory).toEqual({
       project_save_mode: false,
       translation_save_mode: true,
-      translation_fixed_path: false,
     });
     await act(async () => {
       resolve_pick({ canceled: false, paths: ["E:/chosen"] });

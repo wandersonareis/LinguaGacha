@@ -6,18 +6,22 @@ import { AgentExecutionRuntime } from "../execution/runtime";
 import { AgentWorkspaceRunner } from "../workspace/runtime/runner";
 import { AGENT_WORKSPACE_RUN_ROOT } from "../workspace/runtime/policy";
 import { AgentPackageSources } from "../package-source";
+import { t_main_log } from "../../log/log-text";
 
 it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
   "deployed visualization preserves audio, output and cancellation boundaries without recognition models",
   async () => {
     const root = path.resolve(process.env.LINGUAGACHA_VISUALIZE_REPORT!);
     const workspace = path.join(root, "workspace");
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
     await cp(path.resolve("public/fonts"), path.join(root, "fonts"), { recursive: true });
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.join(root, "fonts"),
       executablePath:
         process.env.LINGUAGACHA_TEST_ELECTRON ??
@@ -28,20 +32,18 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
         get_agent_models_dir: () => path.join(root, "models"),
         get_agent_media_cache_dir: () => path.join(root, "cache/media"),
         get_agent_python_root_dir: () => path.join(root, "python"),
-        get_agent_execution_lock_path: () => path.join(root, "node.lock"),
-        get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
+        get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
       },
       proxyResolver: { resolveProxy: async () => "DIRECT" },
     });
     const runner = new AgentWorkspaceRunner({
       execution,
-      proxyResolver: { resolveProxy: async () => "DIRECT" },
       paths: {
         get_agent_user_skill_dir: () => path.join(root, "skills"),
         get_agent_builtin_skill_dir: () => path.join(root, "builtin"),
       },
     });
-    const package_sources = new AgentPackageSources({ log: console.log }); // 验收使用真实地区判定
+    const package_sources = new AgentPackageSources({ log: console.log, t: t_main_log }); // 验收使用真实地区判定。
     const visualize_script = JSON.stringify(
       new URL("../../../../builtin/skills/media/scripts/visualize.py", import.meta.url).href,
     );
@@ -68,7 +70,7 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
           stdoutPath: `${scriptPath}.stdout.log`,
           stderrPath: `${scriptPath}.stderr.log`,
           timeoutMs: 900_000,
-          packageSource: (source_signal) => package_sources.resolve("acceptance", source_signal),
+          packageSource: (source_signal) => package_sources.resolve(source_signal),
         },
         signal,
       );

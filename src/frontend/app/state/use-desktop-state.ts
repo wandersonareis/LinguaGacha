@@ -24,13 +24,6 @@ function useDesktopStateStores() {
   return stores;
 }
 
-/** 只订阅完整任务快照。 */
-export function useBatchTranslationSnapshot() {
-  const store = useDesktopStateStores().batch_translation;
-  return useSyncExternalStore(store.subscribe, store.getSnapshot);
-}
-
-/** 只订阅全局运行占用快照。 */
 export function useRuntimeSnapshot() {
   const store = useDesktopStateStores().runtime;
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -42,11 +35,6 @@ export function useProjectChangeSignal() {
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
 }
 
-/** 返回 task store 的稳定写入口，供命令 ack 与 SSE 同步。 */
-export function useSyncBatchTranslationSnapshot() {
-  return useDesktopStateStores().batch_translation.applySnapshot;
-}
-
 /** 返回稳定的只读变更源，供生命周期消费者同步处理每次发布。 */
 export function useProjectChangeSignalSource(): ProjectChangeSignalSource {
   return useDesktopStateStores().projectChange;
@@ -56,8 +44,4 @@ export function useProjectChangeSignalSource(): ProjectChangeSignalSource {
 export function useBatchTaskSnapshot() {
   const store = useDesktopStateStores().batch_task;
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
-}
-/** 命令回执与事件共用当前任务镜像的写入口。 */
-export function useSyncBatchTaskSnapshot() {
-  return useDesktopStateStores().batch_task.applySnapshot;
 }

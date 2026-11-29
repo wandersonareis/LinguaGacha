@@ -19,13 +19,13 @@ import {
   type CommitPublication,
   type Conversation,
   type ConversationId,
+  type ConversationRecord,
   type EntryId,
   type Submission,
   type Tx,
   type SubmissionId,
   type TaskId,
   type TaskRecord,
-  type RunFailureReason,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
@@ -59,7 +59,7 @@ import {
 } from "./agent-chat-data";
 import { read_agent_compaction_result, type AgentCompactionResult } from "./agent-compaction";
 import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
-import { AgentContextBudget, read_agent_chat_context } from "./agent-chat-context";
+import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
 import { append_agent_chat_seed, type AgentChatSeed } from "./agent-chat-seed";
 import { AgentRuntimeLog, type AgentStopReason } from "./agent-runtime-log";
 import { read_agent_tool_calls } from "./agent-message";
@@ -71,18 +71,6 @@ import {
 
 const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 };
 const RESTORE_SCAN_PAGE_SIZE = 500;
-
-/** SDK 终止的轮次失败；原因和正文供服务层判断是否还能自动续跑。 */
-export class AgentRunFailureError extends Error {
-  public constructor(
-    public readonly reason: RunFailureReason,
-    public readonly detail: string | undefined,
-    message: string,
-  ) {
-    super(message);
-    this.name = "AgentRunFailureError";
-  }
-}
 
 export type AgentSubmitOptions = {
   queuedId?: string | null | undefined;
@@ -155,11 +143,11 @@ export type AgentExecution = {
   recoveryUsed: boolean;
   recoveryTask: TaskId | null;
   batchStopped: boolean; // 用户停止任一批量工具后，本轮拒绝从两个入口再次启动。
-  runPoint: { projectPath: string; task: string; externalWrite: boolean } | null; // 脚本前恢复点；发生外部写入时保留到轮次结束。
+  filesExported: boolean; // 本轮至少一次 `generateFiles()` 已成功生成暂存成果。
 };
 
 type ChatOptions = {
-  chatId: string;
+  documentKey: string;
   storage: Storage;
   readBatch?: <T>(callback: () => Promise<T>) => Promise<T>;
   cwd: string;
@@ -193,7 +181,6 @@ export class AgentChat {
     return this.view.usage;
   }
   public state: Readonly<AgentChatData> = AgentChatDoc.definition.initial(null); // 只读提交快照，写入由 `Harness` 事务生成
-  private readonly contextBudget = new AgentContextBudget(); // 每个会话独立校准近期保留预算
   private readonly taskExecutions = new Map<TaskId, AgentExecution>(); // 仅跟踪在途任务，Hook 沿用创建任务时的执行身份
   private readonly pendingCompactionLogs = new Map<number, string>(); // 开始时固定原因，摘要写入后结算日志
   private harness!: Harness;
@@ -290,15 +277,11 @@ export class AgentChat {
         ],
         hooks: [
           hook(GenerationTask, {
-            beforeRequest: (request, api) => {
-              chat.contextBudget.before_request(api.taskId, request.messages);
-            },
             onYield: (message, api) => {
               chat.register_recovery(chat.taskExecutions.get(api.taskId), message, api.taskId);
               return undefined;
             },
             afterResponse: async (message, api) => {
-              chat.contextBudget.after_response(api.taskId, message);
               if (
                 message.stopReason !== "length" &&
                 message.stopReason !== "error" &&
@@ -312,7 +295,7 @@ export class AgentChat {
               const execution = chat.taskExecutions.get(api.taskId);
               // `beforeCompact` 已确认摘要范围，此时持久化公开起点，恢复后沿用同一时间。
               await chat.harness.commit(async (tx) => {
-                const state = await tx.doc(AgentChatDoc, options.chatId, null);
+                const state = await tx.doc(AgentChatDoc, options.documentKey, null);
                 state.compactionStartedAt[api.taskId] ??= Date.now();
               }, BACKGROUND_CONTEXT);
               if (compaction.reason === "overflow") chat.consume_recovery(execution, "overflow");
@@ -332,7 +315,7 @@ export class AgentChat {
             enabled: true,
             reserveTokens: AGENT_COMPACTION_RESERVE_TOKENS,
             backgroundTokens: 0,
-            keepRecentTokens: chat.contextBudget.keepRecentTokens,
+            keepRecentTokens: AGENT_KEEP_RECENT_TOKENS,
           },
           retry: RETRY_SETTINGS,
         }),
@@ -342,32 +325,38 @@ export class AgentChat {
       },
       BACKGROUND_CONTEXT,
     );
-    chat.harness.subscribeClose(() => {
-      chat.sealed = true;
-      chat.failedRound = chat.execution?.roundId ?? null;
-      chat.failedAt = Date.now();
-      chat.execution?.controller.abort();
-      options.onClosing?.(chat); // 只通知外层取消交互，不在 SDK 回调内等待关闭。
-    });
+    chat.harness.subscribeClose(() => chat.seal());
     void chat.harness.closed.then((end) => {
       if (end.kind === "failed") chat.failure ??= end.error;
-      if (chat.failure !== undefined) {
-        chat.view.fail_round(chat.failedRound, chat.failedAt);
-      }
+      if (chat.failure !== undefined) chat.view.fail_round(chat.failedRound, chat.failedAt);
       options.onChange();
     });
-    chat.unsubscribe = chat.harness.observeCommits({
-      advance: (publication) => chat.observe_commit(publication),
-      end: (end) => {
-        if (end.kind === "listener_error") chat.fail_projection(end.error);
-      },
-    }).detach;
     try {
+      const inspection = await chat.harness.inspect(BACKGROUND_CONTEXT);
+      for (const submission of inspection.submissions)
+        if (submission.status === "queued")
+          await chat.harness.abortSubmission(submission.id, BACKGROUND_CONTEXT);
+      for (const task of inspection.tasks)
+        await chat.harness.abortTask(task.record.id, BACKGROUND_CONTEXT);
+      if (inspection.tasks.length > 0) {
+        chat.harness.resume();
+        await Promise.all(
+          inspection.tasks.map(({ record }) =>
+            chat.harness.waitForTask(record.id, BACKGROUND_CONTEXT),
+          ),
+        );
+      }
+      chat.unsubscribe = chat.harness.observeCommits({
+        advance: (publication) => chat.observe_commit(publication),
+        end: (end) => {
+          if (end.kind === "listener_error") chat.fail_projection(end.error);
+        },
+      }).detach;
       chat.conversation =
         (await chat.restore_records()) ??
         (await chat.harness.root(BACKGROUND_CONTEXT, {
           init: async (tx, id) => {
-            const state = await tx.doc(AgentChatDoc, options.chatId, null);
+            const state = await tx.doc(AgentChatDoc, options.documentKey, null);
             state.activeConversationId = id;
             await tx.appendEntry(id, { kind: "linguagacha.start" });
           },
@@ -403,7 +392,7 @@ export class AgentChat {
       recoveryUsed: false,
       recoveryTask: null,
       batchStopped: false,
-      runPoint: null,
+      filesExported: false,
     };
     this.execution = execution;
     return execution;
@@ -435,33 +424,52 @@ export class AgentChat {
       } while (cursor !== undefined);
     };
     this.state =
-      (await this.harness.snapshot(AgentChatDoc, this.options.chatId, BACKGROUND_CONTEXT)) ??
+      (await this.harness.snapshot(AgentChatDoc, this.options.documentKey, BACKGROUND_CONTEXT)) ??
       AgentChatDoc.definition.initial(null);
     const active = this.state.activeConversationId;
-    const conversation =
-      active === null ? undefined : await this.harness.conversation(active, BACKGROUND_CONTEXT);
-    if (active !== null && conversation === undefined) throw new AppError("file.invalid_structure");
-    // 合并直接存储读取。Harness 的查询会进 SDK 队列，必须先于数据库队列取锁。
+    if (active === null) return undefined;
+    const conversation = await this.harness.conversation(active, BACKGROUND_CONTEXT);
+    if (conversation === undefined) throw new AppError("file.invalid_structure");
     await this.read_batch(async () => {
-      await restore(this.view.conversations, (cursor) =>
+      const candidates = new Map<ConversationId, ConversationRecord>();
+      await restore(candidates, (cursor) =>
         storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
       );
-      if (conversation !== undefined) {
-        await restore(this.view.records, (cursor) =>
-          storage.scanEntries(
-            { conversationId: conversation.id },
+      let root = active;
+      for (
+        let parent = candidates.get(root)?.parent;
+        parent !== undefined;
+        parent = candidates.get(root)?.parent
+      )
+        root = parent.conversationId;
+      for (const record of candidates.values()) {
+        if (
+          record.id !== root &&
+          (record.parent === undefined ||
+            !this.view.conversations.has(record.parent.conversationId))
+        )
+          continue;
+        this.view.conversations.set(record.id, record);
+        await restore(this.view.submissions, (cursor) =>
+          storage.scanSubmissions(
+            { conversationId: record.id },
+            RESTORE_SCAN_PAGE_SIZE,
+            cursor,
+            BACKGROUND_CONTEXT,
+          ),
+        );
+        await restore(this.view.compactions, (cursor) =>
+          storage.scanTasks(
+            { kind: CompactionTask.definition.name, conversationId: record.id },
             RESTORE_SCAN_PAGE_SIZE,
             cursor,
             BACKGROUND_CONTEXT,
           ),
         );
       }
-      await restore(this.view.submissions, (cursor) =>
-        storage.scanSubmissions({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
-      );
-      await restore(this.view.compactions, (cursor) =>
-        storage.scanTasks(
-          { kind: CompactionTask.definition.name },
+      await restore(this.view.records, (cursor) =>
+        storage.scanEntries(
+          { conversationId: active },
           RESTORE_SCAN_PAGE_SIZE,
           cursor,
           BACKGROUND_CONTEXT,
@@ -477,24 +485,8 @@ export class AgentChat {
 
   /** 先全部标记取消，再启动 SDK 收尾，防止打开历史时重新运行工具或模型。 */
   private async recover(): Promise<void> {
-    this.schedule_refresh();
-    await this.flush();
-    const inspection = await this.harness.inspect(BACKGROUND_CONTEXT);
-    for (const submission of inspection.submissions)
-      if (submission.status === "queued")
-        await this.harness.abortSubmission(submission.id, BACKGROUND_CONTEXT);
-    for (const task of inspection.tasks)
-      await this.harness.abortTask(task.record.id, BACKGROUND_CONTEXT);
-    if (inspection.tasks.length > 0) {
-      this.harness.resume();
-      await Promise.all(
-        inspection.tasks.map(({ record }) =>
-          this.harness.waitForTask(record.id, BACKGROUND_CONTEXT),
-        ),
-      );
-    }
     await this.harness.commit(async (tx) => {
-      const state = await tx.doc(AgentChatDoc, this.options.chatId, null);
+      const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
       for (const round of Object.values(state.rounds)) {
         if (round.status !== "running") continue;
         round.status = "stopped";
@@ -506,6 +498,7 @@ export class AgentChat {
       for (const command of Object.values(state.commands))
         if (command.status === "pending") command.status = "cancelled";
     }, BACKGROUND_CONTEXT);
+    this.schedule_refresh();
     await this.flush();
   }
 
@@ -523,7 +516,7 @@ export class AgentChat {
   public async change(change: (state: AgentChatData) => void): Promise<void> {
     this.assert_usable();
     await this.harness.commit(async (tx) => {
-      change(await tx.doc(AgentChatDoc, this.options.chatId, null));
+      change(await tx.doc(AgentChatDoc, this.options.documentKey, null));
     }, BACKGROUND_CONTEXT);
     await this.flush();
   }
@@ -542,7 +535,7 @@ export class AgentChat {
   ): Promise<T> {
     this.assert_usable();
     const result = await this.harness.commit(async (tx) => {
-      const state = await tx.doc(AgentChatDoc, this.options.chatId, null);
+      const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
       const value = change(new AgentInputQueue(state.queue));
       if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
       return value;
@@ -563,26 +556,26 @@ export class AgentChat {
     if (!this.state.seeded) {
       await this.harness.commit(async (tx) => {
         await append_agent_chat_seed(tx, this.conversation.id, this.options.seed, model);
-        (await tx.doc(AgentChatDoc, this.options.chatId, null)).seeded = true;
+        (await tx.doc(AgentChatDoc, this.options.documentKey, null)).seeded = true;
       }, BACKGROUND_CONTEXT);
     }
     this.schedule_refresh();
     await this.flush();
   }
   /** 同一提交记录 SDK 受理与产品事实；事务外才取得可等待的句柄。 */
-  private async admit(
+  private async commit_input(
     conversation: Conversation,
     execution: AgentExecution,
-    submit: (tx: Tx, state: AgentChatData) => Promise<SubmissionId>,
+    admit: (tx: Tx, state: AgentChatData) => Promise<SubmissionId>,
     change?: ((state: AgentChatData) => void) | undefined,
   ): Promise<Submission> {
     const { commandId } = execution;
     const context = withAbortSignal(execution.controller.signal, BACKGROUND_CONTEXT);
     const id = await this.harness.commit(async (tx) => {
       execution.controller.signal.throwIfAborted();
-      const state = await tx.doc(AgentChatDoc, this.options.chatId, null);
+      const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
       // SDK 受理先读取回执与历史边界，必须在事务首次表写入之前调用。
-      const id = await submit(tx, state);
+      const id = await admit(tx, state);
       change?.(state);
       if (commandId !== undefined) accept_input_command(state, commandId, conversation.id);
       return id;
@@ -599,7 +592,7 @@ export class AgentChat {
     message: AgentMessageInput,
     prepared: PreparedAgentMessage,
     execution: AgentExecution,
-    delivery: "round" | "steer" | "hidden",
+    delivery: "round" | "hidden",
     { queuedId = null, conversation = this.conversation, change }: AgentSubmitOptions = {},
   ): Promise<Submission> {
     this.assert_usable();
@@ -607,7 +600,7 @@ export class AgentChat {
     if (delivery === "round") execution.roundId = requestId;
     if (execution.roundId === null) throw new Error("Agent execution has no round");
     const input: AgentInputRecord = { roundId: execution.roundId, message, delivery };
-    const submission = await this.admit(
+    const submission = await this.commit_input(
       conversation,
       execution,
       async (tx, state) => {
@@ -622,12 +615,12 @@ export class AgentChat {
             modelId: this.model?.id ?? null,
           };
         }
-        const id = await conversation.submit(tx, {
+        const id = await conversation.admit(tx, {
           type: "input",
           content: [{ type: "text", text: prepared.text }, ...prepared.images],
           requestId,
           entry: { kind: AGENT_INPUT_ENTRY_KIND, data: input },
-          whenBusy: delivery === "steer" ? "steer" : "reject",
+          whenBusy: "reject",
         });
         if (queuedId !== null) new AgentInputQueue(state.queue).commit_send(queuedId);
         return id;
@@ -635,7 +628,11 @@ export class AgentChat {
       change,
     );
     if (delivery === "round")
-      this.log.begin_run(requestId, queuedId === null ? "prompt" : "queued", this.model?.id ?? null);
+      this.log.begin_run(
+        requestId,
+        queuedId === null ? "prompt" : "queued",
+        this.model?.id ?? null,
+      );
     this.log.handle_event({
       type: "message_start",
       message: {
@@ -662,11 +659,20 @@ export class AgentChat {
         change,
       });
     }
-    return this.admit(
+    const round_id = execution.roundId;
+    const model_id = this.model?.id ?? null;
+    return this.commit_input(
       conversation,
       execution,
-      (tx) => conversation.submit(tx, { type: "continue" }),
-      change,
+      (tx) => conversation.admit(tx, { type: "continue" }),
+      (state) => {
+        // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
+        if (round_id !== null) {
+          const round = state.rounds[round_id];
+          if (round !== undefined) round.modelId = model_id;
+        }
+        change(state);
+      },
     );
   }
 
@@ -737,11 +743,8 @@ export class AgentChat {
               if (result.status === "error") throw result.error;
             }
           }
-          const detail = typeof unanswered.detail === "string" ? unanswered.detail : undefined;
-          throw new AgentRunFailureError(
-            unanswered.reason as RunFailureReason,
-            detail,
-            detail === undefined ? unanswered.reason : detail,
+          throw new Error(
+            typeof unanswered.detail === "string" ? unanswered.detail : unanswered.reason,
           );
         }
         const recovery = execution.recoveryTask;
@@ -879,7 +882,7 @@ export class AgentChat {
       {
         ownership: { kind: "ownerless" },
         init: async (tx, id) => {
-          const state = await tx.doc(AgentChatDoc, this.options.chatId, null);
+          const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
           switch_branch(state, id);
           if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
         },
@@ -930,7 +933,7 @@ export class AgentChat {
       {
         ownership: { kind: "ownerless" },
         init: async (tx, id) => {
-          const state = await tx.doc(AgentChatDoc, this.options.chatId, null);
+          const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
           state.activeConversationId = id;
           if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
           await tx.appendEntry(AssistantEntry, id, {
@@ -997,7 +1000,7 @@ export class AgentChat {
     return this.closing;
   }
 
-  /** 只消费已落盘的条目与回执，观察回调内不进入 SDK 会话队列。 */
+  /** 同步接收 SDK 提交，投影刷新与日志写入在回调外执行。 */
   private observe_commit(publication: CommitPublication): void {
     // 整批文档先接收，后续状态判断不依赖提交内各类 change 的排列顺序。
     for (const change of publication.changes) {
@@ -1005,7 +1008,7 @@ export class AgentChat {
         // kind 对应固定 token 的 JSON 契约，值为 SDK 提供的不可变提交快照。
         if (
           change.record.kind === AgentChatDoc.definition.kind &&
-          change.record.key === this.options.chatId
+          change.record.key === this.options.documentKey
         )
           this.state = change.value as AgentChatData;
       }
@@ -1027,19 +1030,17 @@ export class AgentChat {
       )
         this.observe_compaction(change.value);
     }
-    this.view.observe(publication);
+    for (const task of this.view.observe(publication)) {
+      const message = this.view.records
+        .get(task.assistant)
+        ?.model?.find((message) => message.role === "assistant");
+      const call =
+        message && read_agent_tool_calls(message).find((call) => call.id === task.callId);
+      if (call !== undefined) this.log.record_tool_start(call, task.startedAt);
+    }
     for (const change of publication.changes) {
       if (change.type === "entry") {
         for (const message of change.value.model ?? []) {
-          if (message.role === "assistant")
-            for (const call of read_agent_tool_calls(message)) {
-              this.log.handle_event({
-                type: "tool_execution_start",
-                toolCallId: call.id,
-                toolName: call.name,
-                args: call.arguments,
-              });
-            }
           // 工具结果是日志终态的唯一入口，校验失败和取消也由 SDK 回执封口。
           if (message.role === "toolResult")
             this.log.record_tool_result(
@@ -1121,9 +1122,8 @@ export class AgentChat {
               this.dirty = true;
               continue;
             }
-            this.contextBudget.restore(view, this.model, conversation.id);
             this.context = this.state.seeded
-              ? read_agent_chat_context(view, this.model, this.contextBudget.keepRecentTokens)
+              ? read_agent_chat_context(view, this.model)
               : { tokens: null, compactable: false, limits: null };
             this.contextDirty = false;
           }
@@ -1163,10 +1163,19 @@ export class AgentChat {
   }
 
   /** 投影失去可信修订时停止实例，异步关闭避开 SDK 的同步提交回调。 */
+  private seal(): void {
+    if (this.sealed) return;
+    this.sealed = true;
+    this.failedRound = this.execution?.roundId ?? null;
+    this.failedAt = Date.now();
+    this.execution?.controller.abort();
+    this.options.onClosing?.(this);
+  }
+
   private fail_projection(error: unknown): void {
     this.refreshFailure ??= error;
     this.failure ??= error;
-    this.sealed = true;
+    this.seal();
     this.report_failure("cleanup", error);
     void Promise.resolve()
       .then(() => this.close())

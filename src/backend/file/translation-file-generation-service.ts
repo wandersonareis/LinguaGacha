@@ -1,7 +1,7 @@
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { AppError, is_app_error } from "../../shared/error";
 import { requires_agent_generation } from "../../shared/translation-generation";
-import type { RuntimeOperationGate } from "../runtime-operation-gate";
+import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteStore } from "../project/project-write-store";
 import { is_json_record } from "../../domain/json";
 import type {
@@ -12,10 +12,10 @@ import path from "node:path";
 import type { JsonRecord } from "../../domain/json";
 
 import type { ProjectDatabase } from "../database/database-operations";
-import type { LogManager } from "../log/log-manager";
+import type { LogWriter } from "../log/log-manager";
 import { AppSettingService } from "../app/app-setting-service";
-import { ProjectSessionState } from "../project/project-session-state";
 import { FileFormatService } from "./file-format-service";
+import type { FormatPluginService } from "../plugin";
 import { type Item, create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
@@ -31,16 +31,11 @@ import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { GeneratedFilePaths } from "./file-format-types";
 import { build_project_item_duplicate_key } from "../../shared/project/project-item-duplicates";
 
-/**
- * 译文生成层只依赖日志的公开 info/error 能力，避免把完整 LogManager 生命周期传进文件域
- */
-type FileGenerationLogManager = Pick<LogManager, "info" | "warning" | "error">;
-
 const FILE_GENERATION_LOG_SOURCE = "translation-generation"; // 各入口共用日志来源，便于按文件域筛选。
 
 type GenerationTarget = Readonly<{
   paths: GeneratedFilePaths;
-  writeback_path?: string; // 提供目录时才生成 Agent 写回输入，且不预建空双语目录。
+  writeback_path?: string; // 提供目录时才生成 Agent 写回输入。
 }>;
 
 export type OutputFolderOpener = (output_path: string) => Promise<void>;
@@ -54,17 +49,18 @@ export class TranslationFileGenerationService {
    */
   public constructor(
     private readonly runtime_gate: Pick<
-      RuntimeOperationGate,
+      ProjectOperationGate,
       "run_project_write" | "run_agent_project_write"
     >,
     private readonly write_store: Pick<ProjectWriteStore, "check_section_revisions">,
     private readonly game_directory_operations: GameDirectoryOperations,
     private readonly database: ProjectDatabase, // 译文生成读取工程事实和原稿资产的入口
     private readonly app_setting_service: AppSettingService, // 译文生成格式和完成后动作
-    private readonly session_state: ProjectSessionState, // 当前 .lg 工程身份
+    private readonly project_path: string, // 当前 .lg 工程身份
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
-    private readonly log_manager?: FileGenerationLogManager, // 译文生成诊断
+    private readonly log_manager?: Pick<LogWriter, "info" | "warning" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
+    private readonly plugin_service?: FormatPluginService, // 格式插件的隔离宿主
   ) {}
 
   /**
@@ -145,7 +141,7 @@ export class TranslationFileGenerationService {
 
   /** 只查询交付位置，目录创建留给实际写入者。 */
   public async read_output_paths(directory?: string): Promise<TranslationOutputPaths> {
-    const project_path = this.session_state.require_loaded_project_path();
+    const project_path = this.project_path;
     return this.resolve_output_paths(
       project_path,
       this.app_setting_service.read_setting(),
@@ -213,7 +209,7 @@ export class TranslationFileGenerationService {
       console_group_end: false,
     });
     try {
-      const project_path = this.session_state.require_loaded_project_path();
+      const project_path = this.project_path;
       const result = await write(project_path, setting);
       this.log_manager?.info(
         `${this.generation_log_text(config, "app.translation_export.log.succeeded")}\n${result.output_path}`,
@@ -270,12 +266,13 @@ export class TranslationFileGenerationService {
     const writeback_files = assets
       .filter((asset) => requires_agent_generation(asset.file_type))
       .map((asset) => asset.path);
-    this.native_fs.make_dir(paths.translated_path);
-    if (writeback_path === undefined) this.native_fs.make_dir(paths.bilingual_path);
+    this.native_fs.make_dir(paths.translated_path); // 双语目录由各格式按需创建，无双语成果时不留空目录。
     const format_service = new FileFormatService(
       this.game_directory_operations,
       { target_language: config.target_language },
       this.native_fs,
+      undefined,
+      this.plugin_service,
     );
     await format_service.write_items(
       items,

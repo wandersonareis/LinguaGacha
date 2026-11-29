@@ -1,30 +1,13 @@
-# Texto: LF no repositório, CRLF no diretório de trabalho (CRLF predomina no projeto).
-* text=auto eol=crlf
-
-# Binários nunca são normalizados, mesmo se a detecção automática os classificar como texto.
-*.png   binary
-*.webp  binary
-*.jpg   binary
-*.jpeg  binary
-*.gif   binary
-*.ico   binary
-*.bmp   binary
-*.pdf   binary
-*.zip   binary
-*.gz    binary
-*.7z    binary
-*.ttf   binary
-*.otf   binary
-*.woff  binary
-*.woff2 binary
-*.wasm  binary
-*.node  binary
-*.exe   binary
-*.dll   binary
-*.so    binary
-*.dylib binary
-*.mp3   binary
-*.ogg   binary
-*.mp4   binary
-*.webm  binary
-*.asar  binary
+# 让 `oxfmt` 检查的文件在各平台检出时使用 LF。
+*.cjs text=auto eol=lf
+*.css text=auto eol=lf
+*.cts text=auto eol=lf
+*.html text=auto eol=lf
+*.js text=auto eol=lf
+*.json text=auto eol=lf
+*.jsonc text=auto eol=lf
+*.jsx text=auto eol=lf
+*.mjs text=auto eol=lf
+*.mts text=auto eol=lf
+*.ts text=auto eol=lf
+*.tsx text=auto eol=lf

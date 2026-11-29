@@ -100,3 +100,43 @@ it("旧版产品文档读取时保留对话事实，压缩时间索引从空记�
     await harness.close(BACKGROUND_CONTEXT);
   }
 });
+
+it("v2 旧轮次迁移补 modelId null，保留原有终态", async () => {
+  const oldDoc = defineDocFamily<AgentChatData, null>({
+    kind: AgentChatDoc.definition.kind,
+    version: 2,
+    scope: "session",
+    checkpointWhen: () => false,
+    family: true,
+    initial: () => AgentChatDoc.definition.initial(null),
+  });
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    { models: createModels(), registry: createRegistry() },
+    BACKGROUND_CONTEXT,
+  );
+  try {
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(oldDoc, "migration-v2-chat", null);
+      state.rounds["round-1"] = {
+        status: "success",
+        checkpoint: 0 as EntryId,
+        endedAt: 1,
+        averageTokensPerSecond: 12,
+      };
+    }, BACKGROUND_CONTEXT);
+    expect(
+      await harness.snapshot(AgentChatDoc, "migration-v2-chat", BACKGROUND_CONTEXT),
+    ).toMatchObject({
+      rounds: {
+        "round-1": {
+          modelId: null,
+          status: "success",
+          averageTokensPerSecond: 12,
+        },
+      },
+    });
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+  }
+});

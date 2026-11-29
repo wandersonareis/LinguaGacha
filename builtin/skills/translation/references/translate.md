@@ -10,8 +10,6 @@
 
 用一个 `workspace_run` 脚本读取 `project_meta` 和各状态的条目数，按用户请求确定目标：
 
-- **必须从 `project_meta.json` 读取 `target_language`，作为本次翻译的目标语言**。所有译文均按该语言形成。
-
 |请求|默认目标|
 |---|---|
 |翻译、续做|状态为 `NONE` 的条目|
@@ -45,33 +43,7 @@
 - 用户未限定范围且格式技能未筛选候选时，用 `item_statuses: ["NONE"]`
 - 用户限定范围或格式技能筛选过候选时，用 `item_ids` 传入最终目标，没有待译目标时跳过批译
 
-工具返回后，按回执记录本轮成功、重试耗尽和未结束数量。失败条目不自动重试，也不因剩余 `NONE` 再次调用工具。
-
-回执只表示结构通过和已提交，不代表译文质量。每次调用后执行「批量翻译复检」，不得把 `succeeded` 当作质量通过。
-
-#### 批量翻译复检
-
-复检脚本随本技能包提供。用 `read_skill` 读取 `scripts/recheck.mjs` 取得 `base_url`，在 `workspace_run` 中导入：
-
-```js
-const { audit } = await import(new URL("scripts/recheck.mjs", base_url).href);
-const summary = await audit(ws.contract, { item_ids: [/* 本批 item_id */] });
-```
-
-脚本按项目 `text_preserve` 规则比较本批 `src` 与 `dst`：
-
-- 同类保护段内容不一致、数量和类型对应时，写入自动修复。
-- 保护段数量或类型不一致、`{K}` 残留、`name_src`/`name_dst` 不一致、`{TEXT_NEWLINE}` 数量不一致时列为待处理。
-- 汇总 proofreading 的 `TEXT_PRESERVE`、`GLOSSARY`、`LINE_COUNT_MISMATCH` 等警告。
-- `text_preserve_detail.structure` 优先处理；`text_preserve_detail.newline` 表示仅换行结构差异。
-
-按回执处理：
-
-1. `auto_repairable > 0`：用 `workspace_apply` 提交自动修复，再重新复检，直到自动修复为 0。
-2. `flagged`、`warning_counts` 或 `name_inconsistencies` 非空：逐条核对，按「当前对话翻译」修正或重译；无法确定的记为未决。
-3. 复检完成后才进入「翻译后检查」和交付。
-4. 需要完整列表时读取 `report_path`；报告位于 `work/recheck/`。
-5. 复检通过后，按文件抽样 10–20 条，核对语气、代词、称谓和术语；语义问题按「当前对话翻译」修正。
+工具返回后，按回执记录本轮成功、重试耗尽和未结束数量。失败条目不自动重试，也不因剩余 `NONE` 再次调用工具。若因 `runtime.busy` 未能启动（本工程正有其他批量翻译或写入进行），不计为条目翻译失败，待空闲后再发起或告知用户。
 
 ### 当前对话翻译
 
@@ -114,8 +86,6 @@ const summary = await audit(ws.contract, { item_ids: [/* 本批 item_id */] });
 
 ## 5. 翻译后检查
 
-批量翻译的目标先完成「批量翻译复检」；以下检查对复检后的译文执行。
-
 1. 注音检查：用脚本从本次目标的 `item.src` 中筛选候选。
   - 常见写法包括 `\r[正文,注音]`、`\rb[正文,注音]`、`[r_注音][ch_正文]`、`[ch_正文]`、`(正文/注音)`、`[正文/注音]`、`|正文[注音]`、`<ruby = 注音>正文</ruby>`、`<ruby>正文<rt>注音</rt></ruby>` 和 `[ruby text=注音]`。
   - 按上下文确认候选，再按 `writing-guide` 的「书写系统」判断译文。需要修正时，按「当前对话翻译」提交。
@@ -138,4 +108,4 @@ const summary = await audit(ws.contract, { item_ids: [/* 本批 item_id */] });
 - 未决目标和未决事项的缺失事实
 - 格式技能「交付说明」要求的内容
 
-流程为仅翻译时，最后用 `ask_user` 询问是否继续审校译文。流程为翻译并审校时，直接进入审校。
+流程为仅翻译时，在汇报末尾提醒用户可按需继续审校译文或导出翻译成果，流程为翻译并审校时，直接进入审校。

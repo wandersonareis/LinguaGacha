@@ -3,8 +3,6 @@ import { read_json_integer, read_json_record } from "../../domain/json";
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
 export const AUTO_CONCURRENCY_MIN = 1;
 export const AUTO_CONCURRENCY_MAX = 16;
-export const BATCH_CONCURRENCY_INITIAL = 1; // 批量工具从单请求开始，避免免费端点被冷启动并发打满。
-export const BATCH_CONCURRENCY_SUCCESS_STREAK = 3; // 连续成功后再升一档，失败和超时会立即退让。
 const ONE_MINUTE_MS = 60_000;
 const ONE_SECOND_MS = 1_000;
 type RequestModelRecord = Record<string, unknown>;
@@ -13,7 +11,7 @@ interface RequestRateOptions {
   rps_limit: number;
 }
 
-/** 仅持有速率时钟；跨任务复用，派发队列和并发由本轮请求调度器拥有。 */
+/** 请求桶跨批次保留的速率时钟。 */
 export class RequestRate {
   private rps_limit: number; // 默认发起速率与令牌容量，由调度器同步当前并发。
   private readonly rpm_permit_interval_ms: number; // 零表示使用默认令牌桶。
@@ -74,29 +72,6 @@ export class RequestRate {
     const refill_tokens = (elapsed_ms / ONE_SECOND_MS) * this.rps_limit;
     this.hidden_rps_tokens = Math.min(this.rps_limit, this.hidden_rps_tokens + refill_tokens);
     this.hidden_rps_refilled_at = current_time;
-  }
-}
-
-/** 同一模型配置跨任务保留 RPM 与默认 RPS 节奏。 */
-export class RequestRatePool {
-  private shared_rate: { key: string; rate: RequestRate } | null = null; // 当前模型资源池的唯一缓存
-
-  /** 同一资源和容量复用时钟，配置变化才重新建立启动节奏。 */
-  public resolve(model: RequestModelRecord): RequestRate {
-    const limits = resolve_request_limits(model);
-    const key = JSON.stringify({
-      id: String(model["id"] ?? ""),
-      api_url: String(model["api_url"] ?? ""),
-      model_id: String(model["model_id"] ?? ""),
-      ...limits,
-    });
-    if (this.shared_rate?.key === key) return this.shared_rate.rate;
-    const rate = new RequestRate({
-      rps_limit: limits.concurrency_limit,
-      rpm_limit: limits.rpm_limit,
-    });
-    this.shared_rate = { key, rate };
-    return rate;
   }
 }
 

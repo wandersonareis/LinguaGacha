@@ -6,6 +6,10 @@ import type { ProjectSaveMode, TranslationSaveMode } from "@domain/setting";
 export const REQUEST_TIMEOUT_MIN = 0;
 export const REQUEST_TIMEOUT_MAX = 9_999_999;
 
+export type FunctionBooleanSettingField =
+  | "prompt_enhancement_enable"
+  | "output_folder_open_on_finish";
+
 export type FunctionSettingsSnapshot = Pick<
   SettingsSnapshot,
   | "preceding_lines_threshold"
@@ -14,11 +18,8 @@ export type FunctionSettingsSnapshot = Pick<
   | "project_fixed_path"
   | "translation_save_mode"
   | "translation_fixed_path"
-  | "output_folder_open_on_finish"
+  | FunctionBooleanSettingField
   | "request_timeout"
-  | "project_snapshot_limit"
-  | "project_backup_interval_hours"
-  | "project_backup_directory"
 >;
 
 /** 保存模式的协议值到本地化文案映射。 */
@@ -42,15 +43,13 @@ export function build_function_settings_snapshot(
   settings_snapshot: SettingsSnapshot,
 ): FunctionSettingsSnapshot {
   return {
+    prompt_enhancement_enable: settings_snapshot.prompt_enhancement_enable,
     project_save_mode: settings_snapshot.project_save_mode,
     project_fixed_path: settings_snapshot.project_fixed_path,
     translation_save_mode: settings_snapshot.translation_save_mode,
     translation_fixed_path: settings_snapshot.translation_fixed_path,
     output_folder_open_on_finish: settings_snapshot.output_folder_open_on_finish,
     request_timeout: settings_snapshot.request_timeout,
-    project_snapshot_limit: settings_snapshot.project_snapshot_limit,
-    project_backup_interval_hours: settings_snapshot.project_backup_interval_hours,
-    project_backup_directory: settings_snapshot.project_backup_directory,
     preceding_lines_threshold: settings_snapshot.preceding_lines_threshold,
     following_lines_threshold: settings_snapshot.following_lines_threshold,
   };

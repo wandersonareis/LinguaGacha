@@ -1,13 +1,29 @@
-import { AgentFileDropTarget } from "./agent-file-drop-target";
-import { read_file_paths } from "@frontend/app/desktop/source-paths";
-import { AgentProjectOpenDialog } from "./agent-project-open-dialog";
+import {
+  normalize_source_paths,
+  read_file_path,
+  read_file_paths,
+} from "@frontend/app/desktop/source-paths";
 import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
-import { AgentProjectEntry } from "./agent-project-entry";
+import { ProjectOpenPreviewDialog } from "@frontend/features/project-lifecycle/project-open-preview-dialog";
+import type { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
+import { useDesktopState } from "@frontend/app/state/use-desktop-state";
+import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
+import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import type { AgentApprovalMode } from "@domain/setting";
-import { format_agent_reference } from "@shared/agent-reference";
-import { type JSX, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
+import { local_path_to_file_url } from "@shared/agent-workspace-file";
+import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
+import { resolve_raster_image_extension } from "@shared/image-formats";
+import {
+  type JSX,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDownToLine,
   BookA,
@@ -18,7 +34,6 @@ import {
   FileDiff,
   FileOutput,
   Shrink,
-  SquarePower,
   Sparkles,
   Type,
 } from "lucide-react";
@@ -35,11 +50,13 @@ import {
   read_selected_model,
   useModelSelection,
 } from "@frontend/features/model-selection/use-model-selection";
-import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
-import { format_agent_path_request } from "@frontend/app/navigation/agent-input-steps";
+import {
+  format_agent_path_request,
+  format_agent_translation_request,
+} from "@frontend/app/navigation/agent-input-steps";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { get_shortcut_aria_keys } from "@frontend/widgets/interactions/keyboard-shortcuts";
@@ -62,6 +79,8 @@ import { AgentInlineEditor, type AgentInlineEditTarget } from "./agent-inline-ed
 import { AgentInputQueue } from "./agent-input-queue";
 import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
+import { AgentStarPrompt } from "./agent-star-prompt";
+import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentTimeline } from "./agent-timeline";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
@@ -95,37 +114,224 @@ type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
   | { kind: "select_model"; change: ModelSelectionInput };
 
+const AGENT_ROUND_JUMP_TOP_OFFSET_PX = 24; // 与消息流顶内边距齐平，跳转后保留呼吸距
+
+/** 审批偏好属于应用设置，空态与已打开工程共用同一条写入链路。 */
+function useAgentApprovalMode() {
+  const { t } = useI18n();
+  const { settings_snapshot, apply_settings_snapshot } = useDesktopState();
+  const [updating, set_updating] = useState(false);
+
+  const change = useCallback(
+    async (approval_mode: AgentApprovalMode): Promise<void> => {
+      if (approval_mode === settings_snapshot.agent_approval_mode) return;
+      set_updating(true);
+      try {
+        const payload = await api_fetch<SettingsSnapshotPayload>("/api/settings/update", {
+          agent_approval_mode: approval_mode,
+        });
+        apply_settings_snapshot(payload);
+      } catch (error) {
+        push_error_toast(t("agent_page.error.approval_mode"), error);
+      } finally {
+        set_updating(false);
+      }
+    },
+    [apply_settings_snapshot, settings_snapshot.agent_approval_mode, t],
+  );
+
+  return {
+    mode: settings_snapshot.agent_approval_mode,
+    updating,
+    change,
+  };
+}
+
+/** 压缩直接执行会话命令，其余指令在空态与会话态都可预置草稿。 */
+function build_agent_instructions(options: {
+  t: ReturnType<typeof useI18n>["t"];
+  compactable: boolean | null; // 没有空闲会话时为 null，无法判断是否需要压缩。
+  append_draft: (text: string, selection?: { from: number; to: number }) => void;
+  on_compact: () => void;
+}): readonly AgentMentionInstruction[] {
+  const { t } = options;
+  return [
+    {
+      id: "compact_context",
+      icon: Shrink,
+      title: t("agent_page.mention.instructions.compact_context.title"),
+      description: t(
+        options.compactable === false
+          ? "agent_page.mention.instructions.compact_context.unnecessary"
+          : "agent_page.mention.instructions.compact_context.description",
+      ),
+      disabled: options.compactable !== true,
+      execute: options.on_compact,
+    },
+    {
+      id: "update_file",
+      icon: FileDiff,
+      title: t("agent_page.mention.instructions.update_file.title"),
+      description: t("agent_page.mention.instructions.update_file.description"),
+      execute: () => {
+        const request = format_agent_path_request(
+          t,
+          `${format_agent_reference({ kind: "skill", name: "project-operation" })}\n${t("agent_page.mention.instructions.update_file.request")}`,
+          [],
+        );
+        options.append_draft(request.text, request.selection);
+      },
+    },
+    {
+      id: "change_game_font",
+      icon: Type,
+      title: t("game_font_page.title"),
+      description: t("agent_page.mention.instructions.change_game_font.description"),
+      execute: () => {
+        const request = format_agent_path_request(
+          t,
+          t("agent_page.mention.instructions.change_game_font.font_file"),
+          [],
+          format_agent_path_request(
+            t,
+            t("agent_page.mention.instructions.change_game_font.game_path"),
+            [],
+            t("agent_page.mention.instructions.change_game_font.request"),
+          ).text,
+        );
+        options.append_draft(request.text, request.selection);
+      },
+    },
+    {
+      id: "export_translation",
+      icon: FileOutput,
+      title: t("app.translation_export.action"),
+      description: t("agent_page.mention.instructions.export_translation.description"),
+      execute: () =>
+        options.append_draft(
+          `${t("app.translation_export.agent_request")} ${format_agent_reference({ kind: "skill", name: "project-operation" })}`,
+        ),
+    },
+  ];
+}
+
+/** 只警告支持思考且明确关闭思考的模型。 */
+function should_confirm_thinking_off(model: ReturnType<typeof read_selected_model>): boolean {
+  return model?.thinking_level === "OFF" && model.available_thinking_levels.includes("OFF");
+}
+
+/** 预填请求只交给编辑器一次，锁定时等待解锁，选区由编辑器事务应用。 */
+function useAgentInputRequest(
+  composer_ref: RefObject<AgentComposerHandle | null>,
+  enabled: boolean,
+) {
+  const { agent_input_request, clear_agent_input_request } = useAppNavigation();
+  const consumed = useRef<typeof agent_input_request>(null); // 跳过 StrictMode 重放的同一次请求。
+  useEffect(() => {
+    const request = agent_input_request;
+    if (!enabled || request === null || consumed.current === request) return;
+    if (!composer_ref.current?.append_draft(request.text, request.selection)) return;
+    consumed.current = request;
+    clear_agent_input_request();
+  }, [agent_input_request, clear_agent_input_request, composer_ref, enabled]);
+}
+
+/** 转正目录取自正文中的本机绝对路径和已上传附件来源。 */
+function collect_effective_anchor_paths(
+  message: AgentMessageInput,
+  draft: AgentInputDraft,
+): string[] {
+  const paths_in_text = find_agent_reference_ranges(message.text).flatMap(({ reference }) =>
+    reference.kind === "file" && local_path_to_file_url(reference.path) !== null
+      ? [reference.path]
+      : [],
+  );
+  return normalize_source_paths([
+    ...paths_in_text,
+    ...message.attachments.flatMap((attachment) => {
+      if (attachment.kind !== "file") return [];
+      const source_path = draft.read_source_path(attachment.uploadId);
+      return source_path === null ? [] : [source_path];
+    }),
+  ]);
+}
+
+/** 系统拖放提供本机文件名，只有单个工程文件需要在分流前读取路径。 */
+function read_dropped_project(files: readonly File[]): string | null {
+  const [file] = files;
+  return files.length === 1 && file?.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
+    ? read_file_path(file)
+    : null;
+}
+
+/** 空白对话使用统一工程会话中的任务建议。 */
+function AgentEmptySuggestions({
+  append_draft,
+}: {
+  append_draft: (text: string) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div className="agent-page__empty">
+      <div className="agent-page__empty-intro">
+        <Bot className="agent-page__empty-icon" aria-hidden="true" />
+        <p className="agent-page__empty-message">{t("agent_page.empty.message")}</p>
+      </div>
+      <div className="agent-page__suggestions">
+        <button
+          type="button"
+          className="agent-page__suggestion"
+          onClick={() => append_draft(t("agent_page.empty.suggestions.capabilities"))}
+        >
+          <Sparkles className="agent-page__suggestion-icon" aria-hidden="true" />
+          <span className="agent-page__suggestion-label">
+            {t("agent_page.empty.suggestions.capabilities")}
+          </span>
+        </button>
+        {AGENT_TASK_SUGGESTIONS.map(({ skillName, suggestionKey, Icon }) => (
+          <button
+            key={suggestionKey}
+            type="button"
+            className="agent-page__suggestion"
+            onClick={() =>
+              append_draft(
+                `${t(suggestionKey)} ${format_agent_reference({ kind: "skill", name: skillName })}`,
+              )
+            }
+          >
+            <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
+            <span className="agent-page__suggestion-label">
+              {t(suggestionKey)}{" "}
+              <span className="agent-mention-token">
+                <span>{format_agent_reference({ kind: "skill", name: skillName })}</span>
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** 会话事实由跨路由 Chat Store 提供，页面组合交互入口并持有原位编辑状态。 */
 export function AgentConversation({ active = true }: { active?: boolean }): JSX.Element {
   const { t } = useI18n();
+  const { active_project } = useDesktopState();
 
   const timeline = useAgentTimeline();
   const controls = useAgentControls();
   const { inputQueue } = useAgentQueue();
   const { skills } = useAgentSkills();
   const input = useAgentInput();
-  const { agent_input_request, clear_agent_input_request } = useAppNavigation();
-  const consumed_input_request = useRef<typeof agent_input_request>(null); // `StrictMode` 重放副作用时跳过已消费请求。
+  const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
   const model_selection = useModelSelection();
-  const runtime_snapshot = useRuntimeSnapshot();
-  const { project_snapshot, settings_snapshot, apply_settings_snapshot, initial_state_status } =
-    useDesktopState();
-  const project_lifecycle = useProjectLifecycle();
-  const [dropped_project, set_dropped_project] = useState<string | null>(null);
-  const [project_attention, set_project_attention] = useState(0);
-  // 发送与附件共用入口，草稿仍由常驻 Store 持有。
-  const require_project = useCallback((): boolean => {
-    if (project_snapshot.loaded) return true;
-    push_toast("warning", t("agent_page.project_required"));
-    set_project_attention((value) => value + 1);
-    return false;
-  }, [project_snapshot.loaded, t]);
-  const [approval_updating, set_approval_updating] = useState(false); // 保存期间禁用模式选择。
+  const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
+  const [dropped_project, set_dropped_project] = useState<string | null>(null);
   const {
     following: follow_latest,
     follow_content: follow_conversation_content,
@@ -136,7 +342,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   } = useAgentFollowLatest(true);
   const [follow_reset_revision, set_follow_reset_revision] = useState(0);
   const [fork_round_id, set_fork_round_id] = useState<string | null>(null); // 弹窗绑定轮次身份，提交时由后端重新校验
-  const [reset_dialog_open, set_reset_dialog_open] = useState(false);
   const [pending_thinking_off_action, set_pending_thinking_off_action] =
     useState<PendingThinkingOffAction | null>(null);
   /** 页面只允许一个历史或队列目标进入原位编辑，普通 Composer 始终保持独立草稿。 */
@@ -144,7 +349,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
 
   useEffect(() => {
     if (!active) {
-      set_reset_dialog_open(false);
       set_fork_round_id(null);
       set_pending_thinking_off_action(null);
     }
@@ -160,9 +364,39 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     activate_conversation_follow(conversation_ref.current);
   }, [activate_conversation_follow, deactivate_conversation_follow, follow_latest]);
 
+  /** 跳转到指定回合前先退出跟随态，避免流式尺寸变化把视口拉回底部。 */
+  const jump_to_round = useCallback(
+    (round_id: string): void => {
+      const conversation = conversation_ref.current;
+      if (conversation === null) return;
+      deactivate_conversation_follow();
+      const target = [...conversation.querySelectorAll<HTMLElement>("[data-agent-round-id]")].find(
+        (element) => element.dataset.agentRoundId === round_id,
+      );
+      if (target === undefined) return;
+      const top = Math.max(
+        0,
+        target.getBoundingClientRect().top -
+          conversation.getBoundingClientRect().top +
+          conversation.scrollTop -
+          AGENT_ROUND_JUMP_TOP_OFFSET_PX,
+      );
+      const reduced_motion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (typeof conversation.scrollTo === "function") {
+        conversation.scrollTo({ top, behavior: reduced_motion ? "auto" : "smooth" });
+      } else {
+        conversation.scrollTop = top;
+      }
+    },
+    [deactivate_conversation_follow],
+  );
+
   useActionShortcut({
     action: "follow_latest",
-    enabled: active && project_snapshot.loaded,
+    enabled: active,
     allow_in_text_editing: true,
     on_trigger: toggle_follow_latest,
   });
@@ -170,13 +404,10 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const workspace_apply_running = timeline.workspaceApplyRunning;
   const agent_restoring = controls.transport === "restoring";
   const compacting = timeline.compacting;
-  // 宿主指令只在会话已恢复、命令已收束且共享运行时空闲时开放。可压缩性直接采用后端事实。
-  const instruction_ready =
-    controls.transport === "ready" &&
-    controls.state === "idle" &&
-    controls.command === null &&
-    runtime_snapshot.owner === null;
-  const compact_available = instruction_ready && controls.context.compactable;
+  const compactable =
+    controls.transport === "ready" && controls.state === "idle" && controls.command === null
+      ? controls.context.compactable
+      : null;
   // 暂停队列复用 Composer 的 continue 提交，不建立独立恢复控件。
   const can_continue_queue = !is_running && inputQueue.paused && inputQueue.items.length > 0;
   const unavailable_reason =
@@ -184,14 +415,12 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
       ? "disconnected"
       : agent_restoring || controls.transport === "restore_failed"
         ? "restoring"
-        : runtime_snapshot.owner !== null && runtime_snapshot.owner !== "agent"
-          ? "runtime_busy"
-          : null;
+        : null;
 
   const edit_entry = useAgentEntry(
     active_inline_edit?.kind === "entry" ? active_inline_edit.entryId : null,
   );
-  // 会话被 reset、换工程或其它入口替换后，原位编辑目标失去事实即自动退出。
+  // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
   useEffect(() => {
     if (active_inline_edit === null) return;
     const target_exists =
@@ -230,23 +459,33 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const selected_agent_model = read_selected_model(model_selection, "agent");
   // 公开时间线出现条目才表示用户已经开始当前对话。隐藏会话种子不参与 UI 判断。
   const conversation_started = timeline.entryIds.length > 0;
-  /** 只警告支持思考且明确关闭思考的模型，不把能力缺失误报为用户选择。 */
+  const show_empty_project_placeholder =
+    active_project?.snapshot.temporary === true &&
+    active_project.snapshot.file_count === 0 &&
+    !conversation_started; // 空工程首条消息优先提示拖入翻译素材。
   const thinking_off_confirmation_required =
     !can_continue_queue &&
     !conversation_started &&
-    selected_agent_model?.thinking_level === "OFF" &&
-    selected_agent_model.available_thinking_levels.includes("OFF");
+    should_confirm_thinking_off(selected_agent_model);
 
   /** 页面内所有普通发送共用同一条实际提交出口，确认框只延迟调用它。 */
   const send_message = useCallback(
     async (message: AgentMessageInput): Promise<boolean> => {
-      const request = can_continue_queue
-        ? agent_actions.continue(
-            message.text === "" && message.attachments.length === 0 ? undefined : message,
-          )
-        : agent_actions.send(message);
       try {
-        await request;
+        if (active_project?.snapshot.temporary && !can_continue_queue) {
+          const saved = await lifecycle.save_temporary_project({
+            projectId: active_project.snapshot.projectId,
+            anchor_paths: collect_effective_anchor_paths(message, input.draft),
+          });
+          if (saved === null) return false;
+          await saved.agentChat.send_after_ready(message);
+        } else if (can_continue_queue) {
+          await agent_actions.continue(
+            message.text === "" && message.attachments.length === 0 ? undefined : message,
+          );
+        } else {
+          await agent_actions.send(message);
+        }
         return true;
       } catch (error: unknown) {
         show_command_error(
@@ -256,13 +495,12 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         return false;
       }
     },
-    [agent_actions, can_continue_queue, show_command_error],
+    [active_project, agent_actions, can_continue_queue, input.draft, lifecycle, show_command_error],
   );
 
   /** 普通发送继续使用底部 Composer。历史修订已由消息原位编辑器独立承接。 */
   const submit_message = (message: AgentMessageInput): void => {
     if (active_inline_edit !== null) return;
-    if (!require_project()) return;
     if (thinking_off_confirmation_required) {
       set_pending_thinking_off_action({ kind: "send", message });
       return;
@@ -289,104 +527,18 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     return false;
   };
 
-  /** 审批偏好使用应用设置链路，保存成功前展示已确认的模式。 */
-  const change_approval_mode = useCallback(
-    async (approval_mode: AgentApprovalMode): Promise<void> => {
-      if (approval_mode === settings_snapshot.agent_approval_mode) return;
-      set_approval_updating(true);
-      try {
-        const payload = await api_fetch<SettingsSnapshotPayload>("/api/settings/update", {
-          agent_approval_mode: approval_mode,
-        });
-        apply_settings_snapshot(payload);
-      } catch (error) {
-        show_command_error(error, "agent_page.error.approval_mode");
-      } finally {
-        set_approval_updating(false);
-      }
-    },
-    [apply_settings_snapshot, settings_snapshot.agent_approval_mode, show_command_error],
-  );
-
   /** 菜单与失败块共用宿主压缩入口及错误反馈，菜单筛选文本由 Composer 移除。 */
   const compact_context = useCallback((): void => {
     void agent_actions.compactContext().catch((error: unknown) => {
       show_command_error(error, "agent_page.error.compact");
     });
   }, [agent_actions, show_command_error]);
-  /** 主 Composer 的宿主指令目录。动作不进入消息正文或原位编辑器。 */
-  const instructions: readonly AgentMentionInstruction[] = [
-    {
-      id: "close_project",
-      icon: SquarePower,
-      title: t("project.close.action"),
-      description: "",
-      disabled: !project_lifecycle.can_close,
-      execute: project_lifecycle.request_close,
-    },
-    {
-      // 翻译成果导出属于工程级动作，可用性由工程加载状态和文件数量判定，不受 Agent 会话空闲约束。
-      id: "export_translation",
-      icon: FileOutput,
-      title: t("app.translation_export.action"),
-      description: t("agent_page.mention.instructions.export_translation.description"),
-      disabled: !project_snapshot.loaded || project_snapshot.file_count === 0,
-      execute: () =>
-        composer_ref.current?.append_draft(
-          `${t("app.translation_export.agent_request")} ${format_agent_reference({ kind: "skill", name: "project-operation" })}`,
-        ),
-    },
-    {
-      id: "compact_context",
-      icon: Shrink,
-      title: t("agent_page.mention.instructions.compact_context.title"),
-      description: t(
-        instruction_ready && !controls.context.compactable // 会话忙碌时禁用原因不在可压缩性，沿用功能说明
-          ? "agent_page.mention.instructions.compact_context.unnecessary"
-          : "agent_page.mention.instructions.compact_context.description",
-      ),
-      disabled: !compact_available,
-      execute: compact_context,
-    },
-    {
-      // 只预置草稿，流程由技能决定，不受会话空闲约束。
-      id: "update_file",
-      icon: FileDiff,
-      title: t("agent_page.mention.instructions.update_file.title"),
-      description: t("agent_page.mention.instructions.update_file.description"),
-      disabled: !project_snapshot.loaded,
-      execute: () => {
-        const request = format_agent_path_request(
-          t,
-          `${format_agent_reference({ kind: "skill", name: "project-operation" })}\n${t("agent_page.mention.instructions.update_file.request")}`,
-          [],
-        );
-        composer_ref.current?.append_draft(request.text, request.selection);
-      },
-    },
-    {
-      // 只预置草稿，流程由引擎技能决定，不受会话空闲约束。
-      id: "change_game_font",
-      icon: Type,
-      title: t("game_font_page.title"),
-      description: t("agent_page.mention.instructions.change_game_font.description"),
-      disabled: !project_snapshot.loaded,
-      execute: () => {
-        const request = format_agent_path_request(
-          t,
-          t("agent_page.mention.instructions.change_game_font.font_file"),
-          [],
-          format_agent_path_request(
-            t,
-            t("agent_page.mention.instructions.change_game_font.game_path"),
-            [],
-            t("agent_page.mention.instructions.change_game_font.request"),
-          ).text,
-        );
-        composer_ref.current?.append_draft(request.text, request.selection);
-      },
-    },
-  ];
+  const instructions = build_agent_instructions({
+    t,
+    compactable,
+    append_draft: (text, selection) => composer_ref.current?.append_draft(text, selection),
+    on_compact: compact_context,
+  });
 
   /** 发送失败保留确认框。模型更新沿用通用控制器自身的错误提示与恢复。 */
   const confirm_pending_thinking_off_action = async (): Promise<void> => {
@@ -550,28 +702,16 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const pending_decision = controls.pendingDecision;
   const input_transition = useAgentInputTransition(pending_decision, composer_ref, active);
 
-  // 会话就绪后尝试写入，编辑器统一判断输入锁。锁状态变化时重新尝试。
-  useEffect(() => {
-    const request = agent_input_request;
-    if (
-      !active ||
-      !request ||
-      consumed_input_request.current === request ||
-      controls.transport !== "ready"
-    )
-      return;
-    if (!composer_ref.current?.append_draft(request.text, request.selection)) return;
-    consumed_input_request.current = request;
-    clear_agent_input_request();
-  }, [
-    active,
-    agent_input_request,
-    clear_agent_input_request,
-    controls.transport,
-    active_inline_edit,
-    input_transition.locked,
-    controls.command,
-  ]);
+  const composer_locked =
+    !active ||
+    lifecycle.busy ||
+    active_inline_edit !== null ||
+    input_transition.locked ||
+    dropped_project !== null;
+  useAgentInputRequest(
+    composer_ref,
+    !composer_locked && controls.transport === "ready" && controls.command === null,
+  );
 
   const follow_latest_label = t("agent_page.action.follow_latest");
   const follow_latest_status = t("app.tooltip.value", {
@@ -609,41 +749,43 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     unavailable_reason !== null ||
     active_inline_edit !== null;
 
-  const file_drop_enabled =
-    active &&
-    active_inline_edit === null &&
-    !input_transition.locked &&
-    controls.command === null &&
-    !project_lifecycle.busy &&
-    dropped_project === null;
-  /** 无工程时整批路径进入打开或创建流程，任一路径不可用则整批放弃。 */
+  const file_drop_enabled = !composer_locked && controls.command === null;
+  /** 整个对话页先识别工程文件，其它文件交给主输入。 */
   function handle_file_drop(files: readonly File[]): void {
-    if (!file_drop_enabled || files.length === 0) return; // 正文编辑器直接调用此入口，仍须检查页面权限。
-    if (project_snapshot.loaded) {
-      composer_ref.current?.drop_files(files);
+    const project = read_dropped_project(files);
+    if (project !== null) {
+      set_dropped_project(project);
       return;
     }
-    const { paths, skipped } = read_file_paths(files);
-    if (skipped.length > 0) {
-      push_toast("warning", t("agent_page.error.invalid_file_path"), {
-        description: skipped.join("\n"),
-      });
-      return;
+    const can_prefill_translation =
+      active_project?.snapshot.temporary === true &&
+      !conversation_started &&
+      input.draft.read().text.trim() === "" &&
+      files.length > 0 &&
+      files.every((file) => resolve_raster_image_extension(file.name) === null);
+    if (can_prefill_translation) {
+      const source_paths = normalize_source_paths(read_file_paths(files).paths);
+      if (source_paths.length === files.length) {
+        composer_ref.current?.append_draft(format_agent_translation_request(t, source_paths).text);
+        return;
+      }
     }
-    const first = paths[0]!;
-    if (paths.length === 1 && first.toLowerCase().endsWith(".lg")) set_dropped_project(first);
-    else project_lifecycle.create_from_paths(paths);
+    composer_ref.current?.insert_files(files);
   }
 
   return (
     <div ref={page_ref} className="agent-page">
-      <AgentFileDropTarget
+      <FileDropTarget
+        label={t("app.drop.release")}
         target_ref={page_ref}
         enabled={file_drop_enabled}
         on_files={handle_file_drop}
       />
       {dropped_project !== null ? (
-        <AgentProjectOpenDialog path={dropped_project} on_close={() => set_dropped_project(null)} />
+        <ProjectOpenPreviewDialog
+          path={dropped_project}
+          on_close={() => set_dropped_project(null)}
+        />
       ) : null}
       <section
         ref={conversation_ref}
@@ -665,52 +807,13 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
               </div>
             </div>
           ) : timeline.entryIds.length === 0 ? (
-            <div className="agent-page__empty">
-              <div className="agent-page__empty-intro">
-                <Bot className="agent-page__empty-icon" aria-hidden="true" />
-                <p className="agent-page__empty-message">{t("agent_page.empty.message")}</p>
-              </div>
-              <div className="agent-page__suggestions">
-                <button
-                  type="button"
-                  className="agent-page__suggestion"
-                  onClick={() =>
-                    composer_ref.current?.append_draft(
-                      t("agent_page.empty.suggestions.capabilities"),
-                    )
-                  }
-                >
-                  <Sparkles className="agent-page__suggestion-icon" aria-hidden="true" />
-                  <span className="agent-page__suggestion-label">
-                    {t("agent_page.empty.suggestions.capabilities")}
-                  </span>
-                </button>
-                {AGENT_TASK_SUGGESTIONS.map(({ skillName, suggestionKey, Icon }) => (
-                  <button
-                    key={suggestionKey}
-                    type="button"
-                    className="agent-page__suggestion"
-                    onClick={() =>
-                      composer_ref.current?.append_draft(
-                        `${t(suggestionKey)} ${format_agent_reference({ kind: "skill", name: skillName })}`,
-                      )
-                    }
-                  >
-                    <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
-                    <span className="agent-page__suggestion-label">
-                      {t(suggestionKey)}{" "}
-                      <span className="agent-mention-token">
-                        <span>{format_agent_reference({ kind: "skill", name: skillName })}</span>
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <AgentEmptySuggestions
+              append_draft={(text) => composer_ref.current?.append_draft(text)}
+            />
           ) : (
             <AgentTimeline
               active={active}
-              compact_available={compact_available}
+              compact_available={compactable === true}
               on_compact={compact_context}
               follow_reset_revision={follow_reset_revision}
               on_continue={is_running || compacting ? undefined : continue_latest_round}
@@ -730,6 +833,13 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           )}
         </div>
       </section>
+      {conversation_started ? (
+        <AgentRoundNavigator
+          active={active}
+          conversation_ref={conversation_ref}
+          on_jump={jump_to_round}
+        />
+      ) : null}
 
       <div ref={input_transition.region_ref} className="agent-page__bottom-region">
         <div ref={input_transition.area_ref} className="agent-page__input-area">
@@ -738,7 +848,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
             className="agent-page__status-zone"
             inert={input_transition.locked || undefined}
           >
-            <AgentProjectEntry key={project_attention} attention={project_attention} />
             <AgentTaskStatus doing={controls.doing} running={is_running} />
             {has_input_queue ? (
               <div className="agent-page__status-queue-row">
@@ -775,7 +884,11 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
                 />
               </div>
             ) : null}
-            {project_snapshot.loaded && follow_latest_control}
+            {/* 恢复快照可能直接换到新的导出轮次，按轮次重新挂载提醒。 */}
+            {controls.exportedRoundId !== null ? (
+              <AgentStarPrompt key={controls.exportedRoundId} />
+            ) : null}
+            {follow_latest_control}
           </div>
 
           <div className="agent-page__operation-zone">
@@ -787,6 +900,8 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
               {input_transition.visible_decision === null ? null : (
                 <AgentDecision
                   decision={input_transition.visible_decision}
+                  // 离场内容仍挂载，只让前台待决卡片响应 Esc。
+                  active={active && pending_decision !== null}
                   title_ref={input_transition.title_ref}
                 />
               )}
@@ -798,20 +913,18 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
             >
               <AgentComposer
                 placeholder={t(
-                  project_snapshot.loaded
-                    ? "agent_page.input.placeholder"
-                    : "agent_page.input.no_project_placeholder",
+                  show_empty_project_placeholder
+                    ? "agent_page.input.empty_project_placeholder"
+                    : "agent_page.input.placeholder",
                 )}
                 language_control={
                   <AgentLanguageControl
-                    locked={!active || active_inline_edit !== null || input_transition.locked}
+                    locked={composer_locked}
                     disconnected={unavailable_reason === "disconnected"}
                   />
                 }
-                before_attach={require_project}
                 ref={composer_ref}
-                on_drop_files={handle_file_drop}
-                locked={!active || active_inline_edit !== null || input_transition.locked}
+                locked={composer_locked}
                 skills={skills}
                 instructions={instructions}
                 state={controls.state}
@@ -821,18 +934,16 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
                 command={controls.command}
                 can_continue_queue={can_continue_queue}
                 queue_full={queue_full}
-                can_reset={!agent_restoring && timeline.entryIds.length > 0}
                 context={controls.context}
                 usage={controls.usage}
-                approval_mode={settings_snapshot.agent_approval_mode}
-                approval_disabled={initial_state_status !== "ready" || approval_updating}
+                approval_mode={approval.mode}
+                approval_disabled={approval.updating}
                 model_selection={model_selection}
                 input_state={input}
                 on_send={submit_message}
                 on_agent_model_select={change_agent_model_selection}
-                on_approval_mode_change={change_approval_mode}
+                on_approval_mode_change={(mode) => void approval.change(mode)}
                 on_stop={stop}
-                on_reset={() => set_reset_dialog_open(true)}
               />
             </div>
           </div>
@@ -864,21 +975,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           }
         }}
         onClose={() => set_fork_round_id(null)}
-      />
-      <AppConfirmDialog
-        open={reset_dialog_open}
-        description={t("agent_page.confirm.new_task")}
-        submitting={controls.command === "reset"}
-        onConfirm={async () => {
-          try {
-            await agent_actions.reset();
-            set_reset_dialog_open(false);
-            set_fork_round_id(null);
-          } catch (error) {
-            show_command_error(error, "agent_page.error.reset");
-          }
-        }}
-        onClose={() => set_reset_dialog_open(false)}
       />
     </div>
   );

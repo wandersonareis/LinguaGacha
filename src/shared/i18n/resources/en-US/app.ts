@@ -47,6 +47,7 @@ export const en_us_app = {
     cancel: "Cancel",
     confirm: "Confirm",
     close: "Close",
+    open: "Open",
     create: "Create",
     delete: "Delete",
     edit: "Edit",
@@ -65,6 +66,7 @@ export const en_us_app = {
     select_folder: "Select folder",
   },
   feedback: {
+    invalid_file_name: "The file name contains invalid characters …",
     activate_link: "Failed to process the link …",
     load_failed: "Load failed …",
     refresh_failed: "Refresh failed …",
@@ -89,7 +91,7 @@ export const en_us_app = {
     import_success: "Data imported",
     no_valid_data: "No valid data",
     update_failed: "Update failed …",
-    project_settings_aligned: "Project settings updated from current settings",
+    project_settings_saved: "Project settings saved",
   },
   error_boundary: {
     eyebrow: "Renderer Runtime",
@@ -97,11 +99,44 @@ export const en_us_app = {
     description:
       "This window switched to the protected view, and the error details were written to logs …",
   },
-  project_settings_alignment: {
-    field: {
-      mtool_optimizer_enable: "MTool optimizer",
-      skip_duplicate_source_text_enable: "Skip duplicate source text",
+  project_prefilter: {
+    mtool_optimizer_enable: {
+      title: "MTool optimizer",
+      description:
+        "For MTool text, <emphasis>cuts translation time and tokens by up to 40%</emphasis>.\nEnabled by default.",
     },
+    skip_duplicate_source_text_enable: {
+      title: "Skip duplicates",
+      description:
+        "Entries with identical text across the project share <emphasis>one translation</emphasis>.\nEnabled by default.",
+    },
+  },
+  project_storage: {
+    title: "Project storage",
+    description:
+      "Set where this project's translations and backups are stored. Empty values follow the app defaults.",
+    mode: {
+      title: "Translation output",
+      description: "Project settings override the app default.",
+      inherit: "Follow app default",
+      project: "Project folder",
+      fixed: "Fixed folder",
+      manual: "Choose on export",
+    },
+    fixed_path: {
+      title: "Fixed folder",
+      description: "Translations are written to this folder in fixed mode.",
+      unset: "No folder selected",
+    },
+    backup_directory: {
+      title: "Backup folder",
+      description:
+        "Project backups are written here. Leave empty to use the default backup folder.",
+      unset: "Using the default backup folder",
+    },
+    action: { choose: "Choose folder" },
+    reset: "Use app defaults",
+    saved: "Project storage settings saved",
   },
   close_confirm: {
     description: "Confirm exiting the app …?",
@@ -115,13 +150,14 @@ export const en_us_app = {
     launching: "Processing …",
   },
   drop: {
+    release: "Release to apply",
+    project_only: "Only .lg project files can be dropped here",
     select_multiple_unavailable: "Only one file or folder can be dropped at a time",
     select_unavailable:
       "The local path of the dropped file is unavailable right now. Please use the picker instead …",
     multiple_unavailable: "Only one file can be dropped at a time",
     unavailable:
       "The local path of the dropped file is unavailable right now. Please use the import picker instead …",
-    import_here: "Release to import the rule file",
   },
   toggle: {
     option: {
@@ -130,8 +166,8 @@ export const en_us_app = {
     },
   },
   state: {
-    disabled: "Disabled",
-    enabled: "Enabled",
+    disabled: "OFF",
+    enabled: "ON",
   },
   editor: {
     line_wrap: "Line wrapping",
@@ -165,9 +201,23 @@ export const en_us_app = {
     ID: "Indonesian",
     VI: "Vietnamese",
   },
+  workspace: {
+    projects: "Projects",
+    projects_empty: "No projects",
+    skills: "Skills",
+    workbench: "Workbench",
+    quality: "Quality",
+    more: "More",
+    close_chat: "Close conversation",
+    close_chat_confirm: "Confirm closing the conversation …?",
+    reveal_path: "Show in folder",
+    remove_recent: "Remove from list",
+    remove_confirm: "Confirm closing this project and removing it from the recent list …?",
+    close_busy: "A project operation is in progress",
+    files: "Files",
+  },
   navigation_action: {
-    expand_sidebar: "Expand sidebar",
-    collapse_sidebar: "Collapse sidebar",
+    resize_sidebar: "Resize sidebar",
     appearance: "Appearance",
     font: "Font",
     font_size: "Font size",
@@ -192,8 +242,9 @@ export const en_us_app = {
     update_available_tooltip: "Open the update confirmation dialog",
   },
   agent_input: {
+    import_sources:
+      "First, identify translatable content from the following paths and add it to the project in a suitable form:",
     steps_intro: "Execute the steps in order:",
-    steps_intro_after_instruction: "Then execute the steps in order:",
     path_placeholder: "[Enter file paths here or drag files here]",
     steps: {
       glossary: "Extract terminology",
@@ -207,7 +258,7 @@ export const en_us_app = {
     confirmation: {
       agent_description:
         "This project contains assets that require AGENT writeback. Direct export will skip those assets …",
-      description: "Export the currently available translations?",
+      description: "Confirm exporting the currently available translations …?",
       checking: "Checking project files and proofreading warnings …",
       check_failed:
         "Could not check project files or proofreading warnings. Check again or let AGENT handle it …",
@@ -263,6 +314,10 @@ export const en_us_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
+    package_source: {
+      official: "Based on network detection, npm and uv use the official registry …",
+      mirror: "Based on network detection, npm and uv use a mirror in China …",
+    },
     default_preset_loaded: "Default presets loaded automatically: {NAMES} …",
     system_closed_dropped: "Log system is shut down; dropping new log: {MESSAGE}",
     provider: "Provider",
@@ -282,9 +337,7 @@ export const en_us_app = {
     request_failed: "Request failed: {ERROR} …",
     request_key_failed: "Request failed - Key {KEY}: {ERROR}",
     request_timeout: "Network request timed out",
-    request_retry_exhausted:
-      "The model did not respond after {COUNT} consecutive attempts. The task has ended …",
-    agent_retry: "The agent request hit a transient error. Retrying ({ATTEMPT}/{LIMIT}) …",
+    request_retry_exhausted: "Request aborted after {COUNT} retries without a network response",
     batch_translation_ended: "Batch translation task ended …",
     batch_request_ended: "Batch request task ended …",
     api_test_key: "Testing key:",

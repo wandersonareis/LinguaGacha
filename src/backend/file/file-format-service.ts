@@ -10,7 +10,7 @@ import { assert_game_directory_ready } from "./shared/game/directory";
 import { source_diagnostic, type SourceDiagnostic } from "./shared/game/preparation";
 import type { PreparedRead, PreparedSource } from "./file-format-types";
 import type { GodotPackOrder } from "../../shared/godot";
-import { apply_godot_pack_order, godot_pack_preview } from "./godot/source";
+import { apply_godot_pack_order } from "./godot/source";
 import { GAME_ENGINES, prepare_game_source } from "./shared/game/engines";
 import type { GameImport } from "./shared/game/source-files";
 import { GameFormat } from "./shared/game/format";
@@ -18,17 +18,21 @@ import {
   discover_source,
   discover_sources,
   assert_source_identities,
+  SOURCE_FILE_TYPES,
   type DiscoveredSource,
 } from "./source-discovery";
 import type { GamePrepareExecution } from "./shared/game/prepare-worker";
-import { is_game_file_type, type GameFileType } from "../../shared/project-source-formats";
 import {
+  is_game_file_type,
+  type GameFileType,
   normalize_project_asset_path,
   SourceFilePathIndex,
 } from "../../shared/project/project-asset-paths";
 import path from "node:path";
 
-import { type Item, type ItemFileType, type ItemStatus, create_item } from "../../domain/item";
+import { create_item, type Item, type ItemFileType, type ItemStatus } from "../../domain/item";
+import type { FormatPluginService, DiscoveredPlugin } from "../plugin";
+import type { PluginItem } from "../plugin/protocol";
 import { ASSFormat } from "./subtitle/ass-ssa-format";
 import { KVJSONFormat } from "./kvjson/kvjson-format";
 import { MDV2Format } from "./markdown/md-v2-format";
@@ -41,14 +45,8 @@ import { AppError, is_app_error } from "../../shared/error";
 import { decode_text_content } from "../../shared/utils/text-tool";
 import { JsonTool } from "../../shared/utils/json-tool";
 import type { JsonValue } from "../../domain/json";
-import { TRANSFormat } from "./trans/trans-format";
 import { TXTFormat } from "./txt/txt-format";
-import { XLSXFormat } from "./xlsx/xlsx-format";
 import { EPUBFormat } from "./epub/epub-format";
-import { FFXFormat } from "./ffx/ffx-format";
-import { FormatPluginService } from "../plugin/format-plugin-service";
-import type { DiscoveredPlugin } from "../plugin/manifest";
-import type { PluginItem } from "../plugin/protocol";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import {
   type FileFormatReadResult,
@@ -56,42 +54,6 @@ import {
   type FileFormatServiceConfig,
   type ProjectSourceFileEntry,
 } from "./file-format-types";
-import {
-  BUILTIN_FORMAT_CATALOG,
-  type FormatCatalogEntry,
-  type ProjectSourceFormatHitCounts,
-  type ProjectSourceFileSummary,
-  type SourceConfirmations,
-} from "../../shared/project-source-formats";
-
-/** 新建和追加导入共用写入前的确认事实，避免两个入口漏掉备份或包顺序确认。 */
-export function read_source_confirmations(
-  entries: readonly DiscoveredSource[],
-): SourceConfirmations {
-  const godot_packs = entries.flatMap((entry) =>
-    entry.source.kind === "game" && entry.source.file_type === "GODOT"
-      ? [godot_pack_preview(entry.source.game)]
-      : [],
-  );
-  return {
-    contains_game: entries.some((entry) => entry.source.kind === "game"),
-    ...(godot_packs.length ? { godot_packs } : {}),
-  };
-}
-
-/** 插件只接收公开字段；工程身份与状态留在核心。 */
-function to_plugin_item(item: Item): PluginItem {
-  return {
-    src: item.src,
-    dst: item.dst,
-    name_src: item.name_src,
-    name_dst: item.name_dst,
-    extra_field: item.extra_field,
-    tag: item.tag,
-    row: item.row,
-    file_type: item.file_type,
-  };
-}
 
 /** 文件格式门面负责来源准备，并按固定配置分发解析和写回。 */
 export class FileFormatService {
@@ -102,9 +64,7 @@ export class FileFormatService {
   }
 
   private readonly native_fs: NativeFs; // 文件发现与字幕写入复用的磁盘入口
-  private readonly target_language: string; // 插件宿主与内置格式共用的项目目标语言
-  private readonly formats: readonly FormatCatalogEntry[]; // 内置 + 已启用插件的生效目录
-  private readonly file_formats: readonly FormatCatalogEntry[]; // 来源发现只消费文件级条目
+  private readonly target_language: string;
   // 格式处理器随服务实例固定，解析与写回始终复用同一组配置。
   private readonly image = new ImageFormat();
   private readonly generic = new GenericFormat();
@@ -117,11 +77,8 @@ export class FileFormatService {
   private readonly lrc: LRCFormat;
   private readonly kvjson: KVJSONFormat;
   private readonly messagejson: MESSAGEJSONFormat;
-  private readonly xlsx: XLSXFormat;
-  private readonly trans: TRANSFormat;
   private readonly renpy_rpy: RenpyRpyFormat;
   private readonly epub: EPUBFormat;
-  private readonly ffx: FFXFormat;
   private readonly games: Record<GameFileType, GameFormat>;
 
   /**
@@ -136,8 +93,6 @@ export class FileFormatService {
   ) {
     this.native_fs = native_fs;
     this.target_language = config.target_language;
-    this.formats = plugin_service?.catalog() ?? BUILTIN_FORMAT_CATALOG;
-    this.file_formats = this.formats.filter((format) => format.source_kind === "file");
     this.games = Object.fromEntries(
       Object.entries(GAME_ENGINES).map(([type, engine]) => [
         type,
@@ -152,15 +107,12 @@ export class FileFormatService {
     this.lrc = new LRCFormat();
     this.kvjson = new KVJSONFormat();
     this.messagejson = new MESSAGEJSONFormat();
-    this.xlsx = new XLSXFormat();
-    this.trans = new TRANSFormat();
     this.renpy_rpy = new RenpyRpyFormat();
     this.epub = new EPUBFormat(config);
-    this.ffx = new FFXFormat(config.target_language);
   }
 
   /**
-   * 保存身份优先分发，新来源的 JSON 和 XLSX 按内容识别。
+   * 保存身份优先分发，新来源的 JSON 按内容识别。
    */
   public async parse_asset(
     rel_path: string,
@@ -173,37 +125,20 @@ export class FileFormatService {
         file_type,
         ...(await this.games[file_type].read_from_stream(content, rel_path, signal)),
       };
-    // 插件先于内置分发：已保存身份直接命中，新来源先内容识别再按独占扩展名命中。
-    const plugin = await this.plugin_for_asset(file_type, rel_path, content);
-    if (plugin !== undefined) return await this.read_plugin_asset(plugin, rel_path, content);
-    const by_extension: Record<string, string> = {
-      ".txt": "TXT",
-      ".md": "MD_V2",
-      ".ass": "ASS",
-      ".ssa": "ASS",
-      ".srt": "SRT",
-      ".vtt": "VTT",
-      ".lrc": "LRC",
-      ".epub": "EPUB",
-      ".rpy": "RENPY_RPY",
-      ".trans": "TRANS",
-      ".generic": "GENERIC",
-      ".media": "MEDIA",
-      ".image": "IMAGE",
-    };
-    let type =
+    const extension = path.extname(rel_path).toLowerCase();
+    const type =
       (file_type === "NONE" ? undefined : file_type) ??
-      by_extension[path.extname(rel_path).toLowerCase()];
-    // 新来源先尝试 FFX 内容识别；已保存的标准 JSON/XLSX 身份保持不变。
-    if (type === undefined || type.startsWith("FFX_")) {
-      const ffx = await this.try_read_ffx(content, rel_path);
-      if (ffx !== null) return ffx;
-      if (type?.startsWith("FFX_")) return { file_type: type as ItemFileType, items: [] };
+      SOURCE_FILE_TYPES.get(extension) ??
+      undefined;
+    // 插件优先：已保存身份、独占扩展名或内容识别都在宿主侧隔离执行。
+    if (this.plugin_service !== undefined) {
+      const plugin = await this.plugin_for_asset(file_type, rel_path, content);
+      if (plugin !== undefined) return await this.read_plugin_asset(plugin, rel_path, content);
     }
     if (
       type === "KVJSON" ||
       type === "MESSAGEJSON" ||
-      (type === undefined && path.extname(rel_path).toLowerCase() === ".json")
+      (type === undefined && extension === ".json")
     ) {
       const text = await decode_text_content(content);
       // 新来源保持标准 JSON 接受范围，已保存身份沿用历史非有限数值兼容。
@@ -211,35 +146,23 @@ export class FileFormatService {
         type === undefined
           ? (JSON.parse(text) as JsonValue)
           : JsonTool.parseStrict<JsonValue>(text);
-      type ??= Array.isArray(data)
-        ? "MESSAGEJSON"
-        : data !== null && typeof data === "object"
-          ? "KVJSON"
-          : "NONE";
+      const json_type =
+        type ??
+        (Array.isArray(data)
+          ? "MESSAGEJSON"
+          : data !== null && typeof data === "object"
+            ? "KVJSON"
+            : "NONE");
       return {
-        file_type: type as ItemFileType,
+        file_type: json_type,
         items:
-          type === "KVJSON"
+          json_type === "KVJSON"
             ? this.kvjson.read_items(data, rel_path)
-            : type === "MESSAGEJSON"
+            : json_type === "MESSAGEJSON"
               ? this.messagejson.read_items(data, rel_path)
               : [],
       };
     }
-    if (type === "TRANS")
-      return { file_type: type, ...this.trans.read_from_stream(content, rel_path) };
-    if (
-      type === "XLSX" ||
-      type === "WOLFXLSX" ||
-      (type === undefined && path.extname(rel_path).toLowerCase() === ".xlsx")
-    )
-      return {
-        ...(await this.xlsx.read_asset(
-          content,
-          rel_path,
-          file_type === "XLSX" || file_type === "WOLFXLSX" ? file_type : undefined,
-        )),
-      };
     if (type === "IMAGE")
       return { file_type: "IMAGE", ...(await this.image.read(content, rel_path)) };
     const formats = {
@@ -255,22 +178,11 @@ export class FileFormatService {
       RENPY_RPY: this.renpy_rpy,
     };
     if (!type || !Object.hasOwn(formats, type)) return { file_type: "NONE", items: [] };
-    const format = formats[type as keyof typeof formats];
+    const format_type = type as keyof typeof formats;
     return {
-      file_type: type as ItemFileType,
-      items: await format.read_from_stream(content, rel_path),
+      file_type: format_type,
+      items: await formats[format_type].read_from_stream(content, rel_path),
     };
-  }
-
-  /** 只让 FFX 处理器认领其支持的扩展名，标准格式继续走既有分发。 */
-  private async try_read_ffx(
-    content: Uint8Array,
-    rel_path: string,
-  ): Promise<FileFormatReadResult | null> {
-    const extension = path.extname(rel_path).toLowerCase();
-    if (![".json", ".csv", ".xlsx", ".strings", ".po"].includes(extension)) return null;
-    const result = await this.ffx.read_from_stream(content, rel_path);
-    return result.file_type.startsWith("FFX_") ? result : null;
   }
 
   /** 已保存身份优先；新来源按内容识别顺序尝试，再回退独占扩展名。 */
@@ -281,7 +193,8 @@ export class FileFormatService {
   ): Promise<DiscoveredPlugin | undefined> {
     const service = this.plugin_service;
     if (service === undefined) return undefined;
-    if (file_type !== undefined) return service.plugin_for_file_type(file_type);
+    if (file_type !== undefined && file_type !== "NONE")
+      return service.plugin_for_file_type(file_type);
     const extension = path.extname(rel_path).toLowerCase();
     for (const plugin of service.content_plugins(extension)) {
       const supervisor = service.supervisor(plugin, this.target_language);
@@ -299,7 +212,7 @@ export class FileFormatService {
     const service = this.plugin_service!;
     const result = await service.supervisor(plugin, this.target_language).read(rel_path, content);
     return {
-      file_type: result.file_type,
+      file_type: result.file_type as ItemFileType,
       items: result.items.map((item) =>
         create_item({ ...item, file_type: result.file_type, file_path: rel_path }),
       ),
@@ -323,14 +236,19 @@ export class FileFormatService {
     return this.game_directory_operations.run(directories, operation, signal);
   }
 
-  /** 新建、摘要和预览共用发现结果，正式导入重新识别本次选定来源。 */
+  /** 新建和预览共用发现结果，正式导入重新识别本次选定来源。 */
   public async collect_source_file_entries(
     source_paths: string[],
     signal?: AbortSignal,
     orders?: readonly GodotPackOrder[],
   ): Promise<DiscoveredSource[]> {
     return this.apply_godot_orders(
-      await discover_sources(source_paths, this.native_fs, signal, this.file_formats),
+      await discover_sources(
+        source_paths,
+        this.native_fs,
+        signal,
+        this.plugin_service?.known_extensions() ?? [],
+      ),
       orders,
     );
   }
@@ -343,8 +261,12 @@ export class FileFormatService {
   ): Promise<DiscoveredSource[]> {
     const result: DiscoveredSource[] = [];
     for (const entry of entries) {
-      const resolved = await discover_source(entry.source_path, this.native_fs, signal, this.file_formats);
+      const resolved = await discover_source(entry.source_path, this.native_fs, signal);
       const file_type = entry.file_type ?? resolved.file_type;
+      // 正式提交与预览使用同一来源格式范围，避免直接提交时把未知文件保存为 NONE。
+      const unsupported_file =
+        resolved.source.kind === "file" &&
+        !SOURCE_FILE_TYPES.has(path.extname(resolved.source_path).toLowerCase());
       // 游戏容器只能由同一引擎的来源形成，身份不符时来源无法交付目标资产的原稿。
       const mismatched =
         resolved.source.kind !== "failure" &&
@@ -354,7 +276,7 @@ export class FileFormatService {
         ...resolved,
         rel_path: entry.rel_path,
         file_type,
-        ...(mismatched && {
+        ...((mismatched || unsupported_file) && {
           source: {
             kind: "failure",
             error: new AppError("file.invalid_structure", {
@@ -570,42 +492,6 @@ export class FileFormatService {
     };
   }
 
-  /**
-   * 按文件发现的同一去重口径汇总总数和互斥扩展名命中数，不提前解析文件内容。
-   */
-  public async summarize_source_files(
-    source_paths: string[],
-  ): Promise<Omit<ProjectSourceFileSummary, "project_name">> {
-    const entries = await this.with_source_directories(source_paths, (signal) =>
-      this.collect_source_file_entries(source_paths, signal),
-    );
-    const source_files = entries.filter((entry) => entry.source.kind !== "failure");
-    const format_hit_counts = Object.fromEntries(
-      this.formats.map((format) => [format.id, 0]),
-    ) as ProjectSourceFormatHitCounts;
-
-    for (const source_file of source_files) {
-      const source = source_file.source;
-      const format_id =
-        source.kind === "game"
-          ? this.formats.find(
-              (format) => format.source_kind === "game" && format.file_type === source.file_type,
-            )?.id
-          : source.kind === "file"
-            ? source.format
-            : undefined;
-      if (format_id !== undefined) {
-        format_hit_counts[format_id] = (format_hit_counts[format_id] ?? 0) + 1;
-      }
-    }
-
-    return {
-      ...read_source_confirmations(source_files),
-      source_file_count: source_files.length,
-      format_hit_counts,
-    };
-  }
-
   /** 按格式分发生成，容器与记录格式遍历资产集合以覆盖零条目文件。 */
   public async write_items(
     items: Item[],
@@ -648,12 +534,9 @@ export class FileFormatService {
         }
       }
     }
-    await this.xlsx.write_to_path(items, paths, asset_reader);
-    await this.trans.write_to_path(items, paths, asset_reader);
+    await this.write_plugins(items, context);
     await this.renpy_rpy.write_to_path(items, paths, asset_reader);
     await this.epub.write_to_path(items, paths, asset_reader);
-    await this.ffx.write_to_path(items, paths, asset_reader);
-    await this.write_plugins(items, context);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Game assets could not be exported");
   }
@@ -773,4 +656,19 @@ export class FileFormatService {
         return null;
     }
   }
+}
+
+/** 插件只接收公开业务字段；工程身份与目标路径由宿主在边界补齐。 */
+function to_plugin_item(item: Item): PluginItem {
+  return {
+    src: item.src,
+    dst: item.dst,
+    name_src: item.name_src,
+    name_dst: item.name_dst,
+    extra_field: item.extra_field,
+    tag: item.tag,
+    row: item.row,
+    file_type: item.file_type,
+    status: item.status,
+  };
 }

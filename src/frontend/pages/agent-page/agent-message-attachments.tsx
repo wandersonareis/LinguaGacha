@@ -1,5 +1,5 @@
+import { useAgentApi } from "@frontend/app/session/agent/agent-chat-context";
 import type { AgentDraftAttachment } from "@frontend/app/session/agent/agent-input-draft";
-import { api_blob } from "@frontend/app/desktop/desktop-api";
 import { type JSX, useEffect, useState } from "react";
 import { File, LoaderCircle, MessageSquareQuote, CircleAlert, X } from "lucide-react";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
@@ -8,7 +8,10 @@ import type {
   AgentMessageAttachment,
   AgentResponseAnnotationAttachment,
 } from "@shared/agent";
-import { resolve_agent_text_format } from "@shared/agent-workspace-file";
+import {
+  encode_agent_workspace_path,
+  resolve_agent_text_format,
+} from "@shared/agent-workspace-file";
 import { resolve_workspace_image_mime } from "@shared/image-formats";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
@@ -60,9 +63,7 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps): JS
         const annotation = attachment.kind === "response_annotation";
         const image = attachment.kind === "file" && attachment.imageMimeType !== null;
         const file_path =
-          attachment.kind === "file"
-            ? attachment.path.split("/").map(encodeURIComponent).join("/")
-            : null;
+          attachment.kind === "file" ? encode_agent_workspace_path(attachment.path) : null;
         const pending = attachment.kind === "upload";
         const name = annotation ? attachment.selectedText : attachment.name;
         const open = selected_attachment === attachment;
@@ -222,8 +223,10 @@ export function AgentMessageAttachments(props: AgentMessageAttachmentsProps): JS
     </div>
   );
 }
+
 /** 后端字节通过 API 读取，页面只渲染 CSP 已允许的 Blob URL。 */
 function AgentUploadImage({ file }: { file: AgentFileAttachment }): JSX.Element {
+  const { blob: api_blob } = useAgentApi();
   const [source, set_source] = useState<{ id: string; url: string } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -242,7 +245,7 @@ function AgentUploadImage({ file }: { file: AgentFileAttachment }): JSX.Element 
       controller.abort();
       if (url !== null) URL.revokeObjectURL(url);
     };
-  }, [file.uploadId]);
+  }, [api_blob, file.uploadId]);
   return (
     <img src={source?.id === file.uploadId ? source.url : undefined} alt="" decoding="async" />
   );

@@ -4,9 +4,8 @@ import path from "node:path";
 import { default_native_path_policy } from "./native-path";
 
 /**
- * Mantém um handle que impede a exclusão do diretório de lock no Windows.
- * Em outras plataformas, ou se o addon não puder ser carregado, não há guard:
- * a segurança passa a depender apenas da localização em userdata/temp.
+ * Windows 上持有目录句柄，阻止锁目录被外部删除。
+ * 其它平台或 addon 无法加载时没有 guard，安全性只依赖 userdata/temp 位置。
  */
 export interface FileLockGuard {
   close(): void;
@@ -29,7 +28,14 @@ function addon_candidates(): string[] {
   ];
   if (resources !== undefined) {
     candidates.unshift(
-      path.join(resources, "app.asar.unpacked", "build", "dist-electron", "native", "file_lock.node"),
+      path.join(
+        resources,
+        "app.asar.unpacked",
+        "build",
+        "dist-electron",
+        "native",
+        "file_lock.node",
+      ),
     );
   }
   return candidates.map((candidate) =>
@@ -54,19 +60,19 @@ function load_addon(): NativeFileLockAddon | null {
         return cached_addon;
       }
     } catch {
-      // Um candidato ausente ou incompatível não impede tentar o próximo.
+      // 缺失或不兼容的候选不影响继续尝试下一个。
     }
   }
   cached_addon = null;
   return cached_addon;
 }
 
-/** Retorna null quando não há bloqueio nativo disponível; nunca lança para o chamador. */
+/** 没有可用原生保护时返回 null；不向调用方抛出。 */
 export function acquire_no_delete_guard(lock_directory: string): FileLockGuard | null {
   const addon = load_addon();
   if (addon === null) return null;
   try {
-    // Windows 长路径需要 namespaced 形态，和其余原生 IO 共用同一策略。
+    // Windows 长路径需要 namespaced 形态，与其余原生 IO 共用同一策略。
     const token = addon.hold_no_delete(default_native_path_policy.to_native_path(lock_directory));
     let closed = false;
     return {
@@ -77,7 +83,7 @@ export function acquire_no_delete_guard(lock_directory: string): FileLockGuard |
       },
     };
   } catch {
-    // Diretório já removido ou handle indisponível: segue sem guard.
+    // 目录已删除或句柄不可用：退回无 guard。
     return null;
   }
 }

@@ -1,10 +1,9 @@
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import { project_knowledge_fingerprint } from "./project-knowledge";
 import { adapt_project_change } from "./project-write-event-adapter";
-import { ProjectSessionState } from "./project-session-state";
 import { ItemCache } from "../cache/item-cache";
 import { ProjectDataReader } from "./project-data-reader";
-import { create_item, type Item } from "../../domain/item";
+import { build_project_item_public_record, create_item, type Item } from "../../domain/item";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -149,9 +148,7 @@ describe("ProjectWriteStore", () => {
     expect(await database.get_all_items(project_path)).toMatchObject([
       { id: 7, file_path: "folder/book.txt" },
     ]);
-    expect(await database.get_all_meta(project_path)).toMatchObject({
-      translation_extras: { total_line: 1, processed_line: 1 },
-    });
+    expect(await database.get_all_meta(project_path)).toMatchObject({});
     expect(await database.read_asset_content(project_path, "folder/book.txt")).toEqual(
       Buffer.from(bytes),
     );
@@ -333,7 +330,6 @@ describe("ProjectWriteStore", () => {
     const first = await store.apply_translation_item_patches({
       projectPath: project_path,
       items: [{ item_id: 1, patch: { status: "EXCLUDED" } }],
-      translationExtras: {},
     });
     expect(first).toEqual({ changed_item_ids: [1, 2], section_revisions: { items: 1 } });
     expect(all).not.toHaveBeenCalled();
@@ -347,7 +343,6 @@ describe("ProjectWriteStore", () => {
     const second = await store.apply_translation_item_patches({
       projectPath: project_path,
       items: [{ item_id: 2, patch: { status: "EXCLUDED" } }],
-      translationExtras: {},
     });
     expect(second).toEqual({ changed_item_ids: [2, 3], section_revisions: { items: 2 } });
     expect((await database.get_items_by_ids(project_path, [3]))[0]).toMatchObject({
@@ -371,7 +366,6 @@ describe("ProjectWriteStore", () => {
           },
         },
       ],
-      translationExtras: { processed_line: 1, total_line: 1 },
     });
 
     expect(ack).toEqual({
@@ -394,7 +388,6 @@ describe("ProjectWriteStore", () => {
       ].map((item) => create_item(item)),
     );
     expect(await read_meta(database, project_path)).toMatchObject({
-      translation_extras: { processed_line: 1, total_line: 1 },
       "project_runtime_revision.items": 1,
     });
     expect(published_changes).toMatchObject([
@@ -414,7 +407,6 @@ describe("ProjectWriteStore", () => {
       store.apply_translation_item_patches({
         projectPath: project_path,
         items: [{ item_id: 99, patch: { dst: "不存在" } }],
-        translationExtras: {},
       }),
     ).rejects.toThrow(expect.objectContaining({ code: "runtime.internal_invariant" }));
   });
@@ -442,7 +434,7 @@ describe("ProjectWriteStore", () => {
     expect(result.changes[0]?.items).toEqual({ mode: "delta", changedIds: [1] });
   });
 
-  it("人工 Item 变化会推进 proofreading revision 并更新翻译统计", async () => {
+  it("人工 Item 变化推进 proofreading revision，旧统计保持原样", async () => {
     const { database, project_path, store, published_changes } = await create_store("proofreading");
     await seed_items(database, project_path);
     await database.transaction(project_path, (writer) =>
@@ -475,10 +467,7 @@ describe("ProjectWriteStore", () => {
     expect(await read_meta(database, project_path)).toMatchObject({
       "project_runtime_revision.items": 1,
       "proofreading_revision.proofreading": 1,
-      translation_extras: expect.objectContaining({
-        total_line: 1,
-        processed_line: 1,
-      }),
+      translation_extras: { total_line: 1, processed_line: 0 },
     });
     expect(published_changes.at(-1)).toMatchObject({
       source: "proofreading_apply_item_changes",
@@ -500,11 +489,6 @@ describe("ProjectWriteStore", () => {
           patch: { dst: "任务译文", status: "PROCESSED" },
         },
       ],
-      translationExtras: {
-        total_line: 1,
-        processed_line: 1,
-        total_tokens: 10,
-      },
     });
 
     expect(ack.changed_item_ids).toEqual([1, 2]);
@@ -517,11 +501,6 @@ describe("ProjectWriteStore", () => {
       { id: 1, status: "DUPLICATED" },
       { id: 2, status: "PROCESSED" },
     ]);
-    expect((await read_meta(database, project_path)).translation_extras).toMatchObject({
-      total_line: 1,
-      processed_line: 1,
-      total_tokens: 10,
-    });
     expect(published_changes.at(-1)).toMatchObject({
       items: { mode: "delta", records: [{ item_id: 1 }, { item_id: 2 }] },
     });
@@ -921,7 +900,7 @@ describe("ProjectWriteStore", () => {
           {
             line: 1,
             item_id: 1,
-            fp: String(project_agent_workspace_item(item)["fp"]),
+            fp: workspace_item_fp(item),
             update: { dst: "译文", name_dst: "译名", status: "PROCESSED" },
           },
         ],
@@ -1002,7 +981,7 @@ describe("ProjectWriteStore", () => {
           {
             line: 1,
             item_id: 1,
-            fp: String(project_agent_workspace_item(representative)["fp"]),
+            fp: workspace_item_fp(representative),
             update: { status: "EXCLUDED" },
           },
         ],
@@ -1042,7 +1021,7 @@ describe("ProjectWriteStore", () => {
           {
             line: 1,
             item_id: 1,
-            fp: String(project_agent_workspace_item(item)["fp"]),
+            fp: workspace_item_fp(item),
             update: { dst: "" },
           },
         ],
@@ -1086,9 +1065,7 @@ describe("ProjectWriteStore", () => {
             {
               line: 1,
               item_id: 1,
-              fp: String(
-                project_agent_workspace_item((await read_items(database, project_path))[0]!)["fp"],
-              ),
+              fp: workspace_item_fp((await read_items(database, project_path))[0]!),
               update: { dst: "译文", status: "PROCESSED" },
             },
           ],
@@ -1139,7 +1116,7 @@ describe("ProjectWriteStore", () => {
     const { database, project_path, store } = await create_store("agent-workspace-partial");
     await seed_items(database, project_path);
     const baseline_item = (await read_items(database, project_path))[0]!;
-    const baseline_fp = String(project_agent_workspace_item(baseline_item)["fp"]);
+    const baseline_fp = workspace_item_fp(baseline_item);
     await database.transaction(project_path, (writer) =>
       writer.set_items(project_path, [{ ...baseline_item, dst: "外部译文" }]),
     );
@@ -1211,12 +1188,10 @@ describe("ProjectWriteStore", () => {
     published_changes: ProjectCommittedChange[],
     on_publish?: () => void,
   ): ProjectChangePublisher {
-    const session = new ProjectSessionState();
-    void session.mark_loaded(project_path);
     return vi.fn((payload: ProjectCommittedChange) => {
       on_publish?.();
       published_changes.push(payload);
-      return adapt_project_change(session, payload);
+      return adapt_project_change(project_path, payload);
     });
   }
 
@@ -1324,3 +1299,8 @@ describe("ProjectWriteStore", () => {
     };
   }
 });
+
+/** 测试模拟工作区读取已保存条目后回传指纹。 */
+function workspace_item_fp(stored: unknown): string {
+  return project_agent_workspace_item(build_project_item_public_record(create_item(stored))).fp;
+}

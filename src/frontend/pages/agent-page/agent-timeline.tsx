@@ -24,7 +24,16 @@ import type {
 } from "@shared/agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
-import { find_agent_reference_ranges, type AgentReferenceRange } from "@shared/agent-reference";
+import {
+  find_agent_reference_ranges,
+  format_agent_reference_parts,
+  resolve_agent_reference_labels,
+  type AgentReference,
+  type AgentReferenceRange,
+} from "@shared/agent-reference";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { AgentFileTrigger } from "./agent-file-trigger";
+import { resolve_agent_reference_file } from "./use-agent-file-action";
 import { AgentMarkdown } from "./agent-markdown";
 import { AgentMessageAttachments } from "./agent-message-attachments";
 import {
@@ -145,6 +154,7 @@ const AgentRound = memo(function AgentRound(props: AgentRoundProps): ReactNode {
     <>
       <AgentMessageFrame
         role="user"
+        round_id={props.roundId}
         actions={
           ended && user_editor === null ? (
             <AgentMessageActions
@@ -270,11 +280,15 @@ const AgentRoundItem = memo(function AgentRoundItem(
 /** 消息容器统一拥有角色对齐与操作归属，工具和轮次状态不进入该结构。 */
 function AgentMessageFrame(props: {
   role: "user" | "assistant";
+  round_id?: string | undefined;
   actions: ReactNode;
   children: ReactNode;
 }): JSX.Element {
   return (
-    <div className={`agent-message-frame agent-message-frame--${props.role}`}>
+    <div
+      className={`agent-message-frame agent-message-frame--${props.role}`}
+      data-agent-round-id={props.round_id}
+    >
       {props.children}
       {props.actions}
     </div>
@@ -426,18 +440,70 @@ function render_agent_mention_text(
   ranges: readonly AgentReferenceRange[],
 ): ReactNode[] {
   const content: ReactNode[] = [];
+  const labels = resolve_agent_reference_labels(ranges);
   let cursor = 0;
-  for (const range of ranges) {
+  for (const [index, range] of ranges.entries()) {
     if (range.from > cursor) content.push(text.slice(cursor, range.from));
     content.push(
-      <span className="agent-mention-token" key={`${range.from.toString()}:${range.marker}`}>
-        <span>{range.marker}</span>
-      </span>,
+      <AgentMentionToken
+        key={`${range.from.toString()}:${range.marker}`}
+        reference={range.reference}
+        label={labels[index]!}
+      />,
     );
     cursor = range.to;
   }
   if (cursor < text.length) content.push(text.slice(cursor));
   return content;
+}
+
+/** 文件块显示带类型的短名称，完整路径用于提示和文件动作。 */
+function AgentMentionToken({
+  reference,
+  label,
+}: {
+  reference: AgentReference;
+  label: string;
+}): JSX.Element {
+  if (reference.kind === "skill")
+    return (
+      <span className="agent-mention-token">
+        <span>{label}</span>
+      </span>
+    );
+  const [prefix, value, suffix] = format_agent_reference_parts({ ...reference, path: label });
+  const text = (
+    <>
+      {prefix}
+      <span>{value}</span>
+      {suffix}
+    </>
+  );
+  const target = resolve_agent_reference_file(reference);
+  return (
+    <Tooltip>
+      {target === null ? (
+        <TooltipTrigger render={<span className="agent-mention-token" />}>{text}</TooltipTrigger>
+      ) : (
+        <AgentFileTrigger
+          {...target}
+          render={
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  className="agent-mention-token agent-mention-token--interactive"
+                />
+              }
+            />
+          }
+        >
+          {text}
+        </AgentFileTrigger>
+      )}
+      <TooltipContent>{reference.path}</TooltipContent>
+    </Tooltip>
+  );
 }
 
 /** 按供应商顺序展示正文和思考，助手条目统一声明批注范围。 */

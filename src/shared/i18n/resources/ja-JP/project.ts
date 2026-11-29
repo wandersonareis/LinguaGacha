@@ -2,6 +2,7 @@ import { en_us_project } from "../en-US/project";
 import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_project = {
+  temporary: { name: "無題" },
   language: {
     short: en_us_project.language.short,
     title: "プロジェクトの言語",
@@ -9,15 +10,9 @@ export const ja_jp_project = {
     target_description: "出力テキストの言語を設定します",
   },
   create: {
-    drop_title: "クリックまたは元ファイルをドロップ",
-    ready_status: "元ファイルを {COUNT} 個選択しました",
-    unavailable: "選択した内容に対応するソースファイルがありません",
     title: "プロジェクトを作成",
     loading_toast: "プロジェクトを作成中 …",
     success: "プロジェクトを作成しました …",
-    agent_draft: {
-      import: "以下のパスから翻訳可能な内容を識別し、適切な形式でプロジェクトに追加してください：",
-    },
     default_preset_loaded: "既定のプリセットを自動で読み込みました：{NAMES} …",
     default_presets: {
       glossary: "用語集",
@@ -26,12 +21,6 @@ export const ja_jp_project = {
       post_translation_replacement: "翻訳後置換",
       translation_prompt: "翻訳プロンプト",
     },
-    project_name: {
-      title: "プロジェクト名",
-      description: "空欄の場合は自動生成された名前を使用します",
-      invalid: "名前に使用できない文字が含まれているか、システム予約名です",
-    },
-    action: "プロジェクトを作成",
   },
   open: {
     title: "プロジェクトを開く",
@@ -42,6 +31,7 @@ export const ja_jp_project = {
       "このファイルの対象アプリバージョンは <emphasis>v{VERSION}</emphasis> です。古いバージョンで開くとデータが破損する可能性があります。続けて開きますか …?",
     missing_file_description: "プロジェクトファイルが利用できません。一覧から削除しますか …?",
   },
+  rename: "プロジェクト名を変更",
   close: {
     action: "プロジェクトを閉じる",
     confirm: "現在のプロジェクトを閉じますか …?",
@@ -53,60 +43,5 @@ export const ja_jp_project = {
     created_at: "作成日時",
     updated_at: "最終更新",
     progress: "翻訳進捗",
-  },
-  formats: {
-    image: "画像",
-    media: "音声・動画",
-    title_tooltip: "より速く、より高品質で、より安定",
-    deprecated_tooltip: "現在は最適な選択ではありません。上記の形式を優先してください",
-    empty_project_hint:
-      "ファイルを選ばずに「{ACTION}」をクリックし、AGENT の入力欄にファイルをドラッグするだけ …!",
-    generic: "汎用パッケージ",
-    title: "特に最適化された形式",
-    txt: "プレーンテキスト",
-    md: "Markdown",
-    ass: "ASS 字幕",
-    ssa: "SSA 字幕",
-    lrc: "LRC 字幕",
-    srt: "SubRip 字幕",
-    vtt: "WebVTT 字幕",
-    epub: "EPUB 電子書籍",
-    json: "JSON ゲームテキスト",
-    mtool: "MTool から出力したゲームテキスト",
-    sextractor: "SExtractor から出力したゲームテキスト",
-    vntextpatch: "VNTextPatch から出力したゲームテキスト",
-    godot: "Godot ゲームファイル",
-    action_game_maker: "ACTION GAME MAKER ゲームファイル",
-    renpy: "RenPy ゲームファイル",
-    tyrano: "Tyrano ゲームファイル",
-    wolfrpg: "WOLFRPG ゲームファイル",
-    rpgmaker_mv_mz: "RPGMAKER MV/MZ ゲームファイル",
-    rpgmaker_rgss: "RPGMAKER XP/VX/VXAce ゲームファイル",
-    deprecated_title: "特に最適化された形式（対応終了予定）",
-    any_format_notice:
-      "一覧になくても大丈夫。さまざまな画像・漫画・ゲーム・電子書籍・音声・動画に対応しています …!",
-    rpy: "RenPy ゲームテキスト",
-    xlsx: "XLSX ゲームテキスト",
-    trans_export: "Translator++ から出力したゲームテキスト",
-    wolf: "WOLF 公式翻訳ツールから出力したゲームテキスト",
-    trans: "Translator++ プロジェクトファイル",
-    ffx_json: "FFX Resources JSON",
-    ffx_json_desc:
-      "FFX Resources から出力された JSON（メタデータ、行、ハッシュベースの重複除去付き）",
-    ffx_csv: "FFX Resources CSV",
-    ffx_csv_desc:
-      "FFX Resources から出力された CSV（key, id, name, index, lang, hash, text, divergent）",
-    ffx_xlsx: "FFX Resources XLSX",
-    ffx_xlsx_desc: "FFX Resources から出力された XLSX（シート保護、列フォーマット付き）",
-    ffx_strings: "FFX Resources Strings",
-    ffx_strings_desc: "FFX Resources から出力された Strings 形式（Java properties 風 key=value）",
-    ffx_po: "FFX Resources PO",
-    ffx_po_desc:
-      "FFX Resources から出力された PO（gettext）。原文、訳文、エントリのメタデータを含む",
-    plugin_title: "フォーマットプラグイン",
-    plugin_hint: "プラグインフォルダー: アプリデータ内の plugins",
-    plugin_enabled: "有効",
-    plugin_disabled: "無効",
-    plugin_diagnostics: "読み込めなかったプラグイン",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_project>;

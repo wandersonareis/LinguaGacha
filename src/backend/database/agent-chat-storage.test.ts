@@ -1,9 +1,8 @@
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
-import { ProjectWriteStore } from "../project/project-write-store";
 import { afterEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ACTIVE_AGENT_CHAT_KEY } from "./agent-chat-storage";
 import os from "node:os";
 import path from "node:path";
@@ -27,7 +26,7 @@ it("读取批次中的写入已提交后关闭失败，保留已提交错误", a
   await database.create_project(file);
   const store = database.open_agent_store(file);
   const failure = new Error("close failed");
-  vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+  vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
     throw failure;
   });
   await expect(store.read_batch(() => store.create("test0001"))).rejects.toMatchObject({
@@ -40,7 +39,7 @@ it("读取批次中的写入已提交后关闭失败，保留已提交错误", a
   expect(fs.existsSync(file + "-wal")).toBe(false);
 });
 
-it("SDK 与工程并发提交、失败回滚，会话空闲时只复制 lg 即可恢复登记和历史", async () => {
+it("SDK 与工程并发提交，复制 lg 能恢复对话，重置只清除对话数据", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-agent-db-"));
   roots.push(root);
   const file = path.join(root, "project.lg");
@@ -56,17 +55,14 @@ it("SDK 与工程并发提交、失败回滚，会话空闲时只复制 lg 即�
     checkpointWhen: () => false,
     initial: () => ({ count: 0 }),
   });
-  const harness = await Harness.open(
-    await store.open_storage(),
-    { models: createModels(), registry: createRegistry() },
-    BACKGROUND_CONTEXT,
-  );
+  const sdk_options = { models: createModels(), registry: createRegistry() };
+  const harness = await Harness.open(await store.open_storage(), sdk_options, BACKGROUND_CONTEXT);
   const conversation = await harness.root(BACKGROUND_CONTEXT);
   try {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const transaction = NodeSqliteDatabase.prototype.transaction;
-    // 在真实 SDK SQL 事务内暂停，确保进度写入与回滚实际交错。
+    // 在真实 SDK SQL 事务内暂停，确保工程写入与回滚实际交错。
     vi.spyOn(NodeSqliteDatabase.prototype, "transaction").mockImplementationOnce(function <T>(
       this: NodeSqliteDatabase,
       callback: (tx: SqliteExecutor) => Promise<T>,
@@ -81,11 +77,9 @@ it("SDK 与工程并发提交、失败回滚，会话空闲时只复制 lg 即�
     const sdk_write = store.save_upload("-t75szF5", uploaded_file("rolled-back"));
     const rejected = expect(sdk_write).rejects.toThrow("SDK rollback");
     await entered.promise;
-    const writes = new ProjectWriteStore(database, () => undefined, null);
-    const progress = writes.update_task_progress_meta({
-      projectPath: file,
-      meta: { translation_extras: { processed_line: 123 } },
-    });
+    const metadata_write = database.transaction(file, (writer) =>
+      writer.set_meta(file, "test_marker", 123),
+    );
     let read_finished = false;
     const queued_read = database.get_all_meta(file).then((meta) => {
       read_finished = true;
@@ -101,12 +95,10 @@ it("SDK 与工程并发提交、失败回滚，会话空闲时只复制 lg 即�
     expect(read_finished).toBe(false);
     release.resolve();
     await rejected;
-    await progress;
+    await metadata_write;
     expect((await preview).file_paths).toEqual([]);
     expect(await queued_read).not.toHaveProperty("rolled_back");
-    expect(await database.get_all_meta(file)).toHaveProperty("translation_extras", {
-      processed_line: 123,
-    });
+    expect(await database.get_all_meta(file)).toHaveProperty("test_marker", 123);
     expect((await store.read())?.data.uploads).toEqual([]);
     await Promise.all(
       Array.from({ length: 10 }, async (_, i) =>
@@ -139,16 +131,20 @@ it("SDK 与工程并发提交、失败回滚，会话空闲时只复制 lg 即�
   }
   const reopened = new ProjectDatabase("1.0.0");
   const restored = reopened.open_agent_store(copy);
-  const sdk = await Harness.open(
-    await restored.open_storage(),
-    { models: createModels(), registry: createRegistry() },
-    BACKGROUND_CONTEXT,
-  );
+  const sdk = await Harness.open(await restored.open_storage(), sdk_options, BACKGROUND_CONTEXT);
   expect((await restored.read())?.id).toBe("-t75szF5");
   expect(await sdk.snapshot(state, BACKGROUND_CONTEXT)).toEqual({ count: 10 });
   await sdk.close(BACKGROUND_CONTEXT);
   await restored.reset();
   expect(await restored.read()).toBeNull();
+  const empty_storage = await restored.open_storage();
+  expect(await empty_storage.conversation(conversation.id, BACKGROUND_CONTEXT)).toBeUndefined();
+  const reset_sdk = await Harness.open(empty_storage, sdk_options, BACKGROUND_CONTEXT);
+  try {
+    expect(await reset_sdk.snapshot(state, BACKGROUND_CONTEXT)).toBeUndefined();
+  } finally {
+    await reset_sdk.close(BACKGROUND_CONTEXT);
+  }
   expect(await reopened.get_all_meta(copy)).toMatchObject({ probe: "测试" });
   await restored.close();
   await reopened.close();

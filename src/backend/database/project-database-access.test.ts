@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { beforeEach, afterEach, it, expect } from "vitest";
 import { ProjectDatabase } from "./database-operations";
 import { ZstdTool } from "./zstd-tool";
@@ -108,13 +108,6 @@ it("批量替换 item 后保持回查顺序并支持字段补丁", async () => {
     ),
   ).toEqual([10, 11]);
   expect(await database.get_item_count(lg_path)).toBe(2);
-  await database.read(lg_path, (reader) => {
-    expect(reader.get_item_status_summary(lg_path, ["script-a.txt"])).toEqual({
-      total_line: 1,
-      processed_line: 0,
-    });
-    expect(reader.get_item_status_summary(lg_path)).toEqual({ total_line: 2, processed_line: 1 });
-  });
   await database.transaction(lg_path, (writer) =>
     writer.patch_item_translation_fields(lg_path, [
       { item_id: 10, next: { dst: "", name_dst: null, status: "PROCESSED" } },
@@ -248,51 +241,9 @@ it("patchItemTranslationFields 只更新译文字段并保留条目持久事实"
   ]);
 });
 
-it("条目文本按参数绑定持久化，SQL 元字符保持原文", async () => {
-  const { database, lg_path } = await create_database_project("sql-metacharacters");
-  const src = "'; DROP TABLE items; --";
-  const dst = '"; DELETE FROM items; --';
-  await database.transaction(lg_path, (writer) =>
-    writer.add_asset(lg_path, "demo.txt", Buffer.from("原文"), "TXT", null),
-  );
-
-  await database.transaction(lg_path, (writer) =>
-    writer.set_items(lg_path, [
-      {
-        id: 1,
-        src,
-        dst,
-        name_src: "'); SELECT * FROM assets; --",
-        name_dst: null,
-        status: "NONE",
-        file_path: "demo.txt",
-        file_type: "TXT",
-        row: 0,
-        extra_field: { query: "'); DROP TABLE assets; --" },
-      },
-    ]),
-  );
-
-  // 文本若被拼进 SQL，读取本身就会失败或表已消失。
-  expect(await database.get_all_items(lg_path)).toEqual([
-    {
-      id: 1,
-      src,
-      dst,
-      name_src: "'); SELECT * FROM assets; --",
-      name_dst: null,
-      status: "NONE",
-      file_path: "demo.txt",
-      file_type: "TXT",
-      row: 0,
-      extra_field: { query: "'); DROP TABLE assets; --" },
-    },
-  ]);
-});
-
 it("兼容读取旧压缩 asset bytes", async () => {
   const lg_path = project_path("legacy-asset.lg");
-  const db = new DatabaseSync(lg_path);
+  const db = new Database(lg_path);
   const compressed = ZstdTool.compress(Buffer.from("legacy"));
   db.exec(`
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

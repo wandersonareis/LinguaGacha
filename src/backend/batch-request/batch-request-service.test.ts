@@ -1,18 +1,18 @@
-import { create_text_resolver } from "../../shared/i18n";
 import { log_error_from_message } from "../../shared/error";
 import { format_log_content_text, type LogAppendPayload } from "../../shared/log";
-import { read_batch_task_snapshot } from "../../shared/batch-task";
+import { read_batch_task_list_snapshot } from "../../shared/batch-task";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BatchRequestService } from "./batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
-import { RequestRatePool } from "../batch-task/request-rate";
-import { ProjectSessionState } from "../project/project-session-state";
-import { RuntimeOperationGate } from "../runtime-operation-gate";
+import { BatchRequestPool } from "../batch-task/batch-request-pool";
+import { ProjectOperationGate } from "../runtime-operation-gate";
 import type { LLMClientPort, LLMRequestResult } from "../llm/llm-types";
 import { default_native_fs } from "../../native/native-fs";
+import { AgentWorkspaceDirectories } from "../agent/workspace/directories";
+import { LogWriter } from "../log/log-manager";
 const directories: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -33,9 +33,10 @@ const response = (): LLMRequestResult => ({
 async function setup(request: LLMClientPort["request"] = async () => response()) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "batch-request-"));
   directories.push(root);
-  const session = new ProjectSessionState();
-  const gate = new RuntimeOperationGate();
-  const tasks = new BatchTaskRuntime(session, gate);
+  const gate = new ProjectOperationGate();
+  const project_path = path.join(root, "request.lg");
+  const chat_id = "request-chat";
+  const tasks = new BatchTaskRuntime(project_path, gate);
   const lease = gate.begin_runtime("agent");
   const settings = {
     models: [
@@ -55,10 +56,10 @@ async function setup(request: LLMClientPort["request"] = async () => response())
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const service = new BatchRequestService(
     tasks,
-    new RequestRatePool(),
+    new BatchRequestPool(),
     { request },
     { bind: () => "session" },
-    { append },
+    new LogWriter(append).scope({ project_path }),
   );
   await fs.writeFile(
     path.join(root, "good.json"),
@@ -77,6 +78,8 @@ async function setup(request: LLMClientPort["request"] = async () => response())
     lease,
     service,
     append,
+    project_path,
+    chat_id,
     settings,
     write_manifest,
     run: () =>
@@ -86,6 +89,7 @@ async function setup(request: LLMClientPort["request"] = async () => response())
         root,
         { model: structuredClone(settings.models[0]!), config_snapshot: structuredClone(settings) },
         "manifest.json",
+        chat_id,
       ),
   };
 }
@@ -123,45 +127,38 @@ describe("batch request", () => {
     const summary = await f.run();
     expect(summary).toMatchObject({
       status: "done",
+      result_file: `work/batch-requests/${summary.run_id}/result.json`,
       total: 2,
       succeeded: 1,
       failed: 1,
       unfinished: 0,
     });
-    const index = JSON.parse(await fs.readFile(summary.result_file, "utf8"));
+    const result_path = path.join(f.root, summary.result_file);
+    const index = JSON.parse(await fs.readFile(result_path, "utf8"));
     const saved = JSON.parse(
       await fs.readFile(
-        path.resolve(path.dirname(summary.result_file), index.requests[0].result_file),
+        path.resolve(path.dirname(result_path), index.requests[0].result_file),
         "utf8",
       ),
     );
+    expect(index.result_file).toBe(summary.result_file);
     expect(saved).toMatchObject({
       id: "first",
       status: "succeeded",
       response: { format: "messages", text: "ok" },
     });
-    expect(
-      read_batch_task_snapshot(
-        JSON.parse(JSON.stringify({ batch_task: f.tasks.build_snapshot() })),
-      ),
-    ).toMatchObject({
-      kind: "request",
-      progress: { total: 2, succeeded: 1, failed: 1 },
-    });
+    expect(read_batch_task_list_snapshot({ batch_tasks: f.tasks.build_snapshot() }).tasks).toEqual(
+      [],
+    );
     const logs = f.append.mock.calls.map(([entry]) => entry);
     const results = logs.filter(
       (entry) => typeof entry.content !== "string" && entry.content.kind === "request_result",
     );
     expect(results).toMatchObject([
-      { level: "info", content: { run_id: summary.run_id, request_id: "first" } },
-      { level: "error", content: { run_id: summary.run_id, request_id: "second" } },
+      { level: "info", content: { request_id: "first" } },
+      { level: "error", content: { request_id: "second" } },
     ]);
-    expect(logs.at(-1)).toMatchObject({
-      level: "info",
-      source: "batch-request",
-      content: create_text_resolver("zh-CN")("app.log.batch_request_ended"),
-    });
-    expect(f.gate.get_snapshot().owner).toBe("agent");
+    expect(f.gate.get_snapshot().agent).toBe(true);
     await f.tasks.dispose();
   });
   it("媒体通过统一客户端发送，确定性拒绝只失败该项", async () => {
@@ -193,10 +190,11 @@ describe("batch request", () => {
     expect(summary).toMatchObject({ succeeded: 1, failed: 1 });
     expect(request).toHaveBeenCalledTimes(2);
     expect(request.mock.calls[0]![0].messages).toEqual(messages);
-    const index = JSON.parse(await fs.readFile(summary.result_file, "utf8"));
+    const result_path = path.join(f.root, summary.result_file);
+    const index = JSON.parse(await fs.readFile(result_path, "utf8"));
     const failed = JSON.parse(
       await fs.readFile(
-        path.resolve(path.dirname(summary.result_file), index.requests[0].result_file),
+        path.resolve(path.dirname(result_path), index.requests[0].result_file),
         "utf8",
       ),
     );
@@ -231,9 +229,10 @@ describe("batch request", () => {
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
     const summary = await f.run();
     expect(summary).toMatchObject({ failed: 1 });
-    const index = JSON.parse(await fs.readFile(summary.result_file, "utf8"));
+    const result_path = path.join(f.root, summary.result_file);
+    const index = JSON.parse(await fs.readFile(result_path, "utf8"));
     const saved = await fs.readFile(
-      path.resolve(path.dirname(summary.result_file), index.requests[0].result_file),
+      path.resolve(path.dirname(result_path), index.requests[0].result_file),
       "utf8",
     );
     expect(saved).not.toContain("private");
@@ -266,6 +265,12 @@ describe("batch request", () => {
         usage: { input_tokens: 4, reasoning_tokens: 2, output_tokens: 6, usage_complete: true },
       });
       const logs = f.append.mock.calls.map(([entry]) => entry);
+      for (const { scope } of logs)
+        expect(scope).toEqual({
+          project_path: f.project_path,
+          chat_id: f.chat_id,
+          run_id: value.run_id,
+        });
       expect(logs.filter((entry) => entry.level === "warning")).toMatchObject([
         {
           error: expect.objectContaining({ message: "temporary failure" }),
@@ -275,18 +280,6 @@ describe("batch request", () => {
         (entry) => typeof entry.content !== "string" && entry.content.kind === "request_result",
       );
       expect(results).toHaveLength(1);
-      const content = results[0]!.content;
-      if (typeof content === "string" || content.kind !== "request_result")
-        throw new Error("Expected request result log");
-      expect(content.summary).toContain(
-        create_text_resolver("zh-CN")("app.log.task_result", {
-          STATUS: create_text_resolver("zh-CN")("app.log.all_succeeded"),
-          TIME: ((Date.parse(content.ended_at) - Date.parse(content.started_at)) / 1000).toFixed(2),
-          PT: "4",
-          RT: "2",
-          CT: "6",
-        }),
-      );
     } finally {
       await f.tasks.dispose();
     }
@@ -295,7 +288,8 @@ describe("batch request", () => {
   it.each(["progress", "completion"])("成果发布后 %s 事件失败保留逐项成功", async (event) => {
     const f = await setup();
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
-    f.tasks.subscribe((snapshot) => {
+    f.tasks.subscribe((_snapshot, [snapshot]) => {
+      if (snapshot === undefined) return;
       if (event === "completion" ? snapshot.status === "done" : snapshot.progress?.succeeded === 1)
         throw new Error("event failure");
     });
@@ -312,7 +306,6 @@ describe("batch request", () => {
       expect(logs.at(-2)).toMatchObject({ level: "error", error: expect.anything() });
       expect(logs.at(-1)).toMatchObject({
         level: "info",
-        content: create_text_resolver("zh-CN")("app.log.batch_request_ended"),
       });
     } finally {
       await f.tasks.dispose();
@@ -328,13 +321,15 @@ describe("batch request", () => {
     ]);
     await expect(f.run()).rejects.toThrow("Duplicate");
     expect(request).not.toHaveBeenCalled();
+    expect(f.append).not.toHaveBeenCalled();
     await f.tasks.dispose();
   });
   it("停止等待真实请求收尾，已发布成果保留，迟到停止不取消后续批次", async () => {
     const started = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
     let count = 0;
-    const f = await setup(async (_body, signal) => {
+    const f = await setup(async (_body, signal, report) => {
+      report?.({ model_id: "effective-request", thinking_level: "LOW" });
       if (++count === 1) return response();
       started.resolve();
       await release.promise;
@@ -345,7 +340,8 @@ describe("batch request", () => {
       { id: "two", input_file: "good.json" },
     ]);
     const states: string[] = [];
-    f.tasks.subscribe((snapshot) => {
+    f.tasks.subscribe((_snapshot, [snapshot]) => {
+      if (snapshot === undefined) return;
       states.push(snapshot.status);
     });
     let settled = false;
@@ -353,8 +349,15 @@ describe("batch request", () => {
       settled = true;
     });
     await started.promise;
-    const run_id = f.tasks.build_snapshot().run_id!;
-    await f.tasks.request_stop(run_id);
+    const task = f.tasks.build_snapshot().tasks[0]!;
+    expect(task.endpoint).toEqual({
+      id: "fixture",
+      name: "Fixture",
+      model_id: "effective-request",
+      thinking_level: "LOW",
+    });
+    const { run_id } = task;
+    await f.tasks.request_stop([run_id]);
     expect(settled).toBe(false);
     release.resolve();
     const result = await pending;
@@ -364,14 +367,16 @@ describe("batch request", () => {
       succeeded: 1,
       unfinished: 1,
     });
-    expect(JSON.parse(await fs.readFile(result.result_file, "utf8"))).toMatchObject({
+    expect(
+      JSON.parse(await fs.readFile(path.join(f.root, result.result_file), "utf8")),
+    ).toMatchObject({
       status: "stopped",
       requests: [{ status: "succeeded" }, { status: "unfinished", result_file: null }],
     });
     expect(states).toContain("stopping");
     expect(states.at(-1)).toBe("stopped");
     const next = f.tasks.begin_under_agent(f.lease, new AbortController().signal, "translation");
-    expect(await f.tasks.request_stop(run_id)).toBe(false);
+    expect(await f.tasks.request_stop([run_id])).toBe(false);
     expect(next.signal.aborted).toBe(false);
     await f.tasks.execute(next, async () => "done");
     await next.completion;
@@ -383,7 +388,7 @@ describe("batch request", () => {
     const write = default_native_fs.write_file.bind(default_native_fs);
     vi.spyOn(default_native_fs, "write_file").mockImplementation(async (file, data) => {
       if (file.endsWith("000001.json.tmp")) {
-        if (stop) await f.tasks.request_stop(f.tasks.build_snapshot().run_id!);
+        if (stop) await f.tasks.request_stop([f.tasks.build_snapshot().tasks[0]!.run_id]);
         throw new Error("disk failure");
       }
       await write(file, data);
@@ -391,13 +396,14 @@ describe("batch request", () => {
     await expect(f.run()).rejects.toMatchObject({
       summary: { status: "error", succeeded: 0, unfinished: 1, result_file: expect.any(String) },
     });
-    expect(f.tasks.build_snapshot()).toMatchObject({ status: "error" });
+    expect(f.tasks.build_snapshot().tasks).toEqual([]);
     const logs = f.append.mock.calls.map(([entry]) => entry);
-    expect(logs.at(-2)).toMatchObject({ level: "error" });
-    expect(logs.at(-1)).toMatchObject({
-      level: "info",
-      content: create_text_resolver("zh-CN")("app.log.batch_request_ended"),
+    const failure = logs.at(-2);
+    expect(failure).toMatchObject({
+      level: "error",
+      scope: { project_path: f.project_path, chat_id: f.chat_id, run_id: expect.any(String) },
     });
+    expect(logs.at(-1)).toMatchObject({ level: "info", scope: failure?.scope });
     expect(
       logs.filter(
         (entry) => typeof entry.content !== "string" && entry.content.kind === "request_result",
@@ -406,6 +412,72 @@ describe("batch request", () => {
     expect(logs.map((entry) => format_log_content_text(entry.content)).join("\n")).toContain(
       "disk failure",
     );
+    await f.tasks.dispose();
+  });
+
+  it("源工程与副本同时打开时，副本按相对结果路径隔离读取且不写回源工作区", async () => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), "batch-request-replica-"));
+    directories.push(temp);
+    const workspace_root = path.join(temp, "workspace");
+    const dirs = new AgentWorkspaceDirectories(workspace_root, default_native_fs, vi.fn());
+    const source_id = await dirs.create();
+    const source_root = dirs.path(source_id);
+    await dirs.claim(source_id, path.join(temp, "source.lg"), false);
+    await fs.writeFile(
+      path.join(source_root, "good.json"),
+      JSON.stringify({ messages: [{ role: "user", content: "hello" }] }),
+    );
+    await fs.writeFile(
+      path.join(source_root, "manifest.json"),
+      JSON.stringify({ format: "messages", requests: [{ id: "seg-1", input_file: "good.json" }] }),
+    );
+
+    const f = await setup();
+    const summary = await f.service.run(
+      f.lease,
+      new AbortController().signal,
+      source_root,
+      {
+        model: structuredClone(f.settings.models[0]!),
+        config_snapshot: structuredClone(f.settings),
+      },
+      "manifest.json",
+      source_id,
+    );
+    expect(summary.result_file).toBe(`work/batch-requests/${summary.run_id}/result.json`);
+
+    // 源工程保持打开（inUse = true）时打开副本，副本获得独立工作区。
+    const replica_id = await dirs.claim(source_id, path.join(temp, "replica.lg"), true);
+    const replica_root = dirs.path(replica_id);
+    expect(replica_id).not.toBe(source_id);
+
+    const replica_index_path = path.join(replica_root, summary.result_file);
+    const replica_index = JSON.parse(await fs.readFile(replica_index_path, "utf8")) as {
+      result_file: string;
+      requests: { id: string; result_file: string }[];
+    };
+    expect(replica_index.result_file).toBe(summary.result_file);
+
+    const replica_item_path = path.resolve(
+      path.dirname(replica_index_path),
+      replica_index.requests[0]!.result_file,
+    );
+    const source_item_path = path.resolve(
+      path.dirname(path.join(source_root, summary.result_file)),
+      replica_index.requests[0]!.result_file,
+    );
+    expect(JSON.parse(await fs.readFile(replica_item_path, "utf8"))).toMatchObject({
+      id: "seg-1",
+      status: "succeeded",
+      response: { text: "ok" },
+    });
+
+    await fs.writeFile(replica_item_path, JSON.stringify({ mutated: true }));
+    expect(JSON.parse(await fs.readFile(source_item_path, "utf8"))).toMatchObject({
+      id: "seg-1",
+      status: "succeeded",
+      response: { text: "ok" },
+    });
     await f.tasks.dispose();
   });
 });

@@ -46,7 +46,7 @@ import type { LogError } from "../../../../shared/error";
 /** 根据公开 work-unit 载荷重建的 worker 本地不可变请求信封。 */
 interface TranslationWorkUnitRequest {
   run_id: string; // Isolates one task run across worker messages.
-  work_unit_id: string; // Identifies this chunk in logs and diagnostics.
+  work_unit_id: string; // 在 worker 消息与 LLM 请求间标识同一翻译分块。
   model: TranslationWorkUnit["model"]; // Frozen model snapshot selected by the BatchTranslationRunner.
   config_snapshot: TranslationWorkUnit["config_snapshot"]; // Frozen processing and locale settings.
   quality_snapshot: TextQualitySnapshot; // Frozen text rules shared by prompt and pipelines.
@@ -377,9 +377,10 @@ export class TranslationWorkUnitRunner {
       level = "warning";
       status = this.t(app_language, "app.log.translation_response_partially_invalid");
     }
-    // 每条 work-unit 记录服务它的模型，避免只靠任务启动日志定位。
     const summary = [
-      `${this.t(app_language, "app.log.model_id")} - ${context.request.model.model_id}`,
+      `${this.t(app_language, "app.log.model_id")} - ${String(
+        read_json_record(context.request.model)["model_id"] ?? "",
+      )}`,
       this.t(app_language, "app.log.task_result", {
         TIME: ((ended_at - context.start_time) / 1000).toFixed(2),
         STATUS: status,

@@ -1,7 +1,6 @@
 import type { zh_cn_agent_page } from "../zh-CN/agent-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_agent_page = {
-  project_required: "먼저 프로젝트 파일을 만들거나 열어 주세요 …",
   document: {
     conversation: "대화",
     open: "열기",
@@ -21,9 +20,8 @@ export const ko_kr_agent_page = {
     agent_description: "작업 흐름을 제어하는 주 모델",
     translation_description: "일괄 번역에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.",
     media_description:
-      "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n<emphasis>대부분의 모델은 오디오 및 비디오 입력을 지원하지 않는다는 점에 유의하세요. gemini와 doubao-seed-lite를 권장합니다.</emphasis>",
+      "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n<emphasis>대부분의 모델은 오디오 및 비디오 입력을 지원하지 않으므로 gemini와 doubao-seed-lite를 권장합니다.</emphasis>",
     follow: "주 모델 따르기",
-    follow_translation: "번역 모델 따르기",
   },
   title: "AGENT",
   thinking: "생각 과정",
@@ -53,11 +51,10 @@ export const ko_kr_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "번역할 파일이나 폴더를 끌어다 놓고 클릭 한 번으로 번역하세요 …!",
     placeholder: "작업을 설명하거나 @를 입력해 스킬 또는 명령을 선택하세요 …",
+    empty_project_placeholder: "번역할 파일이나 폴더를 여기로 끌어다 놓으세요 …",
     edit_assistant_placeholder: "모델 응답 수정 …",
     newline: "줄 바꿈",
-    drop_files: "놓아서 파일 추가",
   },
   mention: {
     files: {
@@ -117,9 +114,6 @@ export const ko_kr_agent_page = {
     tooltip: "쓰기 권한 승인 모드",
     title: "프로젝트 데이터 쓰는 중",
     summary: {
-      mass_change: "대량 쓰기가 감지되었습니다. 확인해 주세요",
-      mass_items: "이번 항목 수: {count}",
-      same_dst: "동일 번역: {count}",
       files: "파일 {count}개",
       items: "항목 데이터 {count}개",
       glossary: "용어 규칙 {count}개",
@@ -130,29 +124,28 @@ export const ko_kr_agent_page = {
       prompts: "사용자 지정 프롬프트 {count}개",
     },
     preview: {
-      cumulative: "이번 라운드: {count}개 · 동일 번역: {same}",
-      top_dst: '동일 번역: {count} → "{text}"',
-      stats: "{total}개 · 서로 다른 값 {distinct}개 · 파일 {files}개",
-      noop: "{count}개 변경 없음",
-      empty: "{count}개 비어 있음",
-      file_list: "파일: {files}",
-      show_sample: "샘플 보기 ({shown}/{total})",
-      hide_sample: "샘플 숨기기",
-      sample_id: "ID",
-      sample_file: "파일",
-      sample_before: "변경 전",
-      sample_after: "변경 후",
-      empty_value: "(비어 있음)",
+      title: "이번 쓰기 미리보기",
+      total: "실제 변경 {COUNT}건",
+      files: "영향받는 파일 {COUNT}개",
+      distinct: "서로 다른 번역 {COUNT}종",
+      noop: "변경 없음 {COUNT}건",
+      empty: "빈 번역 {COUNT}건",
+      top: "가장 많이 반복: {TEXT} ({COUNT}회)",
+      truncated: "처음 {COUNT}건만 표시합니다",
+    },
+    cumulative: {
+      title: "이번 라운드 누적 쓰기",
+      total: "이번 라운드에서 {COUNT}건을 작성했습니다",
+      same: "같은 번역이 {COUNT}회 나타납니다",
+      warning: "대량 쓰기입니다. 번역이 의도한 내용인지 확인하세요.",
     },
     reject: "거부",
     allow_once: "이번 쓰기 허용",
   },
   decision: {
-    paused_remaining: "일시 정지됨 · 남은 시간 {time}",
     remaining: "남은 시간 {time}",
     custom: "사용자 지정",
     custom_placeholder: "답변을 직접 입력하세요 …",
-    cancel: "이 질문 취소",
   },
   compaction: {
     running: "컨텍스트 압축 중",
@@ -167,7 +160,6 @@ export const ko_kr_agent_page = {
     send: "전송",
     stop: "중지",
     applying: "프로젝트 변경 사항을 적용 중입니다. 완료될 때까지 중지할 수 없습니다",
-    new_task: "새 작업",
     add_file: "파일 추가",
     common_instructions: "자주 쓰는 명령",
     continue: "계속",
@@ -191,7 +183,6 @@ export const ko_kr_agent_page = {
   },
   confirm: {
     fork: "이 응답에서 분기하여 새 대화를 만드시겠습니까?",
-    new_task: "새 대화 작업을 시작할까요 …?",
     thinking_off: "모델의 생각 기능을 끄면 AGENT의 작업 수행 능력이 크게 저하됩니다. 계속할까요 …?",
   },
   status: { running: "처리 중", success: "완료", error: "실패", stopped: "중지됨" },
@@ -218,7 +209,6 @@ export const ko_kr_agent_page = {
     continue: "계속하지 못했습니다. 다시 시도해 주세요 …",
     queue_send: "메시지를 즉시 전송하지 못했습니다. 대기열에 보관되어 있습니다 …",
     stop: "중지하지 못했습니다. 다시 시도해 주세요 …",
-    reset: "새 작업을 만들지 못했습니다. 다시 시도해 주세요 …",
     approval_mode: "쓰기 승인 모드를 변경하지 못했습니다. 다시 시도해 주세요 …",
     compact: "컨텍스트를 압축하지 못했습니다. 다시 시도해 주세요 …",
   },
@@ -226,5 +216,12 @@ export const ko_kr_agent_page = {
     restoring: "세션 복원 중",
     runtime_busy: "다른 작업이 실행 중입니다",
     settling: "현재 작업 종료 중",
+  },
+  star_prompt: {
+    action: "✨ 별 눌러줘요 ( •̀ ᗜ •́ )つ✮",
+    description:
+      "여러분의 작은 별 ✨ 은 LinguaGacha 에게 아주 소중해요 …!\n쓸만하다고 느끼셨다면 GitHub 프로젝트 페이지에서 Star 를 눌러주세요 …!",
+    never_remind: "다시 보지 않기",
+    open_github: "GitHub로 이동",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

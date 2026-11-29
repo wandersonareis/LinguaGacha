@@ -1,10 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { resolve_app_locale } from "../../domain/app-language";
 import { project_knowledge_template, record_source_paths } from "./project-knowledge";
 import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
 import { read_godot_pack_orders } from "../file/godot/source";
 import type { GamePrepareExecution } from "../file/shared/game/prepare-worker";
-import { normalize_batch_translation_progress } from "../../domain/batch-translation";
 import { coordinate_project_duplicate_statuses } from "../../shared/project/project-item-duplicates";
 import type { ProjectDatabaseAccess } from "../database/database-operations";
 import type { ProjectPreviewResponse } from "../../shared/project-preview";
@@ -14,6 +12,7 @@ import type { AppPathService } from "../app/app-path-service";
 import type { AppSettingService } from "../app/app-setting-service";
 import type { ProjectDatabase } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
+import type { FormatPluginService } from "../plugin";
 import {
   log_source_file_diagnostics,
   source_operation_error,
@@ -22,7 +21,9 @@ import {
   SourceFileParsePipeline,
   type SourceFileProjectDraft,
 } from "../file/source-file-parse-pipeline";
-import type { LogManager } from "../log/log-manager";
+import type { LogWriter } from "../log/log-manager";
+import { t_main_log } from "../log/log-text";
+import { QualityRule, type QualityRuleKind } from "../../domain/quality";
 import { build_project_open_writes } from "../migration/project-migrations";
 import {
   build_project_item_persistent_records,
@@ -30,51 +31,18 @@ import {
   normalize_project_item_public_record,
   type ProjectItemPublicRecord,
 } from "../../domain/item";
+import type { JsonRecord, JsonValue } from "../../domain/json";
 import {
-  read_json_record,
-  type JsonRecord,
-  type JsonValue,
-  type MutableJsonRecord,
-} from "../../domain/json";
-import {
-  APP_PREFILTER_SETTING_KEYS,
-  DEFAULT_PROJECT_LANGUAGE_SETTINGS,
+  DEFAULT_PROJECT_SETTINGS,
   parse_project_language_patch,
-  read_app_prefilter_settings,
-  read_project_prefilter_settings,
-  read_project_storage_settings,
-  type AppPrefilterSettingKey,
-  type AppPrefilterSettings,
   type ProjectLanguageSettings,
-  type ProjectSettingsSnapshot,
+  type ProjectSettings,
 } from "../../domain/project-settings";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
-import type { ProjectSourceFileSummary } from "../../shared/project-source-formats";
-import type { ProjectWriteResult } from "../../shared/project-event";
-import {
-  compute_project_prefilter_write,
-  build_translation_extras_from_items,
-  type ProjectPrefilterWriteInput,
-  type ProjectPrefilterWriteOutput,
-} from "./project-write-state";
-import {
-  ProjectDataReader,
-  type ProjectDataSnapshot,
-  build_section_revisions_from_meta,
-} from "./project-data-reader";
-import type { CacheManager } from "../cache/cache-manager";
-import {
-  ProjectDefaultPresetReader,
-  type ProjectDefaultPresetInput,
-} from "./project-default-preset-reader";
-import type { RuntimeLease, RuntimeOperationGate } from "../runtime-operation-gate";
-import { ProjectSessionState } from "./project-session-state";
-import { ProjectFileLock, resolve_project_file_identity } from "./project-file-lock";
-import { materialize_project_snapshot } from "./project-snapshot-archive";
-import type { ProjectSnapshotService } from "./project-snapshot-service";
-import type { ProjectScheduledBackupService } from "./project-scheduled-backup";
-import type { ProjectWriteStore } from "./project-write-store";
+import { compute_project_prefilter_items } from "./project-write-state";
+import { ProjectDataReader, type ProjectDataSnapshot } from "./project-data-reader";
+import { ProjectDefaultPresetReader } from "./project-default-preset-reader";
 import {
   resolve_project_prompt_storage,
   resolve_project_quality_rule_storage,
@@ -82,217 +50,59 @@ import {
 } from "./project-task-input";
 
 const INITIAL_PRESET_REVISION = 1;
-
-/** 打开时应用级预过滤开关的对齐摘要，前端据此展示既有对齐提示。 */
-type ProjectSettingsAlignment = {
-  settings: AppPrefilterSettings;
-  changed: Record<AppPrefilterSettingKey, boolean>;
+const DEFAULT_TEXT_PRESERVE_MODE = QualityRule.from_json("text_preserve").default_mode;
+const QUALITY_PRESET_NAMES: Record<QualityRuleKind, string> = {
+  glossary: "术语表",
+  text_preserve: "文本保护",
+  pre_replacement: "译前替换",
+  post_replacement: "译后替换",
 };
 
-/**
- * 承载 项目轻生命周期公开接口，公开 loaded/path 与 .lg 写入边界都在这里收口
- */
+/** 负责磁盘工程的预览、创建和迁移，由组合根管理打开的工程。 */
 export class ProjectLifecycleService {
-  private readonly database: ProjectDatabase; // .lg 物理事实唯一写入口，项目域只拼受限 operation
+  private readonly default_preset_reader: ProjectDefaultPresetReader;
 
-  private readonly runtime_gate: RuntimeOperationGate; // 工程生命周期与模型运行共享同一互斥事实
-
-  private readonly session_state: ProjectSessionState; // 渲染进程可见 loaded/path 的唯一权威
-
-  private readonly app_setting_service: AppSettingService; // 提供当前应用设置，用于打开预演与默认预设选择
-
-  private readonly log_manager: LogManager; // 记录生命周期解析失败和诊断，响应体不扩大公开协议
-
-  private readonly cache: Pick<
-    CacheManager,
-    "installProject" | "clearProject" | "languages" | "files"
-  >; // 安装已提交事实，失败会阻断 loaded。
-
-  private readonly write_store: ProjectWriteStore; // loaded 工程任务输入统一交给运行期唯一写入口
-
-  private readonly native_fs: NativeFs; // 项目域读取外部文件和校验 .lg 路径的唯一文件系统门面
-
-  private readonly default_preset_reader: ProjectDefaultPresetReader; // 隔离默认预设文件读取和非阻断日志
-
-  private project_lock: ProjectFileLock | null = null; // 当前 loaded .lg 的跨实例独占。
-
-  /**
-   * 初始化项目生命周期依赖，保持公开路由层只负责装配
-   */
+  /** 创建时通过同一入口加载当前应用的默认预设。 */
   public constructor(
     private readonly game_directory_operations: GameDirectoryOperations,
-    database: ProjectDatabase,
-    runtime_gate: RuntimeOperationGate,
-    session_state: ProjectSessionState,
-    app_setting_service: AppSettingService,
-    private readonly paths: AppPathService,
-    log_manager: LogManager,
-    cache: Pick<CacheManager, "installProject" | "clearProject" | "languages" | "files">,
-    write_store: ProjectWriteStore,
-    native_fs: NativeFs = default_native_fs,
+    private readonly database: ProjectDatabase,
+    private readonly app_setting_service: AppSettingService,
+    paths: AppPathService,
+    private readonly log_manager: Pick<LogWriter, "scope">,
+    private readonly native_fs: NativeFs = default_native_fs,
     private readonly game_prepare_execution?: GamePrepareExecution,
-    private readonly snapshots?: ProjectSnapshotService,
-    private readonly scheduled_backups?: ProjectScheduledBackupService,
+    private readonly plugin_service?: FormatPluginService,
   ) {
-    this.database = database;
-    this.runtime_gate = runtime_gate;
-    this.session_state = session_state;
-    this.app_setting_service = app_setting_service;
-    this.log_manager = log_manager;
-    this.cache = cache;
-    this.write_store = write_store;
-    this.native_fs = native_fs;
     this.default_preset_reader = new ProjectDefaultPresetReader(
       app_setting_service,
       paths,
-      log_manager,
       native_fs,
     );
   }
 
-  /**
-   * 会话提供工程身份，缓存提供已提交的文件数量和语言；存储设置按需读取 meta。
-   */
-  public async get_project_snapshot(): Promise<JsonRecord> {
-    const state = this.session_state.snapshot();
-    const storage = state.loaded
-      ? (read_project_storage_settings(
-          await this.database.get_all_meta(state.projectPath),
-        ) as unknown as JsonValue)
-      : null;
-    return {
-      project: {
-        path: state.projectPath,
-        loaded: state.loaded,
-        file_count: state.loaded ? this.cache.files.readFileEntries().length : 0,
-        languages: state.loaded ? this.cache.languages.readBlock() : null,
-        storage,
-      },
-    };
-  }
-
-  /**
-   * 加载既有 .lg，并在标记会话 loaded 前完成打开期 operation 迁移
-   */
-  public async load_project(body: JsonRecord): Promise<JsonRecord> {
-    return await this.runtime_gate.run_project_write(
-      async () => await this.load_project_under_lease(body),
-    );
-  }
-
-  /**
-   * 在生命周期租约内准备旧工程事实，事务成功后激活会话。
-   */
-  private async load_project_under_lease(body: JsonRecord): Promise<JsonRecord> {
-    const project_path = this.require_body_string(body, "path");
-    const next_lock = this.is_loaded_project(project_path)
-      ? null
-      : await this.acquire_project_lock(project_path);
-    let committed = false; // 包含连接释放在内的提交后步骤都只能要求恢复。
-    try {
-      if (
-        this.snapshots !== undefined &&
-        (await this.database.project_requires_migration(project_path))
-      ) {
-        await this.snapshots.create(project_path, "before-project-migration", {
-          task: `migration:${project_path}`,
-          protect: true,
-        });
-      }
-      await this.database.prepare(project_path, body["confirmed_target_app_version"]);
-      // 打开期迁移只生成 operation，和 updated_at 一起提交后才暴露 loaded 状态
-      const migration_writes = await build_project_open_writes({
-        project_path,
-        database: this.database,
-      });
-
-      const opened = await this.database.transaction(project_path, (writer) => {
-        writer.set_meta(project_path, "updated_at", this.build_timestamp());
-        for (const write of migration_writes) {
-          write(writer);
-        }
-        return this.align_open_project_settings(
-          writer,
-          project_path,
-          new ProjectDataReader(writer).read_snapshot(project_path),
-        );
-      });
-      committed = true;
-      const response = await this.activate_project(project_path, opened.snapshot, next_lock);
-      // 打开工程时检查用户定时备份；独立读取队列，不阻塞当前加载。
-      void this.scheduled_backups?.create_if_due(project_path).catch((error: unknown) => {
-        this.log_manager.warning("用户定时备份启动检查失败。", {
-          source: "project_scheduled_backup",
-          context: { operation: "check_on_open" },
-          error,
-          targets: { window: true },
-        });
-      });
-      return opened.alignment === null
-        ? response
-        : { ...response, settings_alignment: opened.alignment as unknown as JsonValue };
-    } catch (cause) {
-      await this.release_unadopted_lock(next_lock);
-      if (AppErrors.is_app_error(cause) && cause.code === "data.committed_sync_failed") throw cause;
-      if (!committed) throw cause;
-      throw new AppErrors.AppError("data.committed_sync_failed", {
-        cause,
-        public_details: { committed: true, action: "reload_project" },
-        diagnostic_context: { operation: "load_project_after_commit" },
-      });
-    }
-  }
-
-  /**
-   * 打开事务内对齐应用级预过滤开关，开关一致时只协调迁移后的重复条目。
-   */
-  private align_open_project_settings(
-    writer: ProjectDatabaseAccess,
+  /** 迁移和重复条目协调完成后返回可安装的工程事实。 */
+  public async load_project(
     project_path: string,
-    snapshot: ProjectDataSnapshot,
-  ): { snapshot: ProjectDataSnapshot; alignment: ProjectSettingsAlignment | null } {
-    const { meta, items } = snapshot;
-    const app_settings = read_app_prefilter_settings(this.app_setting_service.read_setting());
-    const stored_settings = read_project_prefilter_settings(meta);
-    const changed = Object.fromEntries(
-      APP_PREFILTER_SETTING_KEYS.map((key) => [
-        key,
-        this.is_setting_mirror_missing(meta, key) || stored_settings[key] !== app_settings[key],
-      ]),
-    ) as Record<AppPrefilterSettingKey, boolean>;
-    if (!Object.values(changed).some(Boolean)) {
-      return {
-        snapshot: this.coordinate_open_project_duplicates(writer, project_path, snapshot),
-        alignment: null,
-      };
-    }
-    // 预过滤同时完成重复条目协调，只回写状态变化的条目。
-    const output = compute_project_prefilter_write({
-      state: {
-        files: { ...snapshot.files },
-        items: Object.fromEntries(items.map((item) => [String(item.item_id), item])),
-      },
-      progress: normalize_batch_translation_progress(meta["translation_extras"]),
-      ...this.build_prefilter_input({ ...snapshot.languages, ...app_settings }),
-    });
-    const next_items = items.map((item) => output.items[String(item.item_id)] ?? item);
-    writer.patch_item_translation_fields(
+    confirmed_target_app_version: unknown,
+  ): Promise<ProjectDataSnapshot> {
+    await this.database.prepare(project_path, confirmed_target_app_version);
+    // 打开期迁移只生成 operation，和 updated_at 一起提交后才暴露 loaded 状态
+    const migration_writes = await build_project_open_writes({
       project_path,
-      next_items
-        .filter((item, index) => item.status !== items[index]!.status)
-        .map((item) => ({ item_id: item.item_id, next: item })),
-    );
-    const meta_entries: MutableJsonRecord = {
-      mtool_optimizer_enable: app_settings.mtool_optimizer_enable,
-      skip_duplicate_source_text_enable: app_settings.skip_duplicate_source_text_enable,
-      prefilter_config: output.prefilter_config as unknown as JsonValue,
-      translation_extras: output.translation_extras as unknown as JsonValue,
-    };
-    writer.upsert_meta_entries(project_path, meta_entries);
-    return {
-      snapshot: { ...snapshot, items: next_items, meta: { ...meta, ...meta_entries } },
-      alignment: { settings: app_settings, changed },
-    };
+      database: this.database,
+    });
+
+    return this.database.transaction(project_path, (writer) => {
+      writer.set_meta(project_path, "updated_at", this.build_timestamp());
+      for (const write of migration_writes) {
+        write(writer);
+      }
+      return this.coordinate_open_project_duplicates(
+        writer,
+        project_path,
+        new ProjectDataReader(writer).read_snapshot(project_path),
+      );
+    });
   }
 
   /** 格式迁移可能改写原文。在同一打开事务内协调最终条目，再让缓存和会话消费。 */
@@ -301,10 +111,10 @@ export class ProjectLifecycleService {
     project_path: string,
     snapshot: ProjectDataSnapshot,
   ): ProjectDataSnapshot {
-    const { meta, items } = snapshot;
+    const { items } = snapshot;
     const changes = coordinate_project_duplicate_statuses(
       items,
-      read_project_prefilter_settings(meta).skip_duplicate_source_text_enable,
+      snapshot.settings.skip_duplicate_source_text_enable,
     );
     if (changes.length === 0) return snapshot;
     const statuses = new Map(changes.map(({ item_id, status }) => [item_id, status]));
@@ -316,62 +126,23 @@ export class ProjectLifecycleService {
       .filter((item) => statuses.has(item.item_id))
       .map((item) => ({ item_id: item.item_id, next: item }));
     writer.patch_item_translation_fields(project_path, writes);
-    const translation_extras = build_translation_extras_from_items({
-      progress: normalize_batch_translation_progress(meta["translation_extras"]),
-      items: next_items,
-    }) as unknown as JsonValue;
-    writer.set_meta(project_path, "translation_extras", translation_extras);
-    return { ...snapshot, items: next_items, meta: { ...meta, translation_extras } };
+    return { ...snapshot, items: next_items };
   }
 
-  /** 新建与加载共用提交后激活和恢复错误协议。 */
-  private async activate_project(
-    project_path: string,
-    snapshot: ProjectDataSnapshot,
-    next_lock: ProjectFileLock | null,
-  ): Promise<JsonRecord> {
-    try {
-      this.cache.installProject(project_path, snapshot);
-      await this.replace_project_lock(next_lock);
-      await this.session_state.mark_loaded(project_path);
-      return await this.get_project_snapshot();
-    } catch (cause) {
-      await this.release_unadopted_lock(next_lock);
-      if (AppErrors.is_app_error(cause) && cause.code === "data.committed_sync_failed") throw cause;
-      throw new AppErrors.AppError("data.committed_sync_failed", {
-        cause,
-        public_details: { committed: true, action: "reload_project" },
-        diagnostic_context: { operation: "activate_project_after_commit" },
-      });
-    }
-  }
-
-  /**
-   * 后端按用户源路径生成当前格式工程事实，提交后直接激活。
-   */
+  /** 先建立文件，再由组合根装配打开周期。 */
   public async create_project_commit(
-    body: JsonRecord,
-    on_game_sources_detected?: () => void,
-  ): Promise<JsonRecord> {
-    return await this.runtime_gate.run_project_write(
-      async (signal) =>
-        await this.create_project_commit_under_lease(body, signal, on_game_sources_detected),
-    );
-  }
-
-  /**
-   * 新建工程的慢解析、数据库提交与 loaded 切换必须处于同一生命周期租约。
-   */
-  private async create_project_commit_under_lease(
     body: JsonRecord,
     signal: AbortSignal,
     on_game_sources_detected?: () => void,
-  ): Promise<JsonRecord> {
+  ) {
     const requested_project_path = this.require_body_string(body, "path");
     const project_path = this.resolve_create_project_path(requested_project_path);
     this.assert_no_legacy_create_commit_fields(body);
     const source_paths = this.normalize_source_paths(body["source_paths"]);
     const project_settings = this.read_create_project_settings(body["languages"]);
+    const project_log = this.log_manager.scope({
+      project_path: this.resolve_create_log_path(project_path),
+    });
     // 后端重新解析源文件得到的唯一可信新建草稿。
     const format_service = this.create_format_service(project_settings);
     const parsed_draft = await format_service.with_source_directories(
@@ -390,17 +161,19 @@ export class ProjectLifecycleService {
       },
       signal,
     );
-    this.log_create_commit_parse_diagnostics(parsed_draft);
+    log_source_file_diagnostics({
+      failures: parsed_draft.failures,
+      warnings: parsed_draft.warnings,
+      log_manager: project_log,
+      source: "project-lifecycle",
+    });
     let saved_assets = 0;
     try {
       signal.throwIfAborted();
       this.assert_create_commit_has_importable_files(parsed_draft);
       // 将可信草稿转成持久项目事实的唯一计算结果。
-      const prefilter_output = this.compute_create_project_prefilter_output({
-        draft: parsed_draft,
-        settings: project_settings,
-      });
-      const default_preset_input = this.default_preset_reader.read();
+      const items = this.prefilter_create_project_items(parsed_draft, project_settings);
+      const default_preset_input = this.default_preset_reader.read(project_log);
       let snapshot!: ProjectDataSnapshot; // 初始化事务同步产出，失败时数据库入口抛错并清理新文件。
 
       await this.database.create_project(project_path, (writer) => {
@@ -424,31 +197,35 @@ export class ProjectLifecycleService {
         }
         writer.set_items(
           project_path,
-          build_project_item_persistent_records(prefilter_output.items) as unknown as JsonValue[],
-        );
-        writer.upsert_meta_entries(
-          project_path,
-          this.build_project_settings_meta({
-            project_settings,
-            prefilter_output,
-          }) as unknown as JsonRecord,
+          build_project_item_persistent_records(items) as unknown as JsonValue[],
         );
         writer.upsert_meta_entries(project_path, {
+          ...project_settings,
           "migration.asset_file_type_complete": true,
         });
         // 预过滤条目已分配身份并通过校验，写库只转换持久字段，提交后缓存可复用同一事实。
         snapshot = new ProjectDataReader(writer).read_snapshot(
           project_path,
-          Object.values(prefilter_output.items).sort((left, right) => left.item_id - right.item_id),
+          Object.values(items).sort((left, right) => left.item_id - right.item_id),
         );
       });
 
       saved_assets = parsed_draft.files.length; // 激活失败仍由外层回执保留已经提交的资产数量。
-      const next_lock = await this.acquire_project_lock(project_path);
-      const response = await this.activate_project(project_path, snapshot, next_lock);
-      this.default_preset_reader.log_loaded_names(default_preset_input.loaded_names);
+      // 只记录已经随新工程提交的预设。
+      const loaded_names = default_preset_input.quality_rules.map(
+        ({ kind }) => QUALITY_PRESET_NAMES[kind],
+      );
+      if (default_preset_input.translation_prompt !== null) loaded_names.push("翻译提示词");
+      if (loaded_names.length > 0)
+        project_log.info(
+          t_main_log("app.log.default_preset_loaded", { NAMES: loaded_names.join(" | ") }),
+          {
+            source: "project-lifecycle",
+          },
+        );
       return {
-        ...response,
+        path: project_path,
+        snapshot,
         source_operation: {
           saved_assets: parsed_draft.files.length,
           directory_changes: parsed_draft.directory_changes,
@@ -461,35 +238,15 @@ export class ProjectLifecycleService {
   }
 
   /**
-   * 为当前 loaded 工程一次性应用领域任务输入，CLI 无需理解 Store 或物理 meta。
-   */
-  public async apply_task_input(input: ProjectTaskInput): Promise<ProjectWriteResult> {
-    return await this.runtime_gate.run_project_write(async () => {
-      const project_path = this.session_state.require_loaded_project_path();
-      const section_revisions = build_section_revisions_from_meta(
-        await this.database.get_all_meta(project_path),
-      );
-      return await this.write_store.apply_task_input({
-        projectPath: project_path,
-        expectedSectionRevisions: {
-          quality: section_revisions.quality ?? 0,
-          prompts: section_revisions.prompts ?? 0,
-        },
-        input,
-      });
-    });
-  }
-
-  /**
    * 默认预设显式输入在新建事务内落库，不把数据库写闭包泄漏给读取器。
    */
   private write_default_presets(
     writer: ProjectDatabaseAccess,
     project_path: string,
-    input: ProjectDefaultPresetInput,
+    input: ProjectTaskInput,
   ): void {
     writer.set_meta(project_path, "glossary_enable", true);
-    writer.set_meta(project_path, "text_preserve_mode", input.text_preserve_mode);
+    writer.set_meta(project_path, "text_preserve_mode", DEFAULT_TEXT_PRESERVE_MODE);
     for (const rule of input.quality_rules) {
       const storage = resolve_project_quality_rule_storage(rule.kind);
       writer.set_rules(project_path, storage.database_type, rule.entries as unknown as JsonValue[]);
@@ -533,13 +290,12 @@ export class ProjectLifecycleService {
   }
 
   /**
-   * 新建项目使用请求中的初始语言，预过滤开关读取当前应用设置。
+   * 新建工程允许指定初始语言，预过滤开关使用工程默认值。
    */
-  private read_create_project_settings(value: JsonValue | undefined): ProjectSettingsSnapshot {
+  private read_create_project_settings(value: JsonValue | undefined): ProjectSettings {
     return {
-      ...DEFAULT_PROJECT_LANGUAGE_SETTINGS,
+      ...DEFAULT_PROJECT_SETTINGS,
       ...parse_project_language_patch(value ?? {}),
-      ...read_app_prefilter_settings(this.app_setting_service.read_setting()),
     };
   }
 
@@ -555,49 +311,25 @@ export class ProjectLifecycleService {
     });
   }
 
-  /** 新建工程诊断逐条记录来源失败与未提取脚本的位置。 */
-  private log_create_commit_parse_diagnostics(draft: SourceFileProjectDraft): void {
-    log_source_file_diagnostics({
-      failures: draft.failures,
-      warnings: draft.warnings,
-      log_manager: this.log_manager,
-      source: "project-lifecycle",
-    });
-  }
-
   /**
    * 新建预过滤直接消费解析草稿，在此校验并转换条目字段。
    */
-  private compute_create_project_prefilter_output(args: {
-    draft: SourceFileProjectDraft;
-    settings: ProjectSettingsSnapshot;
-  }): ProjectPrefilterWriteOutput {
-    return compute_project_prefilter_write({
+  private prefilter_create_project_items(
+    draft: SourceFileProjectDraft,
+    settings: ProjectSettings,
+  ): Record<string, ProjectItemPublicRecord> {
+    return compute_project_prefilter_items({
       state: {
-        files: Object.fromEntries(args.draft.files.map((file) => [file.rel_path, file])),
+        files: Object.fromEntries(draft.files.map((file) => [file.rel_path, file])),
         items: Object.fromEntries(
-          args.draft.items.map((item) => {
+          draft.items.map((item) => {
             const record = this.normalize_public_item(item);
             return [String(record.item_id), record];
           }),
         ),
       },
-      ...this.build_prefilter_input(args.settings),
+      ...settings,
     });
-  }
-
-  /** 预过滤计算只消费源语言与两个应用开关。 */
-  private build_prefilter_input(
-    settings: ProjectSettingsSnapshot,
-  ): Pick<
-    ProjectPrefilterWriteInput,
-    "source_language" | "mtool_optimizer_enable" | "skip_duplicate_source_text_enable"
-  > {
-    return {
-      source_language: settings.source_language,
-      mtool_optimizer_enable: settings.mtool_optimizer_enable,
-      skip_duplicate_source_text_enable: settings.skip_duplicate_source_text_enable,
-    };
   }
 
   /**
@@ -611,6 +343,7 @@ export class ProjectLifecycleService {
       },
       this.native_fs,
       this.game_prepare_execution,
+      this.plugin_service,
     );
   }
 
@@ -631,259 +364,6 @@ export class ProjectLifecycleService {
   }
 
   /**
-   * 卸载公开工程会话，并释放 database 缓存句柄
-   */
-  public async unload_project(): Promise<JsonRecord> {
-    return await this.runtime_gate.run_project_write(async () => {
-      const state = this.session_state.snapshot();
-      if (state.loaded && state.projectPath !== "") {
-        this.cache.clearProject(state.projectPath);
-        await this.session_state.clear();
-        await this.database.close_project(state.projectPath);
-      } else {
-        await this.session_state.clear();
-      }
-      await this.release_project_lock();
-      return await this.get_project_snapshot();
-    });
-  }
-
-  /** 关闭后端时先释放工程连接，再释放跨实例独占。 */
-  public async close(): Promise<void> {
-    const state = this.session_state.snapshot();
-    try {
-      if (state.loaded && state.projectPath !== "") {
-        await this.database.close_project(state.projectPath);
-      }
-    } finally {
-      await this.release_project_lock();
-    }
-  }
-
-  /** 恢复按范围只覆盖工程数据；file 替换整个 .lg，translations/project 保留当前对话。 */
-  public async restore_snapshot(body: JsonRecord, agentLease?: RuntimeLease): Promise<JsonRecord> {
-    const operation = async (): Promise<JsonRecord> => {
-      const project_path = this.session_state.require_loaded_project_path();
-      const snapshots = this.snapshots;
-      if (snapshots === undefined) {
-        throw new AppErrors.AppError("runtime.internal_invariant", {
-          diagnostic_context: { reason: "project_snapshot_service_missing" },
-        });
-      }
-      const scope = normalize_restore_scope(body["scope"]);
-      const { snapshot, file_path } = snapshots.resolve(project_path, body["file"]);
-      // file 是最后手段：允许旧版本备份，由 prepare 负责迁移；表级恢复要求同版本。
-      if (scope !== "file" && !snapshots.is_compatible(snapshot)) {
-        throw new AppErrors.AppError("project.snapshot_incompatible");
-      }
-      return await this.restore_snapshot_file(project_path, file_path, snapshot.file, scope);
-    };
-    return agentLease === undefined
-      ? await this.runtime_gate.run_project_write(operation)
-      : await this.runtime_gate.run_agent_project_write(operation);
-  }
-
-  /** 恢复用户定时备份；定时备份目录由用户选择，仍走同一套安全快照与范围恢复。 */
-  public async restore_scheduled_backup(
-    body: JsonRecord,
-    agentLease?: RuntimeLease,
-  ): Promise<JsonRecord> {
-    const operation = async (): Promise<JsonRecord> => {
-      const project_path = this.session_state.require_loaded_project_path();
-      const scheduled = this.scheduled_backups;
-      if (scheduled === undefined) {
-        throw new AppErrors.AppError("runtime.internal_invariant", {
-          diagnostic_context: { reason: "project_scheduled_backup_service_missing" },
-        });
-      }
-      const scope = normalize_restore_scope(body["scope"]);
-      const { entry, file_path } = await scheduled.resolve(project_path, body["file"]);
-      if (scope !== "file" && !scheduled.is_compatible(entry)) {
-        throw new AppErrors.AppError("project.snapshot_incompatible");
-      }
-      return await this.restore_snapshot_file(project_path, file_path, entry.file, scope);
-    };
-    return agentLease === undefined
-      ? await this.runtime_gate.run_project_write(operation)
-      : await this.runtime_gate.run_agent_project_write(operation);
-  }
-
-  /** 具体恢复动作；调用方已经取得工程写租约。 */
-  private async restore_snapshot_file(
-    project_path: string,
-    file_path: string,
-    snapshot_file: string,
-    scope: "translations" | "project" | "file",
-  ): Promise<JsonRecord> {
-    const snapshots = this.snapshots;
-    if (snapshots === undefined) {
-      throw new AppErrors.AppError("runtime.internal_invariant", {
-        diagnostic_context: { reason: "project_snapshot_service_missing" },
-      });
-    }
-    const safety = await snapshots.create(project_path, "before-restore");
-    const materialized = await materialize_project_snapshot(this.native_fs, file_path);
-    try {
-      if (scope === "file") {
-        const temporary_path = path.join(
-          path.dirname(project_path),
-          `.${randomUUID()}.restore.tmp`,
-        );
-        try {
-          this.native_fs.copy_file(materialized.path, temporary_path);
-          await this.database.close_project(project_path);
-          await this.database.replace_project_file(temporary_path, project_path);
-          await this.database.prepare(project_path);
-          const reloaded = await this.database.read(project_path, (reader) =>
-            new ProjectDataReader(reader).read_snapshot(project_path),
-          );
-          this.cache.clearProject(project_path);
-          this.cache.installProject(project_path, reloaded);
-          await this.session_state.mark_loaded(project_path);
-          return {
-            restored: snapshot_file,
-            safety_snapshot: safety?.file ?? null,
-            scope,
-            project: { path: project_path, loaded: true },
-            section_revisions: reloaded.section_revisions,
-          };
-        } finally {
-          try {
-            this.native_fs.unlink(temporary_path, { force: true });
-          } catch {
-            // 替换成功后临时副本已不存在；清理失败不影响已提交的工程文件。
-          }
-        }
-      }
-
-      await this.database.restore_project_tables(project_path, materialized.path, scope);
-      await this.database.transaction(project_path, (writer) => {
-        writer.bump_section_revisions(
-          project_path,
-          scope === "translations" ? ["items"] : ["files", "items"],
-        );
-        writer.set_meta(project_path, "updated_at", this.build_timestamp());
-      });
-      let change;
-      try {
-        change = await this.write_store.notify_project_restored(project_path);
-      } catch (cause) {
-        throw new AppErrors.AppError("data.committed_sync_failed", {
-          cause,
-          public_details: { committed: true, action: "reload_project" },
-          diagnostic_context: { operation: "restore_snapshot_after_commit" },
-        });
-      }
-      return {
-        restored: snapshot_file,
-        safety_snapshot: safety?.file ?? null,
-        scope,
-        project: { path: project_path, loaded: true },
-        section_revisions: change.sectionRevisions,
-      };
-    } finally {
-      materialized.cleanup();
-    }
-  }
-
-  /** rollback 恢复最近一个非安全快照；默认只恢复翻译，适合单次 apply/批量写入。 */
-  public async rollback_snapshot(
-    agentLease?: RuntimeLease,
-    scope: "translations" | "project" = "translations",
-  ): Promise<JsonRecord> {
-    const project_path = this.session_state.require_loaded_project_path();
-    const snapshots = this.snapshots;
-    if (snapshots === undefined) {
-      throw new AppErrors.AppError("runtime.internal_invariant", {
-        diagnostic_context: { reason: "project_snapshot_service_missing" },
-      });
-    }
-    const target = (await snapshots.list(project_path)).find(
-      (snapshot) => snapshot.reason !== "before-restore",
-    );
-    if (target === undefined) throw new AppErrors.AppError("project.snapshot_not_found");
-    return await this.restore_snapshot({ file: target.file, scope }, agentLease);
-  }
-
-  /** restore_anchor 恢复当前任务锚点；用于多次修正都失败后的整体回退。 */
-  public async restore_anchor_snapshot(
-    agentLease?: RuntimeLease,
-    scope: "translations" | "project" | "file" = "translations",
-  ): Promise<JsonRecord> {
-    const project_path = this.session_state.require_loaded_project_path();
-    const snapshots = this.snapshots;
-    if (snapshots === undefined) {
-      throw new AppErrors.AppError("runtime.internal_invariant", {
-        diagnostic_context: { reason: "project_snapshot_service_missing" },
-      });
-    }
-    const target = (await snapshots.list(project_path)).find((snapshot) => snapshot.anchor);
-    if (target === undefined) throw new AppErrors.AppError("project.snapshot_not_found");
-    return await this.restore_snapshot({ file: target.file, scope }, agentLease);
-  }
-
-  /** 同一路径 reload 复用现有锁，避免自己与自己的另一把锁冲突。 */
-  private is_loaded_project(project_path: string): boolean {
-    return (
-      this.project_lock !== null &&
-      this.project_lock.identity === resolve_project_file_identity(project_path, this.native_fs)
-    );
-  }
-
-  private acquire_project_lock(project_path: string): Promise<ProjectFileLock> {
-    return ProjectFileLock.acquire(project_path, {
-      data_root: this.paths.get_user_data_root_dir(),
-      native_fs: this.native_fs,
-      on_compromised: ({ location, error }) =>
-        this.report_project_lock_warning("compromised", error, location),
-    });
-  }
-
-  /** 只释放尚未被激活接管的候选锁。 */
-  private async release_unadopted_lock(lock: ProjectFileLock | null): Promise<void> {
-    if (lock === null || this.project_lock === lock) return;
-    try {
-      await lock.release();
-    } catch (error) {
-      this.report_project_lock_warning("release_unadopted", error);
-    }
-  }
-
-  /** 新工程激活后替换当前锁，旧工程释放失败只记录诊断。 */
-  private async replace_project_lock(next_lock: ProjectFileLock | null): Promise<void> {
-    if (next_lock === null || next_lock === this.project_lock) return;
-    const previous = this.project_lock;
-    this.project_lock = next_lock;
-    if (previous === null) return;
-    try {
-      await previous.release();
-    } catch (error) {
-      this.report_project_lock_warning("release_previous", error);
-    }
-  }
-
-  /** 关闭会话时释放当前锁，残留锁在 stale 后自动失效。 */
-  private async release_project_lock(): Promise<void> {
-    const lock = this.project_lock;
-    this.project_lock = null;
-    if (lock === null) return;
-    try {
-      await lock.release();
-    } catch (error) {
-      this.report_project_lock_warning("release_current", error);
-    }
-  }
-
-  private report_project_lock_warning(operation: string, error: unknown, location?: string): void {
-    this.log_manager.warning("工程锁状态异常。", {
-      source: "project_lock",
-      context: { operation, ...(location === undefined ? {} : { location }) },
-      error,
-      targets: { window: false },
-    });
-  }
-
-  /**
    * 读取 .lg 摘要预览，不加载工程会话
    */
   public async get_project_preview(body: JsonRecord): Promise<ProjectPreviewResponse> {
@@ -892,9 +372,7 @@ export class ProjectLifecycleService {
   }
 
   /** AGENT 创建只需要名称，避免为命名扫描或解析待导入来源。 */
-  public get_default_project_name(
-    body: JsonRecord,
-  ): Pick<ProjectSourceFileSummary, "project_name"> {
+  public get_default_project_name(body: JsonRecord): { project_name: string } {
     return {
       project_name: this.build_default_project_name(
         this.normalize_source_paths(body["source_paths"]),
@@ -902,108 +380,47 @@ export class ProjectLifecycleService {
     };
   }
 
-  /** 汇总可导入文件计数与格式，命名与 AGENT 拖入创建共用同一规则。 */
-  public async summarize_source_files(body: JsonRecord): Promise<ProjectSourceFileSummary> {
-    const source_paths = this.normalize_source_paths(body["source_paths"]);
-    // 来源摘要只统计格式命中，项目语言尚未选择时使用默认值。
-    const summary = await this.create_format_service(
-      DEFAULT_PROJECT_LANGUAGE_SETTINGS,
-    ).summarize_source_files(source_paths);
-    return { ...summary, project_name: this.build_default_project_name(source_paths) };
-  }
-
-  /**
-   * 构建项目语言、预过滤处理记录与进度 meta
-   */
-  private build_project_settings_meta(args: {
-    project_settings: ProjectSettingsSnapshot;
-    prefilter_output: ProjectPrefilterWriteOutput;
-  }): MutableJsonRecord {
-    return {
-      source_language: args.project_settings.source_language,
-      target_language: args.project_settings.target_language,
-      mtool_optimizer_enable: args.project_settings.mtool_optimizer_enable,
-      skip_duplicate_source_text_enable: args.project_settings.skip_duplicate_source_text_enable,
-      prefilter_config: args.prefilter_output.prefilter_config as unknown as JsonValue,
-      translation_extras: args.prefilter_output.translation_extras as unknown as JsonValue,
-    };
-  }
-
-  /**
-   * 判断项目是否缺少开关处理记录，缺字段时必须触发预过滤对齐
-   */
-  private is_setting_mirror_missing(meta: JsonRecord, key: AppPrefilterSettingKey): boolean {
-    return !(key in meta) && !(key in read_json_record(meta["prefilter_config"]));
-  }
-
   /** 默认名由能判断文件类型的后端生成，落盘后只以 `.lg` 文件名为工程名。 */
   private build_default_project_name(source_paths: string[]): string {
     const first = source_paths[0];
     if (first === undefined) return "";
-    if (source_paths.length > 1) return path.basename(path.dirname(first));
+    if (source_paths.length > 1) {
+      const parent_name = path.basename(path.dirname(first));
+      return parent_name === "" ? path.parse(first).name : parent_name;
+    }
     return this.native_fs.stat(first).isDirectory() ? path.basename(first) : path.parse(first).name;
   }
 
   /**
-   * 新建工程默认路径若已存在，则追加时间戳生成旁路文件，避免覆盖已有 .lg。
+   * 新建工程默认路径若已存在，则从 `_2` 开始寻找首个空位，避免覆盖已有 `.lg`。
    */
-  private resolve_create_project_path(project_path: string): string {
+  public resolve_create_project_path(project_path: string): string {
     if (!this.native_fs.exists(project_path)) {
       return project_path;
     }
     const parsed_path = path.parse(project_path);
     const extension = parsed_path.ext === "" ? ".lg" : parsed_path.ext;
-    const timestamp_suffix = this.build_file_timestamp_suffix();
-    const timestamped_path = path.join(
-      parsed_path.dir,
-      `${parsed_path.name}_${timestamp_suffix}${extension}`,
-    );
-    if (!this.native_fs.exists(timestamped_path)) {
-      return timestamped_path;
-    }
     let sequence = 2;
-    let sequence_path = this.build_project_sequence_path(
-      parsed_path,
-      timestamp_suffix,
-      extension,
-      sequence,
-    );
-    while (this.native_fs.exists(sequence_path)) {
-      sequence += 1;
-      sequence_path = this.build_project_sequence_path(
-        parsed_path,
-        timestamp_suffix,
-        extension,
-        sequence,
+    for (;;) {
+      const sequence_path = path.join(
+        parsed_path.dir,
+        `${parsed_path.name}_${sequence.toString()}${extension}`,
       );
+      if (!this.native_fs.exists(sequence_path)) return sequence_path;
+      sequence += 1;
     }
-    return sequence_path;
   }
 
-  /**
-   * 项目文件撞名后缀使用和前端展示一致的本地时间格式。
-   */
-  private build_file_timestamp_suffix(): string {
-    const now = new Date();
-    const pad = (value: number): string => value.toString().padStart(2, "0");
-    return `${now.getFullYear().toString()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
-      now.getHours(),
-    )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  }
-
-  /**
-   * 同秒撞名时追加递增序号，保证自动路径不会覆盖已有工程。
-   */
-  private build_project_sequence_path(
-    parsed_path: path.ParsedPath,
-    timestamp_suffix: string,
-    extension: string,
-    sequence: number,
-  ): string {
-    return path.join(
-      parsed_path.dir,
-      `${parsed_path.name}_${timestamp_suffix}_${sequence.toString()}${extension}`,
-    );
+  /** 新文件可能连父目录都尚未创建，沿最近的现存目录解析真实路径。 */
+  private resolve_create_log_path(project_path: string): string {
+    const absolute = path.resolve(project_path);
+    let directory = path.dirname(absolute);
+    while (!this.native_fs.exists(directory)) {
+      const parent = path.dirname(directory);
+      if (parent === directory) return absolute;
+      directory = parent;
+    }
+    return path.join(this.native_fs.real_path(directory), path.relative(directory, absolute));
   }
 
   /**
@@ -1059,13 +476,4 @@ export class ProjectLifecycleService {
   private build_timestamp(): string {
     return new Date().toISOString();
   }
-}
-
-/** 未指定范围时使用 translations；未知范围拒绝，避免误触发全量替换。 */
-function normalize_restore_scope(value: unknown): "translations" | "project" | "file" {
-  if (value === undefined || value === "translations") return "translations";
-  if (value === "project" || value === "file") return value;
-  throw new AppErrors.AppError("request.validation_failed", {
-    diagnostic_context: { reason: "invalid_restore_scope" },
-  });
 }

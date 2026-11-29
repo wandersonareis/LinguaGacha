@@ -1,5 +1,4 @@
 export const pt_br_agent_page = {
-  project_required: "Crie ou abra um arquivo de projeto primeiro …",
   document: {
     conversation: "Conversa",
     open: "Abrir",
@@ -20,9 +19,8 @@ export const pt_br_agent_page = {
     translation_description:
       "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
     media_description:
-      "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Observe que a maioria dos modelos não aceita entradas de áudio e vídeo. Recomendamos gemini e doubao-seed-lite.</emphasis>",
+      "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Poucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.</emphasis>",
     follow: "Seguir modelo principal",
-    follow_translation: "Seguir modelo de tradução",
   },
   title: "AGENT",
   thinking: "Raciocínio",
@@ -52,11 +50,10 @@ export const pt_br_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "Arraste arquivos ou pastas e traduza com um clique …!",
     placeholder: "Descreva uma tarefa ou digite @ para selecionar uma habilidade ou instrução …",
+    empty_project_placeholder: "Arraste para cá os arquivos ou pastas que deseja traduzir …",
     edit_assistant_placeholder: "Editar a resposta do modelo …",
     newline: "Nova linha",
-    drop_files: "Solte para adicionar arquivos",
   },
   mention: {
     files: {
@@ -114,13 +111,10 @@ export const pt_br_agent_page = {
     manual: "Aprovação manual",
     auto: "Aprovação automática",
     manual_short: "Manual",
-    auto_short: "Automático",
+    auto_short: "Auto",
     tooltip: "Modo de aprovação de permissão de escrita",
     title: "Escrevendo dados do projeto",
     summary: {
-      mass_change: "Gravação em massa detectada. Confirme.",
-      mass_items: "Itens no lote: {count}",
-      same_dst: "Mesma tradução: {count}",
       files: "{count} arquivos",
       items: "Dados de entradas: {count} entradas",
       glossary: "{count} regras de glossário",
@@ -131,29 +125,28 @@ export const pt_br_agent_page = {
       prompts: "{count} prompts personalizados",
     },
     preview: {
-      cumulative: "Nesta rodada: {count} entradas · mesma tradução: {same}",
-      top_dst: 'Mesma tradução: {count} → "{text}"',
-      stats: "{total} entradas · {distinct} valores distintos · {files} arquivos",
-      noop: "{count} sem mudança",
-      empty: "{count} vazios",
-      file_list: "Arquivos: {files}",
-      show_sample: "Ver amostra ({shown} de {total})",
-      hide_sample: "Ocultar amostra",
-      sample_id: "ID",
-      sample_file: "Arquivo",
-      sample_before: "Antes",
-      sample_after: "Depois",
-      empty_value: "(vazio)",
+      title: "Prévia da escrita",
+      total: "{COUNT} alterações reais",
+      files: "{COUNT} arquivos afetados",
+      distinct: "{COUNT} traduções distintas",
+      noop: "{COUNT} sem alteração",
+      empty: "{COUNT} traduções vazias",
+      top: "Mais repetida: {TEXT} ({COUNT} vezes)",
+      truncated: "Mostrando as primeiras {COUNT} entradas",
+    },
+    cumulative: {
+      title: "Escritas acumuladas nesta rodada",
+      total: "{COUNT} entradas escritas nesta rodada",
+      same: "Uma tradução aparece {COUNT} vezes",
+      warning: "Esta é uma escrita em massa. Confirme se as traduções são intencionais.",
     },
     reject: "Rejeitar",
     allow_once: "Permitir esta escrita",
   },
   decision: {
-    paused_remaining: "Pausado · {time} restantes",
     remaining: "{time} restantes",
     custom: "Personalizado",
     custom_placeholder: "Digite uma resposta personalizada …",
-    cancel: "Cancelar pergunta",
   },
   compaction: {
     running: "Compactando contexto",
@@ -168,7 +161,6 @@ export const pt_br_agent_page = {
     send: "Enviar",
     stop: "Parar",
     applying: "Aplicando alterações do projeto; isso não pode ser interrompido até a conclusão",
-    new_task: "Nova tarefa",
     add_file: "Arquivos",
     common_instructions: "Instruções",
     continue: "Continuar",
@@ -192,7 +184,6 @@ export const pt_br_agent_page = {
   },
   confirm: {
     fork: "Criar uma nova conversa bifurcando a partir desta resposta?",
-    new_task: "Confirma o início de uma nova tarefa de conversa …?",
     thinking_off:
       "A inteligência do AGENT nas tarefas cai significativamente com o raciocínio do modelo desativado. Confirma continuar …?",
   },
@@ -225,7 +216,6 @@ export const pt_br_agent_page = {
     continue: "A tarefa não pôde continuar. Tente novamente …",
     queue_send: "A mensagem não pôde ser enviada agora. Permanece na fila …",
     stop: "A tarefa não pôde ser interrompida. Tente novamente …",
-    reset: "Uma nova tarefa não pôde ser criada. Tente novamente …",
     approval_mode: "Não foi possível atualizar o modo de aprovação de escrita. Tente novamente …",
     compact: "O contexto não pôde ser compactado. Tente novamente …",
   },
@@ -233,5 +223,12 @@ export const pt_br_agent_page = {
     restoring: "Restaurando a sessão",
     runtime_busy: "Outra tarefa está em execução",
     settling: "Finalizando a tarefa atual",
+  },
+  star_prompt: {
+    action: "✨ Dê uma estrela! ( •̀ ᗜ •́ )つ✮",
+    description:
+      "Sua estrelinha ✨ é muito importante para o LinguaGacha …!\nSe achou útil, acenda uma Star na página do projeto no GitHub …!",
+    never_remind: "Não lembrar novamente",
+    open_github: "Ir para o GitHub",
   },
 } as const;

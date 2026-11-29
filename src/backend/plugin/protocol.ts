@@ -2,6 +2,7 @@ import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
 
 import { JSON_VALUE_SCHEMA, is_json_record, type JsonRecord } from "../../domain/json";
+import { ITEM_STATUSES } from "../../domain/item";
 import { AppError } from "../../shared/error";
 
 /** 插件宿主协议版本；两端在执行任何插件代码前先核对。 */
@@ -51,6 +52,7 @@ const PLUGIN_ITEM_SCHEMA = Type.Object(
     tag: Type.Optional(Type.String()),
     row: Type.Integer({ minimum: 0 }),
     file_type: Type.Optional(Type.String()),
+    status: Type.Optional(Type.Enum(ITEM_STATUSES)), // 写回时保留核心的完成状态判断。
   },
   { additionalProperties: false },
 );

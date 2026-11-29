@@ -4,13 +4,14 @@ import { pt_br_game_font_page } from "./game-font-page";
 import { pt_br_translation_transfer_page } from "./translation-transfer-page";
 import { pt_br_toolbox_page } from "./toolbox-page";
 import { pt_br_batch_translation } from "./batch-translation";
+import { pt_br_plugins_page } from "./plugins-page";
+import { pt_br_backups_page } from "./backups-page";
 import { pt_br_agent_page } from "./agent-page";
 import { pt_br_agent_runtime } from "./agent-runtime";
 import { pt_br_app } from "./app";
 import { pt_br_function_settings_page } from "./function-settings-page";
 import { pt_br_custom_prompt_page } from "./custom-prompt-page";
 import { pt_br_glossary_page } from "./glossary-page";
-import { pt_br_laboratory_page } from "./laboratory-page";
 import { pt_br_log_window_page } from "./log-window-page";
 import { pt_br_model_page } from "./model-page";
 import { pt_br_post_translation_replacement_page } from "./post-translation-replacement-page";
@@ -35,7 +36,6 @@ export const pt_br_messages = {
   function_settings_page: pt_br_function_settings_page,
   custom_prompt_page: pt_br_custom_prompt_page,
   glossary_page: pt_br_glossary_page,
-  laboratory_page: pt_br_laboratory_page,
   toolbox_page: pt_br_toolbox_page,
   game_font_page: pt_br_game_font_page,
   translation_transfer_page: pt_br_translation_transfer_page,
@@ -52,4 +52,6 @@ export const pt_br_messages = {
   text_replacement_page: pt_br_text_replacement_page,
   workbench_page: pt_br_workbench_page,
   batch_translation: pt_br_batch_translation,
+  backups_page: pt_br_backups_page,
+  plugins_page: pt_br_plugins_page,
 } satisfies LocaleMessageSchema<typeof zh_cn_messages>;

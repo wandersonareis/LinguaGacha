@@ -9,8 +9,7 @@ const addon_path = path.join(module_dir, "build", "Release", "file_lock.node");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf-8"));
 const electron_version = manifest.devDependencies.electron.replace(/^[^\d]*/, "");
 
-// O addon roda dentro do Electron, não do Node CLI: compilar contra os headers
-// do Electron é obrigatório para o módulo carregar em dev e no pacote final.
+// addon 运行在 Electron 内而不是 Node CLI，必须对 Electron 头文件编译，dev 与发行包才能加载。
 const node_gyp = path.join(root, "node_modules", "node-gyp", "bin", "node-gyp.js");
 const result = spawnSync(
   process.execPath,
@@ -28,18 +27,17 @@ const result = spawnSync(
 );
 
 if (result.status !== 0) {
-  // Sem Visual C++ Build Tools o guard de exclusão fica inativo; o app continua
-  // seguro o bastante porque as locks ficam em userdata/temp e a deleção só
-  // produz um aviso. Uma falha aqui não deve impedir o build do resto do app.
+  // 缺少 Visual C++ Build Tools 时删除 guard 不生效；锁仍位于 userdata/temp，
+  // 被删除只产生警告。这里失败不阻断其余构建。
   if (process.env.LG_REQUIRE_NATIVE_LOCK === "1") {
-    console.error("[file-lock] build nativo obrigatório falhou.");
+    console.error("[file-lock] 原生删除保护构建失败。");
     process.exit(result.status ?? 1);
   }
-  console.warn("[file-lock] build nativo indisponível; seguindo sem proteção contra exclusão.");
+  console.warn("[file-lock] 原生删除保护不可用；继续构建并跳过 guard。");
   process.exit(0);
 }
 
-// electron-vite limpa dist-electron, então a cópia deve acontecer depois dele.
+// electron-vite 会清理 dist-electron，复制必须发生在其后。
 const packaged_dir = path.join(root, "build", "dist-electron", "native");
 fs.mkdirSync(packaged_dir, { recursive: true });
 fs.copyFileSync(addon_path, path.join(packaged_dir, "file_lock.node"));

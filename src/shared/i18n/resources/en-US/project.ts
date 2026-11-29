@@ -2,6 +2,7 @@ import { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_project = {
+  temporary: { name: "Untitled" },
   language: {
     // 非中文界面共用语言码，新增语言只需维护这一份映射。
     short: {
@@ -30,16 +31,9 @@ export const en_us_project = {
     target_description: "Set the language of the output text",
   },
   create: {
-    drop_title: "Click or drag source file",
-    ready_status: "{COUNT} source files selected",
-    unavailable: "The selection contains no supported source files",
     title: "Create project",
     loading_toast: "Creating project …",
     success: "Project created …",
-    agent_draft: {
-      import:
-        "Identify translatable content from the following paths and add it to the project in a suitable form:",
-    },
     default_preset_loaded: "Default presets loaded: {NAMES} …",
     default_presets: {
       glossary: "Glossary",
@@ -48,12 +42,6 @@ export const en_us_project = {
       post_translation_replacement: "Post-translation replacement",
       translation_prompt: "Translation prompt",
     },
-    project_name: {
-      title: "Project name",
-      description: "Leave empty to use the generated name",
-      invalid: "The name contains invalid characters or a reserved system name",
-    },
-    action: "Create project",
   },
   open: {
     title: "Open project",
@@ -65,6 +53,7 @@ export const en_us_project = {
       "This file targets app version <emphasis>v{VERSION}</emphasis>. Opening it with an older app version may corrupt data. Do you confirm that you want to continue …?",
     missing_file_description: "The project file is invalid. Remove it from the list …?",
   },
+  rename: "Rename Project",
   close: {
     action: "Close",
     confirm: "Confirm closing the current project …?",
@@ -76,57 +65,5 @@ export const en_us_project = {
     created_at: "Created at",
     updated_at: "Last updated",
     progress: "Progress",
-  },
-  formats: {
-    image: "Images",
-    media: "Audio and Video",
-    title_tooltip: "Faster, better, and more reliable",
-    deprecated_tooltip: "No longer the best choice. Please use the formats above first",
-    empty_project_hint:
-      "No need to select files. Click “{ACTION}”, then drag files into the AGENT input box …!",
-    generic: "Generic package",
-    title: "Specially optimized formats",
-    txt: "Plain text",
-    md: "Markdown",
-    ass: "ASS subtitles",
-    ssa: "SSA subtitles",
-    lrc: "LRC subtitles",
-    srt: "SubRip subtitles",
-    vtt: "WebVTT subtitles",
-    epub: "EPUB EBook",
-    json: "JSON game text",
-    mtool: "MTool game text",
-    sextractor: "SExtractor game text",
-    vntextpatch: "VNTextPatch game text",
-    godot: "Godot game files",
-    action_game_maker: "ACTION GAME MAKER game files",
-    renpy: "RenPy game files",
-    tyrano: "Tyrano game files",
-    wolfrpg: "WOLFRPG game files",
-    rpgmaker_mv_mz: "RPGMAKER MV/MZ game file",
-    rpgmaker_rgss: "RPGMAKER XP/VX/VXAce game file",
-    deprecated_title: "Specially optimized formats (support ending soon)",
-    any_format_notice:
-      "We also support other image, comic, game, ebook, audio, and video formats …!",
-    rpy: "RenPy game text",
-    xlsx: "XLSX game text",
-    trans_export: "Translator++ game text",
-    wolf: "Game text exported by the official WOLF translation tool",
-    trans: "Translator++ project file",
-    ffx_json: "FFX Resources JSON",
-    ffx_json_desc: "FFX Resources exported JSON with metadata, rows, and hash-based deduplication",
-    ffx_csv: "FFX Resources CSV",
-    ffx_csv_desc: "FFX Resources exported CSV (key, id, name, index, lang, hash, text, divergent)",
-    ffx_xlsx: "FFX Resources XLSX",
-    ffx_xlsx_desc: "FFX Resources exported XLSX with sheet protection and column formatting",
-    ffx_strings: "FFX Resources Strings",
-    ffx_strings_desc: "FFX Resources exported Strings format (Java properties-like key=value)",
-    ffx_po: "FFX Resources PO",
-    ffx_po_desc: "FFX Resources exported PO (gettext) with source, target, and entry metadata",
-    plugin_title: "Format plugins",
-    plugin_hint: "Plugin folder: plugins in the app data directory",
-    plugin_enabled: "Enabled",
-    plugin_disabled: "Disabled",
-    plugin_diagnostics: "Plugins that failed to load",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_project>;

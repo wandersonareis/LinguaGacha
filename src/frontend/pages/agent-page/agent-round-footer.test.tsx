@@ -25,7 +25,6 @@ const running: RoundEntry = {
   createdAt: 0,
   endedAt: null,
   averageTokensPerSecond: null,
-  modelId: "gpt-test",
 };
 let root: Root;
 let container: HTMLDivElement;
@@ -77,10 +76,14 @@ it("仅当前回合订阅实时速度，历史均速不受断线或新回合速�
   expect(footers()[1]).toContain("42.25 T/S");
 });
 
-it("展示本回合模型标识，旧历史缺失模型时不渲染", async () => {
-  await render(running);
-  expect(container.querySelector(".agent-round-footer__model")?.textContent).toContain("gpt-test");
+it("展示轮次模型标识，旧轮次没有模型时省略", async () => {
+  await render({ ...running, modelId: "gpt-5" });
+  expect(container.querySelector(".agent-round-footer__model")?.textContent).toContain("gpt-5");
+
   await render({ ...running, modelId: null });
+  expect(container.querySelector(".agent-round-footer__model")).toBeNull();
+
+  await render(running);
   expect(container.querySelector(".agent-round-footer__model")).toBeNull();
 });
 

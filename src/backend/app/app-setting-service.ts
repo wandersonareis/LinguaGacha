@@ -4,7 +4,8 @@ import type { SettingSnapshot } from "../../domain/setting";
 import type { JsonRecord, JsonValue } from "../../domain/json";
 import { AppPathService } from "./app-path-service";
 import { JsonTool } from "../../shared/utils/json-tool";
-import { Setting } from "../../domain/setting";
+import { is_agent_approval_mode, Setting } from "../../domain/setting";
+import { AppError } from "../../shared/error";
 import { default_native_fs } from "../../native/native-fs";
 
 interface AppSettingsStreamPublisher {
@@ -56,9 +57,17 @@ export class AppSettingService {
   }
 
   /**
-   * 保存白名单字段。跨工程命令在两个存储完成后发布设置。
+   * 校验审批模式后保存白名单字段。预设修改可以在相关文件写入完成后统一广播。
    */
   public update_app_settings(request: JsonRecord, publish = true): SettingsSnapshotResponse {
+    if (
+      Object.hasOwn(request, "agent_approval_mode") &&
+      !is_agent_approval_mode(request["agent_approval_mode"])
+    ) {
+      throw new AppError("request.validation_failed", {
+        public_details: { field: "agent_approval_mode" },
+      });
+    }
     let setting = this.read_setting_entity();
     const changed_keys: string[] = [];
     for (const [key, value] of Object.entries(request)) {
@@ -68,8 +77,9 @@ export class AppSettingService {
       changed_keys.push(key);
     }
     if (changed_keys.length > 0) {
-      this.save_setting(setting.to_json());
-      if (publish) this.publish_settings_changed(changed_keys, setting.to_json());
+      const config = setting.to_json();
+      this.save_setting(config);
+      if (publish) this.publish_settings_changed(changed_keys, config);
     }
     return { settings: setting.to_snapshot() };
   }
@@ -102,6 +112,32 @@ export class AppSettingService {
     return { settings: setting.to_snapshot() };
   }
 
+  /** 按路径改名需要最近记录提供工程身份。 */
+  public has_recent_project(project_path: string): boolean {
+    return this.read_setting_entity()
+      .read_recent_projects()
+      .some(({ path }) => path === project_path);
+  }
+
+  /** 按提交时的设置替换最近记录，返回是否需要广播。 */
+  public replace_recent_project_path(
+    previous_path: string,
+    next_path: string,
+    options: { requireExisting: boolean },
+  ): boolean {
+    const current = this.read_setting_entity();
+    const next = current.with_recent_project_path_changed(previous_path, next_path);
+    if (next === null && options.requireExisting) throw new AppError("project.not_found");
+    if (next === null || next === current) return false;
+    this.save_setting(next.to_json());
+    return true;
+  }
+
+  /** 读取持久设置的 UI 快照，原样提交时无需写入配置。 */
+  public read_settings_snapshot(): SettingsSnapshotResponse {
+    return { settings: this.read_setting_entity().to_snapshot() };
+  }
+
   /**
    * 读取完整设置对象副本，业务服务不能直接触碰 config.json。
    */
@@ -119,7 +155,7 @@ export class AppSettingService {
   public save_setting(setting: JsonRecord): void {
     const config_path = this.paths.get_config_path();
     const normalized_setting = Setting.from_json(setting);
-    default_native_fs.write_file_sync(
+    default_native_fs.write_file_atomic(
       config_path,
       JsonTool.stringifyStrict(normalized_setting.to_json(), { indent: 4 }),
     );

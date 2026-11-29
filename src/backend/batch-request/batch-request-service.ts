@@ -2,7 +2,7 @@ import { log_batch_task_start, log_batch_request_failure } from "../batch-task/b
 import { build_batch_request_result_log } from "./batch-request-log";
 import { create_text_resolver } from "../../shared/i18n";
 import { resolve_app_locale } from "../../domain/app-language";
-import type { LogManager } from "../log/log-manager";
+import type { LogWriter } from "../log/log-manager";
 import { AppError, log_error_from_message } from "../../shared/error";
 import path from "node:path";
 import { Type } from "typebox";
@@ -28,13 +28,8 @@ import type {
   LLMRequestResult,
 } from "../llm/llm-types";
 import { BatchTaskRuntime, BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
-import {
-  BATCH_CONCURRENCY_INITIAL,
-  BATCH_CONCURRENCY_SUCCESS_STREAK,
-  RequestRatePool,
-  resolve_request_limits,
-} from "../batch-task/request-rate";
-import { RequestScheduler } from "../batch-task/request-scheduler";
+import { resolve_request_limits } from "../batch-task/request-rate";
+import type { BatchRequestPool } from "../batch-task/batch-request-pool";
 
 const BATCH_REQUEST_LOG_SOURCE = "batch-request";
 
@@ -147,13 +142,13 @@ async function publish_json(file: string, value: unknown): Promise<void> {
 }
 /** 通用请求只拥有工作区成果，批次生命周期和网络恢复均使用共享服务。 */
 export class BatchRequestService {
-  /** 注入唯一运行态、速率池与统一请求入口。 */
+  /** 注入工程运行态、共享请求池与统一请求入口。 */
   public constructor(
     private readonly tasks: BatchTaskRuntime,
-    private readonly rates: RequestRatePool,
+    private readonly request_pool: BatchRequestPool,
     private readonly client: LLMClientPort,
     private readonly auth: Pick<ChatGPTAuthService, "bind">,
-    private readonly log: Pick<LogManager, "append">,
+    private readonly log: Pick<LogWriter, "scope">,
   ) {}
   /** 固定配置并校验清单，再有界派发请求和发布结果。 */
   public async run(
@@ -162,6 +157,7 @@ export class BatchRequestService {
     root: string,
     execution: BatchRequestConfig,
     request_file: string,
+    chat_id: string,
   ): Promise<BatchRequestSummary> {
     signal.throwIfAborted();
     const { model, config_snapshot: settings } = execution;
@@ -197,8 +193,10 @@ export class BatchRequestService {
     }
     signal.throwIfAborted();
     const handle = this.tasks.begin_under_agent(lease, signal, "request");
-    const directory = path.join(root, "work", "batch-requests", handle.run_id);
-    const result_file = path.join(directory, "result.json");
+    const run_log = this.log.scope({ chat_id, run_id: handle.run_id });
+    const result_file = path.posix.join("work", "batch-requests", handle.run_id, "result.json");
+    const result_path = path.join(root, result_file);
+    const directory = path.dirname(result_path);
     const indexes: ResultIndex[] = manifest.requests.map((entry) => ({
       id: entry.id,
       status: "unfinished",
@@ -231,32 +229,25 @@ export class BatchRequestService {
             model_name: String(model["name"] ?? ""),
             model_id: config.model_id,
             thinking_level: config.thinking_level,
-            // 自动模式从保守额度开始，快照展示实际启动并发而不是上限。
-            concurrency_limit: limits.auto_concurrency
-              ? BATCH_CONCURRENCY_INITIAL
-              : limits.concurrency_limit,
+            concurrency_limit: limits.concurrency_limit,
             rpm_limit: limits.rpm_limit,
           };
           await publish_json(path.join(directory, "manifest.json"), {
             ...manifest,
             config: config_summary,
           });
-          log_batch_task_start(this.log, BATCH_REQUEST_LOG_SOURCE, model, t);
-          await this.tasks.publish_config(handle, config_summary);
+          log_batch_task_start(run_log, BATCH_REQUEST_LOG_SOURCE, model, t);
           await this.tasks.publish_progress(handle, progress);
-          await this.tasks.publish_status(handle, "running");
+          await this.tasks.publish_running(handle);
           const controller = new AbortController(); // 基础设施故障取消同批请求，不改写用户的停止来源。
           const active_signal = AbortSignal.any([handle.signal, controller.signal]);
           const auth_session = config.auth_type === "oauth" ? this.auth.bind() : undefined;
-          const scheduler = new RequestScheduler<
+          const session = this.request_pool.open_session<
             { id: string; payload: JsonRecord },
             RequestResult
           >({
             model,
-            rate: this.rates.resolve(model),
             timeout_ms: read_request_timeout_ms(settings),
-            initial_concurrency: BATCH_CONCURRENCY_INITIAL,
-            concurrency_success_streak: BATCH_CONCURRENCY_SUCCESS_STREAK,
             dispatch: async ({ id, payload }, key, request_signal) => {
               const received = await this.client.request(
                 {
@@ -268,6 +259,12 @@ export class BatchRequestService {
                   ...(auth_session === undefined ? {} : { auth_session }),
                 },
                 request_signal,
+                (model) =>
+                  this.tasks.update_endpoint(handle, {
+                    id: model_config_id,
+                    name: config_summary.model_name || model.model_id,
+                    ...model,
+                  }),
               );
               // 在发布和日志前脱敏所有字符串，JSON replacer 不会破坏转义或响应结构。
               const result = JSON.parse(JSON.stringify(received, redact)) as LLMRequestResult;
@@ -293,7 +290,7 @@ export class BatchRequestService {
                 ...(rejected ? { retryable: false } : {}),
               };
             },
-            fail_batch: (result) => !result.item_failure,
+            is_item_failure: (result) => result.item_failure,
             on_attempt: (result) => {
               progress = {
                 ...progress,
@@ -305,7 +302,7 @@ export class BatchRequestService {
             },
             on_state: (state) => this.tasks.update_request_state(handle, state),
             on_failure: (key_index, error) =>
-              log_batch_request_failure(this.log, BATCH_REQUEST_LOG_SOURCE, key_index, error, t),
+              log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, key_index, error, t),
             timeout_error: () => log_error_from_message(t("app.log.request_timeout")),
             retry_exhausted_message: (attempts) =>
               t("app.log.request_retry_exhausted", { COUNT: String(attempts) }),
@@ -320,11 +317,10 @@ export class BatchRequestService {
             let input_error: unknown;
             /** 每项只记录一次结果，完整响应保存在成果文件中。 */
             const log_result = (failure: string | null, cause?: unknown) =>
-              this.log.append({
+              run_log.append({
                 source: BATCH_REQUEST_LOG_SOURCE,
                 level: failure === null ? "info" : "error",
                 content: build_batch_request_result_log({
-                  run_id: handle.run_id,
                   request_id: entry.id,
                   model_id: config.model_id,
                   started_at,
@@ -359,7 +355,7 @@ export class BatchRequestService {
               }
               if (active_signal.aborted) return;
               if (payload !== undefined) {
-                result = await scheduler.request({ id: entry.id, payload }, active_signal);
+                result = await session.request({ id: entry.id, payload }, active_signal);
                 if (result.cancelled || active_signal.aborted) return;
                 error =
                   result.request_error?.message ??
@@ -412,7 +408,7 @@ export class BatchRequestService {
             while ((next < indexes.length || pending.size > 0) && !active_signal.aborted) {
               while (
                 next < indexes.length &&
-                pending.size < scheduler.read_concurrency_limit() &&
+                pending.size < session.read_concurrency_limit() &&
                 !active_signal.aborted
               ) {
                 const work = run_one(next++);
@@ -427,7 +423,7 @@ export class BatchRequestService {
           } catch {
             controller.abort(); // 失败请求保留在 pending 中，统一等待后读取原始异常。
           }
-          const settled = await Promise.allSettled(pending);
+          const settled = await Promise.allSettled(pending).finally(session.close);
           const errors = new Set(
             settled.flatMap((result) => {
               if (result.status !== "rejected") return [];
@@ -455,14 +451,14 @@ export class BatchRequestService {
         },
         async (result) => {
           if (directory_ready)
-            await publish_json(result_file, { ...summary(result), requests: indexes });
+            await publish_json(result_path, { ...summary(result), requests: indexes });
         },
       );
       const result = await handle.completion;
       return summary(result);
     } catch (error) {
       if (error instanceof BatchTaskCompletionError) {
-        this.log.append({
+        run_log.append({
           source: BATCH_REQUEST_LOG_SOURCE,
           level: "error",
           content: t("app.log.request_failed", {
@@ -474,7 +470,7 @@ export class BatchRequestService {
       }
       throw error;
     } finally {
-      this.log.append({
+      run_log.append({
         source: BATCH_REQUEST_LOG_SOURCE,
         level: "info",
         content: t("app.log.batch_request_ended"),

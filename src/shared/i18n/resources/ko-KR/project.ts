@@ -2,6 +2,7 @@ import { en_us_project } from "../en-US/project";
 import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_project = {
+  temporary: { name: "제목 없음" },
   language: {
     short: en_us_project.language.short,
     title: "프로젝트 언어",
@@ -9,15 +10,9 @@ export const ko_kr_project = {
     target_description: "출력 텍스트 언어를 설정합니다",
   },
   create: {
-    drop_title: "클릭하거나 원본 파일 놓기",
-    ready_status: "원본 파일 {COUNT}개 선택됨",
-    unavailable: "선택한 항목에 지원되는 원본 파일이 없습니다",
     title: "프로젝트 만들기",
     loading_toast: "프로젝트 생성 중 …",
     success: "프로젝트를 만들었습니다 …",
-    agent_draft: {
-      import: "다음 경로에서 번역 가능한 내용을 찾아 적절한 형식으로 프로젝트에 추가해 주세요:",
-    },
     default_preset_loaded: "기본 프리셋을 자동으로 불러왔습니다: {NAMES} …",
     default_presets: {
       glossary: "용어집",
@@ -26,12 +21,6 @@ export const ko_kr_project = {
       post_translation_replacement: "번역 후 치환",
       translation_prompt: "번역 프롬프트",
     },
-    project_name: {
-      title: "프로젝트 이름",
-      description: "비워 두면 자동으로 생성된 이름을 사용합니다",
-      invalid: "이름에 사용할 수 없는 문자 또는 시스템 예약 이름이 있습니다",
-    },
-    action: "프로젝트 만들기",
   },
   open: {
     title: "프로젝트 열기",
@@ -42,6 +31,7 @@ export const ko_kr_project = {
       "이 파일의 대상 앱 버전은 <emphasis>v{VERSION}</emphasis>입니다. 이전 버전의 앱으로 열면 데이터가 손상될 수 있습니다. 계속 여시겠습니까 …?",
     missing_file_description: "프로젝트 파일을 사용할 수 없습니다. 목록에서 제거할까요 …?",
   },
+  rename: "프로젝트 이름 변경",
   close: {
     action: "프로젝트 닫기",
     confirm: "현재 프로젝트를 닫을까요 …?",
@@ -53,58 +43,5 @@ export const ko_kr_project = {
     created_at: "생성 시간",
     updated_at: "마지막 수정",
     progress: "번역 진행률",
-  },
-  formats: {
-    image: "이미지",
-    media: "오디오·동영상",
-    title_tooltip: "더 빠르고, 더 좋고, 더 안정적으로",
-    deprecated_tooltip: "더 이상 최선의 선택이 아닙니다. 위의 형식을 우선 사용해 주세요",
-    empty_project_hint:
-      "파일을 선택하지 않고 「{ACTION}」을 클릭한 다음, AGENT 입력란에 파일을 끌어다 놓으세요 …!",
-    generic: "범용 패키지",
-    title: "특별히 최적화된 형식",
-    txt: "일반 텍스트",
-    md: "Markdown",
-    ass: "ASS 자막",
-    ssa: "SSA 자막",
-    lrc: "LRC 자막",
-    srt: "SubRip 자막",
-    vtt: "WebVTT 자막",
-    epub: "EPUB 전자책",
-    json: "JSON 게임 텍스트",
-    mtool: "MTool에서 내보낸 게임 텍스트",
-    sextractor: "SExtractor에서 내보낸 게임 텍스트",
-    vntextpatch: "VNTextPatch에서 내보낸 게임 텍스트",
-    godot: "Godot 게임 파일",
-    action_game_maker: "ACTION GAME MAKER 게임 파일",
-    renpy: "RenPy 게임 파일",
-    tyrano: "Tyrano 게임 파일",
-    wolfrpg: "WOLFRPG 게임 파일",
-    rpgmaker_mv_mz: "RPGMAKER MV/MZ 게임 파일",
-    rpgmaker_rgss: "RPGMAKER XP/VX/VXAce 게임 파일",
-    deprecated_title: "특별히 최적화된 형식 (지원 종료 예정)",
-    any_format_notice:
-      "위 목록에 없어도 문제없어요. 다양한 이미지, 만화, 게임, 전자책, 오디오와 동영상을 지원해요 …!",
-    rpy: "RenPy 게임 텍스트",
-    xlsx: "XLSX 게임 텍스트",
-    trans_export: "Translator++에서 내보낸 게임 텍스트",
-    wolf: "WOLF 공식 번역 도구에서 내보낸 게임 텍스트",
-    trans: "Translator++ 프로젝트 파일",
-    ffx_json: "FFX Resources JSON",
-    ffx_json_desc: "FFX Resources에서 내보낸 JSON (메타데이터, 행, 해시 기반 중복 제거 포함)",
-    ffx_csv: "FFX Resources CSV",
-    ffx_csv_desc:
-      "FFX Resources에서 내보낸 CSV (key, id, name, index, lang, hash, text, divergent)",
-    ffx_xlsx: "FFX Resources XLSX",
-    ffx_xlsx_desc: "FFX Resources에서 내보낸 XLSX (시트 보호, 열 서식 포함)",
-    ffx_strings: "FFX Resources Strings",
-    ffx_strings_desc: "FFX Resources에서 내보낸 Strings 형식 (Java properties 스타일 key=value)",
-    ffx_po: "FFX Resources PO",
-    ffx_po_desc: "FFX Resources에서 내보낸 PO(gettext) 형식(원문, 번역, 항목 메타데이터 포함)",
-    plugin_title: "형식 플러그인",
-    plugin_hint: "플러그인 폴더: 앱 데이터의 plugins",
-    plugin_enabled: "사용",
-    plugin_disabled: "사용 안 함",
-    plugin_diagnostics: "로드하지 못한 플러그인",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_project>;

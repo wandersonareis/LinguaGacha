@@ -9,7 +9,6 @@ import type { AgentWorkspaceApprovalPort } from "../workspace/approval";
 export function create_agent_workspace_apply_tool(options: {
   workspace: Pick<AgentWorkspacePort, "apply_workspace">;
   approval: AgentWorkspaceApprovalPort;
-  task_token: () => string;
 }): ToolRegistration {
   return define_agent_tool({
     name: "workspace_apply",
@@ -18,13 +17,6 @@ export function create_agent_workspace_apply_tool(options: {
       "",
       "- 内容批次：条目、提示词、质量规则和工程知识。先完成检查，再按审批模式请求审批，实际变化只有工程知识时不请求审批。通过检查的记录在同一事务中提交，被拒绝的记录列入 `rejected`。事务失败时全部回滚。",
       "- 文件批次：`changes/files/` 中有任何记录时按文件批次处理，无法解析的行也算。文件批次不能包含其他变更。任一记录被拒绝时，整批都不提交。",
-      "",
-      "### 批量风险",
-      "",
-      "- 当批次把大量条目改成同一译文、占项目比例过高或触发 `mass_change` 时，即使审批模式为自动，也必须让用户明确确认后才能提交。",
-      "- 该确认不是自动审批的替代；用户拒绝时本批不写入。",
-      "- 发现范围异常时先拆分批次或修正变更清单，不要提交后依赖回滚。",
-      "",
       "",
       "### 回执",
       "",
@@ -43,7 +35,7 @@ export function create_agent_workspace_apply_tool(options: {
       "|拒绝原因|含义|",
       "|---|---|",
       "|`invalid_change`|记录不符合 system 的 `<workspace_contract>`，或文件批次混入了其他变更|",
-      "|`fp_mismatch`|对象在快照后已变化。文件批次中指工程文件清单已变化|",
+      "|`fp_mismatch`|工程对象或文件清单在快照后已变化。重新读取目标，再按当前事实准备变更|",
       "|`target_missing`|目标对象不存在|",
       "|`merge_conflict`|同批记录对同一对象重复或冲突|",
       "|`dependency_conflict`|依赖的删除未被接受|",
@@ -55,6 +47,7 @@ export function create_agent_workspace_apply_tool(options: {
       "- `destroyed` 为 `false` 时变更清单保留。内容批次重试前只保留尚未成功的记录，文件批次按拒绝原因修正后重提整批。",
       "- `directory_changes` 列出来源准备已改动的目录，出现在回执或错误的 `public_details.source_operation` 中。工程未提交时，这些目录也已经改变。",
       "- 错误码 `data.committed_sync_failed` 表示工程已提交，后续同步失败。文件批次的 `source_operation.saved_assets` 给出已保存的新增资产数。先用 `workspace_run` 核对当前工程，不直接重提原批次。",
+      "- 错误码 `runtime.busy` 表示当前工程正有其他写入或批量翻译进行，不要反复盲目重试，待空闲后再提交或告知用户。",
     ].join("\n"),
     executionMode: "sequential",
     parameters: Type.Object({}, { additionalProperties: false }),
@@ -65,7 +58,7 @@ export function create_agent_workspace_apply_tool(options: {
       // 风险判断和是否等待用户都由 AgentService 的审批端口统一决定。
       const result = await options.workspace.apply_workspace(async (request) => {
         return await options.approval.before_write(tool_call_id, request, signal);
-      }, options.task_token());
+      });
       return agent_tool_result(result);
     },
   });

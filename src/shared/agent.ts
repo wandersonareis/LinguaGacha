@@ -1,7 +1,6 @@
 import type { ModelAgentLimits } from "../domain/model-agent";
 import type { JsonRecord } from "../domain/json";
 import type { Locale } from "../domain/app-language";
-export const AGENT_INACTIVE_CHAT_ID = "inactive"; // 无工程时的快照身份。
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
 export const AGENT_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -15,7 +14,7 @@ export type AgentWorkspaceLinkResult = Readonly<{ status: "saved" | "opened" | "
 /** skill 展示描述是按应用支持语言补全的 UI 值，不参与模型能力判断。 */
 export type AgentSkillDisplayDescriptions = JsonRecord & Record<Locale, string>;
 
-/** 启动期 skill 清单只公开能力选择所需的稳定名称与 UI 描述。 */
+/** 可引用技能仅公开补全所需的稳定名称与 UI 描述。 */
 export type AgentSkillSnapshot = JsonRecord & {
   name: string;
   displayDescriptions: AgentSkillDisplayDescriptions;
@@ -54,9 +53,6 @@ export const AGENT_PENDING_WRITE_SUMMARY_FIELDS = Object.freeze([
   "prompts",
   "knowledge",
   "files",
-  "mass_change",
-  "same_dst",
-  "mass_items",
 ] as const);
 export type AgentPendingWriteSummary = Readonly<
   Record<(typeof AGENT_PENDING_WRITE_SUMMARY_FIELDS)[number], number>
@@ -64,7 +60,7 @@ export type AgentPendingWriteSummary = Readonly<
 
 /** 审批展示的样本上限；完整变更清单留在工作区，不进入事件载荷。 */
 export const AGENT_PENDING_WRITE_SAMPLE_LIMIT = 10;
-/** 单条预览文本上限，避免把 11k 行的整段译文复制进审批事件。 */
+/** 单条预览文本上限，避免把整段译文复制进审批事件。 */
 export const AGENT_PENDING_WRITE_TEXT_LIMIT = 240;
 /** 预览中列出的受影响文件上限。 */
 export const AGENT_PENDING_WRITE_FILE_LIMIT = 8;
@@ -96,9 +92,6 @@ export type AgentPendingWritePreview = Readonly<{
     risky: boolean;
   }> | null;
 }>;
-
-/** 工程快照恢复范围；translations 保留规则/知识/资产/聊天，file 替换整个 .lg。 */
-export type AgentRestoreScope = "translations" | "project" | "file";
 
 /** ask_user 的固定选项，按推荐顺序排列。 */
 export type AgentQuestionOption = JsonRecord & {
@@ -140,7 +133,7 @@ export type AgentPendingDecision = JsonRecord &
         kind: "write_approval";
         id: string;
         summary: AgentPendingWriteSummary;
-        preview: AgentPendingWritePreview | null;
+        preview?: AgentPendingWritePreview | null;
       }
   );
 
@@ -209,8 +202,8 @@ type AgentToolEntryBase = JsonRecord & {
   toolName: string;
   input: string;
   imageCount: number; // 未提交回执或无图时为 0。
-  createdAt: number;
-  endedAt: number | null; // 由已持久化工具回执的时间戳投影，运行中为 null。
+  createdAt: number; // 工具执行起点，缺少实测耗时时取回执时间戳。
+  endedAt: number | null; // 实测执行区间的终点，运行中或缺少实测耗时时为 null。
 };
 
 /** 工具终帧按顺序保留文本块原文。数组为空表示没有文本输出，块间排版由前端负责。 */
@@ -246,7 +239,7 @@ export type AgentEntry = JsonRecord &
               status: AgentEntryStatus;
               endedAt: number | null;
               averageTokensPerSecond: number | null; // 终态生成均速，运行中或没有有效统计时为空。
-              modelId: string | null; // 本轮使用的模型标识，旧历史没有该事实时为 null。
+              modelId?: string | null; // 本轮使用的模型标识，旧历史没有该事实时为 null。
             }
           | { delivery: "steer"; status: "success"; endedAt: number }
         ))
@@ -293,6 +286,7 @@ export type AgentChatSnapshot = JsonRecord & {
   usage: AgentUsageSnapshot;
   tokenSpeed: AgentTokenSpeedSnapshot;
   runOutput: AgentRunOutputSnapshot;
+  exportedRoundId: string | null; // 运行收尾后的导出轮次，开始新运行或重置时清空。
 };
 
 /** 写命令只确认后端受理到的事件边界，公开事实继续由事件同步。 */
@@ -319,6 +313,7 @@ export type AgentChatChange = JsonRecord &
     | { type: "doing"; doing: string | null }
     | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }
     | { type: "run_output"; runOutput: AgentRunOutputSnapshot }
+    | { type: "exported_round"; exportedRoundId: string | null }
     | { type: "context"; context: AgentContextSnapshot }
     | { type: "usage"; usage: AgentUsageSnapshot }
   );

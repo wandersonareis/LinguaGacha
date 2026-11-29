@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   loaded: vi.fn(),
   pick: vi.fn<() => Promise<DesktopPathPickResult>>(),
   error: vi.fn(),
-  toast: vi.fn(),
   state: {
     settings_snapshot: { project_save_mode: "MANUAL", project_fixed_path: "" },
     refresh_settings: vi.fn(),
@@ -26,14 +25,14 @@ vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
 vi.mock("@frontend/app/state/use-desktop-state", () => ({ useDesktopState: () => mocks.state }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
   push_error_toast: mocks.error,
-  push_toast: mocks.toast,
 }));
 
 let root: Root | null;
 let desktop_descriptor: PropertyDescriptor | undefined;
-/** 执行请求并记录交给公共加载流程的工程路径。 */
+/** 执行请求并记录交给公共加载流程的工程回执。 */
 const run_project_load: RunProjectLoad = async ({ request }) => {
-  mocks.loaded(await request());
+  mocks.loaded((await request()).project);
+  return null;
 };
 
 let flow: ReturnType<typeof useProjectOpenFlow>;
@@ -53,7 +52,9 @@ beforeEach(async () => {
     configurable: true,
     value: create_desktop_bridge_api_mock({ methods: { pickProjectFilePath: mocks.pick } }),
   });
-  mocks.api.mockReset().mockResolvedValue({});
+  mocks.api
+    .mockReset()
+    .mockResolvedValue({ project: { projectId: "opened", path: "E:/picked.lg" } });
   root = createRoot(document.createElement("div"));
   await act(async () =>
     root!.render(
@@ -81,22 +82,14 @@ it.each([
   expect(mocks.pick).toHaveBeenCalledWith(expected);
 });
 
-it("同帧打开只受理一次，版本确认后重新核对并完成加载", async () => {
-  const opened = Promise.withResolvers<never>();
-  mocks.api.mockReturnValueOnce(opened.promise);
-  act(() => {
-    void flow.open_project("newer.lg");
-    void flow.open_project("ignored.lg");
-  });
-  expect(mocks.api).toHaveBeenCalledTimes(1);
-  await act(async () =>
-    opened.reject(
-      new DesktopApiError({
-        code: "project.newer_app_version",
-        details: { target_app_version: "2.1.0", current_app_version: "1.0.0" },
-      }),
-    ),
+it("确认版本后按同一工程和目标版本重新打开", async () => {
+  mocks.api.mockRejectedValueOnce(
+    new DesktopApiError({
+      code: "project.newer_app_version",
+      details: { target_app_version: "2.1.0", current_app_version: "1.0.0" },
+    }),
   );
+  await act(async () => flow.open_project("newer.lg"));
   expect(flow.pending_confirmation).toMatchObject({
     path: "newer.lg",
     target_app_version: "2.1.0",
@@ -124,6 +117,9 @@ it("最近工程缺失确认移除，移除失败保留恢复入口", async () =
   expect(flow.missing_recent_project?.path).toBe("missing.lg");
   expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
   await act(async () => flow.handle_recent_project_remove("missing.lg"));
+  expect(mocks.api).toHaveBeenLastCalledWith("/api/settings/recent-projects/remove", {
+    path: "missing.lg",
+  });
   expect(mocks.state.refresh_settings).toHaveBeenCalledOnce();
   expect(flow.missing_recent_project).toBeNull();
 });
@@ -141,56 +137,30 @@ it("普通打开失败反馈错误并允许重试", async () => {
   });
 });
 
-it("主动移除最近记录后刷新设置", async () => {
-  await act(async () => flow.handle_recent_project_remove("E:/recent.lg"));
-  expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/settings/recent-projects/remove", {
-    path: "E:/recent.lg",
-  });
-  expect(mocks.state.refresh_settings).toHaveBeenCalledOnce();
-  expect(mocks.loaded).not.toHaveBeenCalled();
-  expect(mocks.error).not.toHaveBeenCalled();
-});
-
-it("打开成功将工程路径交给加载流程并反馈设置对齐", async () => {
+it("打开成功将工程回执交给加载流程", async () => {
+  const project = { projectId: "opened", path: "E:/resolved.lg" };
   mocks.api.mockResolvedValueOnce({
-    settings_alignment: {
-      settings: { mtool_optimizer_enable: true },
-      changed: { mtool_optimizer_enable: true },
-    },
+    project,
   });
   await act(async () => {
     await flow.open_project("E:/renamed.lg");
   });
-  expect(mocks.loaded).toHaveBeenCalledWith("E:/renamed.lg");
-  expect(mocks.toast).toHaveBeenCalledWith("info", expect.stringContaining("MTool 优化器"));
+  expect(mocks.loaded).toHaveBeenCalledWith(project);
 });
 
-it("文件窗口选中即加载，选择期间阻止重复打开且不请求预览", async () => {
-  const picked = Promise.withResolvers<DesktopPathPickResult>();
-  mocks.pick.mockReturnValueOnce(picked.promise);
-  act(() => {
-    void flow.open_project();
-    void flow.open_project();
-    void flow.open_project("ignored.lg", true);
+it("文件窗口选中即打开工程", async () => {
+  mocks.pick.mockResolvedValueOnce({ canceled: false, paths: ["E:/selected.lg"] });
+  await act(async () => flow.open_project());
+  expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/session/project/open", {
+    path: "E:/selected.lg",
   });
-  expect(mocks.pick).toHaveBeenCalledOnce();
-  expect(flow.is_opening_project).toBe(true);
-  expect(mocks.api).not.toHaveBeenCalled();
-  await act(async () => picked.resolve({ canceled: false, paths: ["E:/selected.lg"] }));
-  expect(mocks.api).toHaveBeenCalledWith("/api/session/project/open", { path: "E:/selected.lg" });
-  expect(mocks.api.mock.calls.map(([path]) => path)).toEqual(["/api/session/project/open"]);
-  expect(flow.is_opening_project).toBe(false);
 });
 
-it.each([
-  { canceled: true, paths: ["ignored.lg"] },
-  { canceled: false, paths: [] },
-])("取消或未选文件时结束打开意图：%j", async (result) => {
-  mocks.pick.mockResolvedValueOnce(result);
+it("取消文件窗口时结束打开意图", async () => {
+  mocks.pick.mockResolvedValueOnce({ canceled: true, paths: [] });
   await act(async () => flow.open_project());
   expect(mocks.api).not.toHaveBeenCalled();
   expect(mocks.error).not.toHaveBeenCalled();
-  expect(flow.is_opening_project).toBe(false);
 });
 
 it("文件窗口失败反馈错误，重试仍能选择并加载", async () => {
@@ -198,7 +168,6 @@ it("文件窗口失败反馈错误，重试仍能选择并加载", async () => {
   mocks.pick.mockRejectedValueOnce(error);
   await act(async () => flow.open_project());
   expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
-  expect(flow.is_opening_project).toBe(false);
   await act(async () => flow.open_project());
   expect(mocks.api).toHaveBeenCalledWith("/api/session/project/open", { path: "E:/picked.lg" });
 });

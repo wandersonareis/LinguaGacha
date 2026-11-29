@@ -12,17 +12,19 @@ import { is_json_record, type JsonRecord } from "../../domain/json";
 import { Model as ConfiguredModel } from "../../domain/model";
 import { read_model_request_snapshot } from "./llm-request";
 import { resolve_one_shot_pi_request, resolve_pi_model } from "./llm-pi";
-import { resolve_model_capability, type PiCatalogModel } from "./model-capability";
+import { resolve_model_capability } from "./model-capability";
 import { read_builtin_pi_models } from "./pi-model-catalog";
+import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
 import { build_model_request_url } from "../../domain/model-endpoint";
 
-const catalog = read_builtin_pi_models();
+const catalog = create_pi_model_index(read_builtin_pi_models());
 /** 通过内置目录验证能力解析与真实适配器的请求契约。 */
 const create_pi_request = (
   snapshot: Parameters<typeof resolve_one_shot_pi_request>[0],
   messages: Parameters<typeof resolve_one_shot_pi_request>[1],
   signal: AbortSignal,
+  on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
 ) =>
   resolve_one_shot_pi_request(
     snapshot,
@@ -37,6 +39,7 @@ const create_pi_request = (
       },
       catalog,
     ),
+    on_effective_model,
   );
 
 const TEST_USER_AGENT = "LinguaGacha/Test";
@@ -93,17 +96,20 @@ describe("pi-ai 请求适配", () => {
       model_id,
       thinking: { level: "HIGH" },
     });
-    const capability = resolve_model_capability(ConfiguredModel.from_json(configured, "fixture"), [
-      {
-        id: "gemini-2.5-flash",
-        api: "google-vertex",
-        provider: "google-vertex",
-        baseUrl: "https://aiplatform.googleapis.com/v1",
-        reasoning: true,
-        contextWindow: 1_000_000,
-        maxTokens: 65_536,
-      },
-    ]);
+    const capability = resolve_model_capability(
+      ConfiguredModel.from_json(configured, "fixture"),
+      create_pi_model_index([
+        {
+          id: "gemini-2.5-flash",
+          api: "google-vertex",
+          provider: "google-vertex",
+          baseUrl: "https://aiplatform.googleapis.com/v1",
+          reasoning: true,
+          contextWindow: 1_000_000,
+          maxTokens: 65_536,
+        },
+      ]),
+    );
     const request = resolve_one_shot_pi_request(
       read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
       [{ role: "user", content: "ping" }],
@@ -592,7 +598,10 @@ describe("pi-ai 请求适配", () => {
       [{ role: "user", content: "ping" }],
       new AbortController().signal,
       {
-        ...resolve_model_capability(ConfiguredModel.from_json(configured, "fixture"), []),
+        ...resolve_model_capability(
+          ConfiguredModel.from_json(configured, "fixture"),
+          create_pi_model_index([]),
+        ),
         compat: { supportsStrictMode: false },
       },
     );
@@ -620,6 +629,57 @@ describe("pi-ai 请求适配", () => {
     expect(payload).toHaveProperty("reasoning.effort", "none");
     expect(payload).not.toHaveProperty("reasoning.summary");
     expect(payload).not.toHaveProperty("include");
+  });
+
+  it.each([
+    { configured: "DEFAULT", override: {}, expected: "DEFAULT" },
+    { configured: "OFF", override: {}, expected: "OFF" },
+    {
+      configured: "HIGH",
+      override: { reasoning: { effort: "low" }, model: "effective-id" },
+      expected: "LOW",
+    },
+    { configured: "HIGH", override: { reasoning: { max_tokens: 1000 } }, expected: "CUSTOM" },
+  ] as const)(
+    "接入点报告 Responses 最终载荷的思考等级 $expected",
+    async ({ configured, override, expected }) => {
+      const report = vi.fn();
+      const request = resolve_request(
+        {
+          api_format: "OpenAIResponses",
+          model_id: "gpt-5.5",
+          thinking: { level: configured },
+          request: { extra_body_custom_enable: true, extra_body: override },
+        },
+        report,
+      );
+      const payload = await capture_payload(request);
+      expect(report).toHaveBeenCalledExactlyOnceWith({
+        model_id: payload["model"],
+        thinking_level: expected,
+      });
+    },
+  );
+
+  it("接入点可以从 Anthropic 自动生成的预算识别实际选用的档位", async () => {
+    const report = vi.fn();
+    const request = resolve_request(
+      {
+        api_format: "Anthropic",
+        model_id: "claude-sonnet-4-5",
+        thinking: { level: "LOW" },
+      },
+      report,
+    );
+    const payload = await capture_payload(request);
+    expect(payload["thinking"]).toMatchObject({
+      type: "enabled",
+      budget_tokens: expect.any(Number),
+    });
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      model_id: "claude-sonnet-4-5",
+      thinking_level: "LOW",
+    });
   });
 
   it("GPT Responses 的可用等级启用 Pi reasoning 连续性", async () => {
@@ -878,7 +938,7 @@ describe("真实适配器的产品参数", () => {
       read_model_request_snapshot(configured.to_json(), TEST_REQUEST_IDENTITY),
       [{ role: "user", content: "Hello" }],
       new AbortController().signal,
-      resolve_model_capability(configured, []),
+      resolve_model_capability(configured, create_pi_model_index([])),
     );
     const payload = await capture_payload(request);
     expect(payload.service_tier).toBe("priority");
@@ -898,7 +958,7 @@ describe("真实适配器的产品参数", () => {
       "test",
     );
     const capability = {
-      ...resolve_model_capability(configured, []),
+      ...resolve_model_capability(configured, create_pi_model_index([])),
       reasoning: true,
       available_thinking_levels: ["DEFAULT", "OFF", "HIGH"] as const,
       compat,
@@ -956,7 +1016,7 @@ describe("真实适配器的产品参数", () => {
         read_model_request_snapshot(configured.to_json(), TEST_REQUEST_IDENTITY),
         [{ role: "user", content: "Hello" }],
         new AbortController().signal,
-        resolve_model_capability(configured, records),
+        resolve_model_capability(configured, create_pi_model_index(records)),
       );
       const payload = await capture_payload(request);
       if (api_url.includes("nvidia.com")) expect(payload).not.toHaveProperty("reasoning");
@@ -999,7 +1059,10 @@ describe.each(["OpenAIResponses", "Anthropic"] as const)("%s 会话内 effort", 
       read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
       [{ role: "user", content: "继续" }],
       new AbortController().signal,
-      resolve_model_capability(ConfiguredModel.from_json(configured, "test"), [record]),
+      resolve_model_capability(
+        ConfiguredModel.from_json(configured, "test"),
+        create_pi_model_index([record]),
+      ),
     );
     const payload = await capture_payload(
       request,
@@ -1123,7 +1186,10 @@ describe("统一多模态请求", () => {
 });
 
 /** 使用统一模型夹具生成可直接交给 Pi adapter 的 OneShot 请求。 */
-function resolve_request(overrides: JsonRecord): ResolvedRequest {
+function resolve_request(
+  overrides: JsonRecord,
+  on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
+): ResolvedRequest {
   const snapshot = read_model_request_snapshot(create_model(overrides), TEST_REQUEST_IDENTITY);
   return create_pi_request(
     snapshot,
@@ -1132,6 +1198,7 @@ function resolve_request(overrides: JsonRecord): ResolvedRequest {
       { role: "user", content: " こんにちは " },
     ],
     new AbortController().signal,
+    on_effective_model,
   );
 }
 

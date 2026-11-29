@@ -46,6 +46,7 @@ export const zh_cn_app = {
     cancel: "取消",
     confirm: "确认",
     close: "关闭",
+    open: "打开",
     create: "新增",
     delete: "删除",
     edit: "编辑",
@@ -64,6 +65,7 @@ export const zh_cn_app = {
     select_folder: "选择文件夹",
   },
   feedback: {
+    invalid_file_name: "文件名中包含非法的字符 …",
     activate_link: "处理链接失败 …",
     load_failed: "加载失败 …",
     refresh_failed: "刷新失败 …",
@@ -88,18 +90,49 @@ export const zh_cn_app = {
     import_success: "数据已导入",
     no_valid_data: "没有有效数据",
     update_failed: "更新失败 …",
-    project_settings_aligned: "已按当前设置更新工程设置",
+    project_settings_saved: "已保存工程设置",
   },
   error_boundary: {
     eyebrow: "Renderer Runtime",
     title: "页面运行时发生异常",
     description: "当前窗口已切换到保护视图，异常详情已经写入日志 …",
   },
-  project_settings_alignment: {
-    field: {
-      mtool_optimizer_enable: "MTool 优化器",
-      skip_duplicate_source_text_enable: "跳过重复原文",
+  project_prefilter: {
+    mtool_optimizer_enable: {
+      title: "MTool 优化器",
+      description:
+        "翻译 MTool 文本时，<emphasis>至多可减少 40% 的翻译时间与 Token 消耗</emphasis>\n默认启用",
     },
+    skip_duplicate_source_text_enable: {
+      title: "跳过重复原文",
+      description:
+        "整个项目中文本相同的条目只翻译一次，<emphasis>重复项会复用已翻译的译文</emphasis>\n默认启用",
+    },
+  },
+  project_storage: {
+    title: "工程存储",
+    description: "设置当前工程的译文与备份位置；留空表示沿用应用默认。",
+    mode: {
+      title: "译文保存位置",
+      description: "工程设置优先于应用默认。",
+      inherit: "沿用应用默认",
+      project: "工程文件同目录",
+      fixed: "固定目录",
+      manual: "每次手动选择",
+    },
+    fixed_path: {
+      title: "固定目录",
+      description: "固定模式下存放译文的目录。",
+      unset: "尚未选择目录",
+    },
+    backup_directory: {
+      title: "备份目录",
+      description: "工程备份写入该目录；留空时使用默认备份目录。",
+      unset: "使用默认备份目录",
+    },
+    action: { choose: "选择目录" },
+    reset: "恢复默认",
+    saved: "工程存储设置已保存",
   },
   close_confirm: {
     description: "是否确认退出应用 …?",
@@ -113,11 +146,12 @@ export const zh_cn_app = {
     launching: "处理中 …",
   },
   drop: {
+    release: "松手即生效",
+    project_only: "侧栏仅支持拖入 .lg 工程文件",
     select_multiple_unavailable: "一次只能拖拽一个文件或文件夹",
     select_unavailable: "当前无法读取拖拽文件的本地路径，请换用点击选择 …",
     multiple_unavailable: "一次只能拖拽一个文件",
     unavailable: "当前无法读取拖拽文件的本地路径，请换用点击导入 …",
-    import_here: "松手即可导入规则文件",
   },
   toggle: {
     option: {
@@ -161,9 +195,23 @@ export const zh_cn_app = {
     ID: "印尼文",
     VI: "越南文",
   } satisfies Record<LanguageCode, string>,
+  workspace: {
+    projects: "工程",
+    projects_empty: "暂无工程",
+    skills: "技能",
+    workbench: "工作台",
+    quality: "翻译质量",
+    more: "更多",
+    close_chat: "关闭对话",
+    close_chat_confirm: "是否确认关闭对话 …?",
+    reveal_path: "打开文件目录",
+    remove_recent: "从列表移除",
+    remove_confirm: "是否确认关闭工程并从最近列表移除 …?",
+    close_busy: "工程有任务正在收尾或运行",
+    files: "文件",
+  },
   navigation_action: {
-    expand_sidebar: "展开导航栏",
-    collapse_sidebar: "折叠导航栏",
+    resize_sidebar: "调整侧栏宽度",
     appearance: "变换自如",
     font: "字体",
     font_size: "字体大小",
@@ -188,8 +236,8 @@ export const zh_cn_app = {
     update_available_tooltip: "打开更新确认框",
   },
   agent_input: {
+    import_sources: "请先从以下路径中识别可翻译内容并以合适的形式添加到工程中：",
     steps_intro: "按顺序执行步骤：",
-    steps_intro_after_instruction: "然后按顺序执行步骤：",
     path_placeholder: "[在此输入文件路径或者将文件拖到这里]",
     steps: {
       glossary: "提取术语",
@@ -202,7 +250,7 @@ export const zh_cn_app = {
     action: "导出翻译成果",
     confirmation: {
       agent_description: "工程包含需要 AGENT 写回的资产，直接导出将跳过这些资产 …",
-      description: "是否导出当前可用的翻译成果？",
+      description: "是否确认导出当前可用的翻译成果 …?",
       checking: "正在检查工程文件和校对警告 …",
       check_failed: "检查工程文件或校对警告失败，请重新检查或由 AGENT 处理 …",
       warning_description:
@@ -257,6 +305,10 @@ export const zh_cn_app = {
   },
   log: {
     app_version: "LinguaGacha v{VERSION} …",
+    package_source: {
+      official: "根据网络检测结果，npm 和 uv 使用官方源 …",
+      mirror: "根据网络检测结果，npm 和 uv 使用中国镜像源 …",
+    },
     default_preset_loaded: "已自动加载默认预设：{NAMES} …",
     system_closed_dropped: "日志系统已关闭，丢弃新日志：{MESSAGE}",
     provider: "供应商",
@@ -276,8 +328,7 @@ export const zh_cn_app = {
     request_failed: "请求失败：{ERROR} …",
     request_key_failed: "请求失败 - Key {KEY}：{ERROR}",
     request_timeout: "网络请求超时",
-    request_retry_exhausted: "连续 {COUNT} 次请求无响应，任务已结束 …",
-    agent_retry: "Agent 请求出现临时错误，正在重试（{ATTEMPT}/{LIMIT}）…",
+    request_retry_exhausted: "连续 {COUNT} 次重试未取得网络响应，已终止请求",
     batch_translation_ended: "批量翻译任务已结束 …",
     batch_request_ended: "批量请求任务已结束 …",
     api_test_key: "正在测试密钥：",

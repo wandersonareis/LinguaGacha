@@ -2,36 +2,32 @@ import { is_preparation_path, GameSourceConflictError } from "./source-file-path
 import { GAME_ASSET_EXTENSIONS } from "../../shared/project/project-asset-paths";
 import path from "node:path";
 import type { NativeFs } from "../../native/native-fs";
-import {
-  BUILTIN_FORMAT_CATALOG,
-  type FormatCatalogEntry,
-} from "../../shared/project-source-formats";
+import type { ItemFileType } from "../../domain/item";
 import type { ProjectSourceFileEntry } from "./file-format-types";
 import { GAME_ENGINES, type GameSource } from "./shared/game/engines";
 
 export type SourceIdentity =
-  | Readonly<{ kind: "file"; format: string | undefined }>
+  | Readonly<{ kind: "file" }>
   | GameSource
   | Readonly<{ kind: "failure"; error: unknown }>;
 export type DiscoveredSource = ProjectSourceFileEntry & Readonly<{ source: SourceIdentity }>;
-/** 目录发现只消费独占扩展名；内容识别格式由解析阶段决定实际处理器。 */
-type SourceFormatEntry = Pick<
-  FormatCatalogEntry,
-  "id" | "extension" | "extensions" | "detection" | "source_kind"
->;
-const DEFAULT_FILE_FORMATS: readonly SourceFormatEntry[] = BUILTIN_FORMAT_CATALOG.filter(
-  (format) => format.source_kind === "file",
-);
 
-/** 同一扩展名只允许一个非内容识别格式；插件目录已在装配前检查冲突。 */
-function build_format_map(formats: readonly SourceFormatEntry[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const format of formats) {
-    if (format.detection === "content") continue;
-    for (const extension of format.extensions) map.set(extension, format.id);
-  }
-  return map;
-}
+/** 目录发现和原稿解析共用扩展名。JSON 的具体格式由内容决定。 */
+export const SOURCE_FILE_TYPES: ReadonlyMap<string, ItemFileType | null> = new Map([
+  [".txt", "TXT"],
+  [".md", "MD_V2"],
+  [".ass", "ASS"],
+  [".ssa", "ASS"],
+  [".srt", "SRT"],
+  [".vtt", "VTT"],
+  [".lrc", "LRC"],
+  [".epub", "EPUB"],
+  [".rpy", "RENPY_RPY"],
+  [".generic", "GENERIC"],
+  [".media", "MEDIA"],
+  [".image", "IMAGE"],
+  [".json", null],
+]);
 
 /** 显式选择检查候选祖先，递归扫描只检查当前目录，按保留名称停止下探。 */
 function find_managed_directory(
@@ -61,7 +57,6 @@ export async function discover_source(
   source_path: string,
   fs: NativeFs,
   signal?: AbortSignal,
-  formats: readonly SourceFormatEntry[] = DEFAULT_FILE_FORMATS,
 ): Promise<DiscoveredSource> {
   try {
     const managed = find_managed_directory(source_path, fs, signal, true);
@@ -75,15 +70,14 @@ export async function discover_source(
       source: { kind: "failure", error },
     };
   }
-  return read_source(source_path, fs, signal, build_format_map(formats));
+  return read_source(source_path, fs, signal);
 }
 
 /** 仅来源编排边界归集失败；取消和相互冲突的游戏入口终止整批。 */
 async function read_source(
   source_path: string,
   fs: NativeFs,
-  signal: AbortSignal | undefined,
-  formats: ReadonlyMap<string, string>,
+  signal?: AbortSignal,
 ): Promise<DiscoveredSource> {
   const rel_path = path.basename(source_path); // 识别失败时保留真实来源名称。
   try {
@@ -103,7 +97,7 @@ async function read_source(
     return {
       source_path,
       rel_path,
-      source: { kind: "file", format: formats.get(path.extname(source_path).toLowerCase()) },
+      source: { kind: "file" },
     };
   } catch (error) {
     signal?.throwIfAborted();
@@ -132,11 +126,14 @@ export async function discover_sources(
   source_paths: readonly string[],
   fs: NativeFs,
   signal?: AbortSignal,
-  formats: readonly SourceFormatEntry[] = DEFAULT_FILE_FORMATS,
+  plugin_extensions: readonly string[] = [],
 ): Promise<DiscoveredSource[]> {
   const entries: DiscoveredSource[] = [],
     visited = new Set<string>();
-  const format_map = build_format_map(formats);
+  const allowed_extensions = new Set([
+    ...SOURCE_FILE_TYPES.keys(),
+    ...plugin_extensions.map((extension) => extension.toLowerCase()),
+  ]);
   /** 每个物理来源只探测一次，普通目录按稳定顺序展开。 */
   async function visit(source_path: string, source_root: string): Promise<void> {
     signal?.throwIfAborted();
@@ -159,7 +156,7 @@ export async function discover_sources(
     const key = fs.to_identity_path(source_path);
     if (visited.has(key)) return;
     visited.add(key);
-    const entry = await read_source(source_path, fs, signal, format_map);
+    const entry = await read_source(source_path, fs, signal);
     try {
       const directory = fs.exists(source_path) && fs.stat(source_path).isDirectory();
       // 坏 EXE 所在的普通容器目录仍展开兄弟来源；有游戏标志的坏目录整体报告失败。
@@ -177,7 +174,7 @@ export async function discover_sources(
         return;
       }
       if (entry.source.kind === "file") {
-        if (!entry.source.format) return;
+        if (!allowed_extensions.has(path.extname(source_path).toLowerCase())) return;
         entry.rel_path = fs.stat(source_root).isDirectory()
           ? path.relative(path.dirname(source_root), source_path)
           : path.basename(source_path);

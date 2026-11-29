@@ -1,6 +1,6 @@
 ---
 name: tyrano
-description: 翻译、审校、分析、修改 Tyrano（TyranoScript、TyranoBuilder）游戏前必须加载。
+description: 翻译、审校、分析、修改 Tyrano（TyranoScript、TyranoBuilder）游戏前必须加载
 ---
 
 内置解析器识别 TyranoScript 游戏，每个游戏导入为一个工程资产。本技能提供 TyranoScript 在各阶段的方法。
@@ -114,8 +114,6 @@ description: 翻译、审校、分析、修改 Tyrano（TyranoScript、TyranoBui
 - 可见文本补漏和依赖协调依据静态代码调查，无法证明没有遗漏。建议用户在游戏中抽查，并用截图定位遗漏。
 
 # 字体
-
-本引擎在百宝箱「修改游戏字体」的支持范围内。修改字体前用 `ask_user` 建议用户改用百宝箱。用户接受时结束本次修改。
 
 - 新增字体文件和声明 `@font-face` 的样式表，在主样式表 `tyrano/tyrano.css` 开头 `@import` 该样式表。
 - 主样式表开头有 BOM 时，`@import` 放在 BOM 之后。
