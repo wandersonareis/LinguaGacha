@@ -64,7 +64,7 @@ import { QualityStatisticsService } from "../quality/quality-statistics-service"
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
 import type { BackendWorkerExecution } from "../worker/worker-execution";
 import type { JsonRecord } from "../../domain/json";
-import { PROJECT_CHANGE_EVENT_TOPIC } from "../../shared/project-event";
+import { is_same_section_revisions, PROJECT_CHANGE_EVENT_TOPIC } from "../../shared/project-event";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "../../shared/model-catalog";
 import {
   RUNTIME_ACTIVITY_EVENT_TOPIC,
@@ -75,6 +75,7 @@ const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
+  fontsDirectory: string;
 
   paths: AppPathService; // 启动阶段解析出的应用根与数据根权威
   metadata: AppMetadataService; // 只读应用版本和 User-Agent，不参与运行态写入
@@ -115,7 +116,7 @@ type ProjectAgentLifecycle = {
 export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecycle> = {
   id: string;
   path: string;
-  readonly temporary: boolean; // 未转正工程不进入最近记录，关闭时删除文件与工作区。
+  readonly temporary_baseline: ProjectDataSnapshot["section_revisions"] | undefined; // 仅未命名工程保留创建修订。
   log: LogWriter;
   lock: ProjectFileLock; // 打开周期内跨实例独占同一 .lg。
   gate: ProjectOperationGate;
@@ -278,40 +279,68 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.runtime = { getSnapshot: () => ({ runtime: this.read_runtime() }) };
   }
 
-  /** 复用同一磁盘工程，只有首次打开才迁移并安装运行态。 */
+  /** 同路径复用已打开工程，目标就绪后在同一次生命周期操作内回收未命名工程。 */
   public async open_project(body: JsonRecord): Promise<JsonRecord> {
     return this.globalGate.run_lifecycle(async () => {
       if (typeof body.path !== "string" || body.path.trim() === "")
         throw new AppError("request.validation_failed", { public_details: { field: "path" } });
+      const discard_id = body.discard_temporary_project_id;
+      if (discard_id !== undefined && typeof discard_id !== "string")
+        throw new AppError("request.validation_failed", {
+          public_details: { field: "discard_temporary_project_id" },
+        });
       if (!default_native_fs.exists(body.path))
         throw new AppError("project.not_found", {
           public_details: { filename: path.basename(body.path) },
         });
       const project_path = default_native_fs.real_path(body.path);
-      const opened = this.projects.find(project_path);
-      if (opened !== undefined) {
-        await opened.cache.recover();
-        return this.project_snapshot(opened);
-      }
-      // 用户确认升级时先留保护点；备份失败只告警，不阻断打开。
-      if (body.confirmed_target_app_version !== undefined) {
-        try {
-          await this.projectBackups.create(project_path, "before-project-migration", {
-            protected: true,
-          });
-        } catch (error) {
-          this.logManager
-            .scope({ project_path })
-            .warning("Project backup before migration failed.", { error });
+      let project = this.projects.find(project_path);
+      if (project === undefined) {
+        // 用户确认升级时先留保护点；备份失败只告警，不阻断打开。
+        if (body.confirmed_target_app_version !== undefined) {
+          try {
+            await this.projectBackups.create(project_path, "before-project-migration", {
+              protected: true,
+            });
+          } catch (error) {
+            this.logManager
+              .scope({ project_path })
+              .warning("Project backup before migration failed.", { error });
+          }
         }
+        const snapshot = await this.lifecycle.load_project(
+          project_path,
+          body.confirmed_target_app_version,
+        );
+        project = await this.install_project(project_path, snapshot);
+      } else {
+        await project.cache.recover();
       }
-      const snapshot = await this.lifecycle.load_project(
-        project_path,
-        body.confirmed_target_app_version,
-      );
-      const project = await this.install_project(project_path, snapshot);
-      return this.project_snapshot(project);
+      const result = this.project_snapshot(project); // 目标工程的回执就绪后才能回收旧工程。
+      await this.discard_untouched_temporary(discard_id, project.id);
+      return result;
     });
+  }
+
+  /** 复用关闭流程。回收失败时记录日志，目标工程仍可使用。 */
+  private async discard_untouched_temporary(
+    id: string | undefined,
+    opened_id: string,
+  ): Promise<void> {
+    if (id === undefined || id === opened_id) return; // 按路径重开未命名工程时保留它。
+    const project = this.projects.get(id);
+    if (project?.temporary_baseline === undefined || project.gate.busy) return;
+    try {
+      const revisions = project.cache.readSectionRevisions();
+      if (!is_same_section_revisions(revisions, project.temporary_baseline)) return;
+      await this.dispose_project(project, { discard_temporary: true });
+    } catch (error) {
+      this.logManager.warning("未命名工程自动回收失败。", {
+        source: "temporary_project_cleanup",
+        scope: { project_path: project.path },
+        error,
+      });
+    }
   }
 
   /** 创建提交和运行态安装共用同一生命周期闸。 */
@@ -336,7 +365,9 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /** 全局只保留一个未命名工程；重复入口直接复用当前打开周期。 */
   public async create_temporary_project(body: JsonRecord): Promise<JsonRecord> {
     return this.globalGate.run_lifecycle(async (signal) => {
-      const existing = [...this.projects.values()].find((project) => project.temporary);
+      const existing = this.projects
+        .values()
+        .find((project) => project.temporary_baseline !== undefined);
       if (existing !== undefined) return this.project_snapshot(existing);
       const directory = this.options.paths.get_temp_dir();
       const created = await this.lifecycle.create_project_commit(
@@ -350,8 +381,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       const project = await this.install_project(
         default_native_fs.real_path(created.path),
         created.snapshot,
-        undefined,
-        true,
+        { temporary_baseline: created.snapshot.section_revisions },
       );
       return this.project_snapshot(project);
     });
@@ -369,7 +399,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       project: {
         projectId: project.id,
         path: project.path,
-        temporary: project.temporary,
+        temporary: project.temporary_baseline !== undefined,
         loaded: true,
         name: path.basename(project.path),
         file_count: project.cache.files.size(),
@@ -527,7 +557,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         : undefined;
       let recent_path: string;
       if (project !== undefined) {
-        if (project.temporary) throw new AppError("request.validation_failed");
+        if (project.temporary_baseline !== undefined)
+          throw new AppError("request.validation_failed");
         if (project.gate.busy) throw new AppError("runtime.busy");
         recent_path = project.path;
       } else {
@@ -570,7 +601,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         typeof requested_path !== "string" ||
         requested_path.trim() === "" ||
         typeof allow_conflict_suffix !== "boolean" ||
-        !project.temporary ||
+        project.temporary_baseline === undefined ||
         path.extname(requested_path).toLowerCase() !== PROJECT_FILE_EXTENSION
       ) {
         throw new AppError("request.validation_failed");
@@ -616,7 +647,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       }
 
       try {
-        const saved = await this.reopen_relocated_project(project, next_path, false);
+        const saved = await this.reopen_relocated_project(project, next_path);
         return { ...settings_snapshot, ...this.project_snapshot(saved) };
       } catch (cause) {
         throw new AppError("data.committed_sync_failed", {
@@ -674,8 +705,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     }
 
     try {
-      if (project !== undefined)
-        return await this.reopen_relocated_project(project, next_path, false);
+      if (project !== undefined) return await this.reopen_relocated_project(project, next_path);
     } catch (cause) {
       throw new AppError("data.committed_sync_failed", {
         cause,
@@ -693,7 +723,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   ): Promise<never> {
     if (project !== undefined) {
       try {
-        await this.reopen_relocated_project(project, project.path, project.temporary);
+        // 转正失败沿用创建基线，否则转正前的写入会被误判为未使用。
+        await this.reopen_relocated_project(project, project.path, project.temporary_baseline);
       } catch (cleanup) {
         throw new AggregateError([error, cleanup], "Project move and reopen failed.", {
           cause: error,
@@ -707,25 +738,28 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   private async reopen_relocated_project(
     previous: OpenProject<Agent>,
     project_path: string,
-    temporary: boolean,
+    temporary_baseline?: OpenProject["temporary_baseline"],
   ): Promise<OpenProject<Agent>> {
     const snapshot = await this.options.database.read(project_path, (reader) =>
       new ProjectDataReader(reader).read_snapshot(project_path),
     );
-    return this.install_project(
-      project_path,
-      snapshot,
-      previous.gate.get_snapshot().lastAgentRoundStartedAt,
-      temporary,
-    );
+    return this.install_project(project_path, snapshot, {
+      last_agent_round_started_at: previous.gate.get_snapshot().lastAgentRoundStartedAt,
+      temporary_baseline,
+    });
   }
 
   /** 先取得跨实例独占，再装配工程服务；装配失败时释放尚未接管的锁。 */
   private async install_project(
     project_path: string,
     snapshot: ProjectDataSnapshot,
-    last_agent_round_started_at?: number,
-    temporary = false,
+    {
+      last_agent_round_started_at,
+      temporary_baseline,
+    }: {
+      last_agent_round_started_at?: number | undefined;
+      temporary_baseline?: OpenProject["temporary_baseline"];
+    } = {},
   ): Promise<OpenProject<Agent>> {
     const lock = await ProjectFileLock.acquire(project_path, {
       data_root: this.options.paths.get_user_data_root_dir(),
@@ -740,7 +774,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         snapshot,
         lock,
         last_agent_round_started_at,
-        temporary,
+        temporary_baseline,
       );
     } catch (error) {
       // 装配失败不进入打开周期，锁不能留到进程退出。
@@ -755,7 +789,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     snapshot: ProjectDataSnapshot,
     lock: ProjectFileLock,
     last_agent_round_started_at?: number,
-    temporary = false,
+    temporary_baseline?: OpenProject["temporary_baseline"],
   ): Promise<OpenProject<Agent>> {
     const id = randomUUID();
     const project_log = this.logManager.scope({ project_path });
@@ -778,7 +812,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         this.publish_event(PROJECT_CHANGE_EVENT_TOPIC, event as unknown as JsonRecord);
         return event;
       },
-      cache,
     );
     const tasks = new BatchTaskRuntime(project_path, gate);
     const runner = new BatchTranslationRunner({
@@ -801,7 +834,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     const project: OpenProject<Agent> = {
       id,
       path: project_path,
-      temporary,
+      temporary_baseline,
       log: project_log,
       lock,
       gate,
@@ -848,6 +881,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         database,
         settings,
         project_path,
+        this.options.fontsDirectory,
         openOutputFolder,
         project_log,
         undefined,
@@ -916,11 +950,10 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     project: OpenProject<Agent>,
     options: { discard_temporary?: boolean } = {},
   ): Promise<void> {
+    const discard = options.discard_temporary && project.temporary_baseline !== undefined;
     await project.gate.stop_project_writes();
     const results = await Promise.allSettled([
-      project.agent?.dispose(
-        options.discard_temporary && project.temporary ? { remove_workspace: true } : undefined,
-      ),
+      project.agent?.dispose(discard ? { remove_workspace: true } : undefined),
       project.batchTasks.dispose(),
     ]);
     project.unsubscribe();
@@ -935,7 +968,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.projects.remove(project);
       this.publish_runtime();
     }
-    if (options.discard_temporary && project.temporary) {
+    if (discard) {
       try {
         await this.options.database.remove_project_file(project.path);
       } catch (error) {

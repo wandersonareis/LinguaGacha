@@ -2,7 +2,7 @@ import { ProofreadingDetailLayout } from "./proofreading-detail-layout";
 import { type JSX, useEffect, useRef } from "react";
 import { BookOpenText, Braces, Eraser, ListChecks, RefreshCcw } from "lucide-react";
 
-import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item";
+import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item-kinds";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
 import {
@@ -395,13 +395,6 @@ export function ProofreadingEditDialog(props: ProofreadingEditDialogProps): JSX.
   return (
     <AppPageDialog
       open={open}
-      title={t(
-        view.kind === "context"
-          ? "proofreading_page.action.view_context"
-          : view.kind === "raw-data"
-            ? "proofreading_page.action.raw_data"
-            : "app.action.edit",
-      )}
       size="viewport"
       dismissBehavior={viewer_open ? "default" : "escape-only"}
       submitting={pending}

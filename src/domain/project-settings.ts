@@ -25,10 +25,7 @@ export const DEFAULT_PROJECT_LANGUAGE_SETTINGS: ProjectLanguageSettings = Object
   target_language: "ZH",
 });
 
-export const PROJECT_PREFILTER_SETTING_KEYS = [
-  "mtool_optimizer_enable",
-  "skip_duplicate_source_text_enable",
-] as const;
+export const PROJECT_PREFILTER_SETTING_KEYS = ["mtool_optimizer_enable"] as const;
 export type ProjectPrefilterSettingKey = (typeof PROJECT_PREFILTER_SETTING_KEYS)[number];
 export type ProjectPrefilterSettings = Readonly<Record<ProjectPrefilterSettingKey, boolean>>;
 
@@ -53,7 +50,6 @@ export type ProjectSettings = ProjectLanguageSettings &
 export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = Object.freeze({
   ...DEFAULT_PROJECT_LANGUAGE_SETTINGS,
   mtool_optimizer_enable: true,
-  skip_duplicate_source_text_enable: true,
   translation_save_mode: null,
   translation_fixed_path: "",
   project_backup_directory: "",
@@ -85,13 +81,6 @@ export function read_project_settings(meta: unknown): ProjectSettings {
       read_json_boolean(
         prefilter_config["mtool_optimizer_enable"],
         DEFAULT_PROJECT_SETTINGS.mtool_optimizer_enable,
-      ),
-    ),
-    skip_duplicate_source_text_enable: read_json_boolean(
-      record["skip_duplicate_source_text_enable"],
-      read_json_boolean(
-        prefilter_config["skip_duplicate_source_text_enable"],
-        DEFAULT_PROJECT_SETTINGS.skip_duplicate_source_text_enable,
       ),
     ),
     translation_save_mode: is_translation_save_mode(record["translation_save_mode"])

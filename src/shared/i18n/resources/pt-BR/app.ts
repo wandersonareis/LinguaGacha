@@ -42,6 +42,8 @@ export const pt_br_app = {
     },
   },
   action: {
+    quit: "Sair",
+    minimize: "Minimizar",
     next: "Próximo",
     move_to_top: "Mover para o topo",
     move_to_bottom: "Mover para o final",
@@ -106,11 +108,6 @@ export const pt_br_app = {
       title: "Otimizador MTool",
       description:
         "Para textos do MTool, <emphasis>reduz o tempo de tradução e os tokens em até 40%</emphasis>.\nAtivado por padrão.",
-    },
-    skip_duplicate_source_text_enable: {
-      title: "Ignorar duplicados",
-      description:
-        "Entradas com texto idêntico em todo o projeto compartilham <emphasis>uma única tradução</emphasis>.\nAtivado por padrão.",
     },
   },
   project_storage: {

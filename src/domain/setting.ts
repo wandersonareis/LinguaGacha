@@ -1,7 +1,13 @@
-import { Type, type Static } from "typebox";
-import { Check } from "typebox/value";
-import { read_json_boolean, type JsonRecord, type JsonValue } from "./json";
-import { normalize_app_language, APP_LANGUAGE_DEFINITIONS, type AppLanguage } from "./app-language";
+import {
+  is_json_record,
+  read_json_boolean,
+  read_json_integer,
+  read_json_number,
+  read_json_record,
+  type JsonRecord,
+  type JsonValue,
+} from "./json";
+import { normalize_app_language, type AppLanguage } from "./app-language";
 import { normalize_model_selection } from "./model";
 import { normalize_agent_skill_settings } from "./agent-skill-settings";
 
@@ -36,53 +42,18 @@ export function is_translation_save_mode(value: unknown): value is TranslationSa
 /** 应用级工程写入审批偏好，跨对话、工程和应用重启保留。 */
 export const AGENT_APPROVAL_MODES = ["manual", "auto"] as const;
 export type AgentApprovalMode = (typeof AGENT_APPROVAL_MODES)[number];
-export const RECENT_PROJECT_SETTING_SCHEMA = Type.Object({
-  path: Type.String(), // 最近工程路径。
-  name: Type.String(), // 从路径生成的完整文件名，包含扩展名。
-  updated_at: Type.String(), // 最近工程访问时间文本。
-});
-export type RecentProjectSetting = Static<typeof RECENT_PROJECT_SETTING_SCHEMA>;
-export const SETTING_SNAPSHOT_SCHEMA = Type.Object(
-  {
-    agent_approval_mode: Type.Enum(AGENT_APPROVAL_MODES), // Agent 工程写入的审批方式。
-    app_language: Type.Enum(APP_LANGUAGE_DEFINITIONS.map(({ code }) => code)), // 界面与日志文案的应用语言。
-    project_save_mode: Type.Enum(PROJECT_SAVE_MODES), // 新建工程的保存位置策略。
-    project_fixed_path: Type.String(), // 固定保存模式使用的工程目录。
-    translation_save_mode: Type.Enum(TRANSLATION_SAVE_MODES), // GUI 翻译成果导出的保存位置策略。
-    translation_fixed_path: Type.String(), // 译文固定模式使用的输出父目录。
-    output_folder_open_on_finish: Type.Boolean(), // 翻译成果导出成功后是否打开输出目录。
-    request_timeout: Type.Number(), // 等待模型回复的超时时间，单位为秒。
-    preceding_lines_threshold: Type.Integer({
-      minimum: CONTEXT_LINES_THRESHOLD_MIN,
-      maximum: CONTEXT_LINES_THRESHOLD_MAX,
-    }), // 参考前文按文本条目计数。
-    following_lines_threshold: Type.Integer({
-      minimum: CONTEXT_LINES_THRESHOLD_MIN,
-      maximum: CONTEXT_LINES_THRESHOLD_MAX,
-    }), // 参考后文按文本条目计数。
-    prompt_enhancement_enable: Type.Boolean(), // 翻译提示词增强开关。
-    glossary_default_preset: Type.String(), // 术语表默认预设标识。
-    text_preserve_default_preset: Type.String(), // 文本保护默认预设标识。
-    pre_translation_replacement_default_preset: Type.String(), // 翻译前替换默认预设标识。
-    post_translation_replacement_default_preset: Type.String(), // 翻译后替换默认预设标识。
-    translation_custom_prompt_default_preset: Type.String(), // 自定义翻译提示词默认预设标识。
-    recent_projects: Type.Array(RECENT_PROJECT_SETTING_SCHEMA), // 最近访问的工程列表。
-  },
-  { additionalProperties: false },
-);
-export type SettingSnapshot = Static<typeof SETTING_SNAPSHOT_SCHEMA>;
-
-export const SETTING_KEYS = Object.keys(
-  SETTING_SNAPSHOT_SCHEMA.properties,
-) as (keyof SettingSnapshot)[];
 type SettingKey = keyof SettingSnapshot;
 
-export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
-  agent_approval_mode: "manual",
-  app_language: "ZH",
-  project_save_mode: "MANUAL",
+/** 最近工程的展示名从路径生成，时间保留落盘文本。 */
+export type RecentProjectSetting = { path: string; name: string; updated_at: string };
+
+/** 快照的字段和缺省值共同定义公开边界，模型与技能设置仅用于持久化。 */
+const SNAPSHOT_DEFAULTS = {
+  agent_approval_mode: "manual" as AgentApprovalMode,
+  app_language: "ZH" as AppLanguage,
+  project_save_mode: "MANUAL" as ProjectSaveMode,
   project_fixed_path: "",
-  translation_save_mode: "PROJECT",
+  translation_save_mode: "PROJECT" as TranslationSaveMode,
   translation_fixed_path: "",
   output_folder_open_on_finish: false,
   request_timeout: 180,
@@ -95,7 +66,12 @@ export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   post_translation_replacement_default_preset: "",
   translation_custom_prompt_default_preset: "",
 
-  recent_projects: [],
+  recent_projects: [] as RecentProjectSetting[],
+};
+export type SettingSnapshot = typeof SNAPSHOT_DEFAULTS;
+export const SETTING_KEYS = Object.keys(SNAPSHOT_DEFAULTS) as SettingKey[];
+export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
+  ...SNAPSHOT_DEFAULTS,
   model_selection: {
     translation: "",
 
@@ -134,8 +110,8 @@ export class Setting {
    */
   public static from_json(payload: unknown, default_app_language: AppLanguage = "ZH"): Setting {
     const setting: JsonRecord = { ...DEFAULT_SETTING, app_language: default_app_language };
-    if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
-      for (const [key, value] of Object.entries(payload as JsonRecord)) {
+    if (is_json_record(payload)) {
+      for (const [key, value] of Object.entries(payload)) {
         if (key in DEFAULT_SETTING) {
           setting[key] = Setting.normalize_value(key, value);
         }
@@ -257,12 +233,12 @@ export class Setting {
     if (key === "preceding_lines_threshold" || key === "following_lines_threshold") {
       return normalize_context_lines_threshold(value);
     }
-    const schema = SETTING_SNAPSHOT_SCHEMA.properties[key as SettingKey];
-    if (Type.IsBoolean(schema)) {
+    const default_value = DEFAULT_SETTING[key];
+    if (typeof default_value === "boolean") {
       return read_json_boolean(value, Boolean(DEFAULT_SETTING[key]));
     }
-    if (Type.IsNumber(schema)) {
-      return normalize_number_setting(value, Number(DEFAULT_SETTING[key] ?? 0));
+    if (typeof default_value === "number") {
+      return read_json_number(value, Number(DEFAULT_SETTING[key] ?? 0));
     }
     if (key in DEFAULT_SETTING && key !== "models") {
       return String(value ?? DEFAULT_SETTING[key] ?? "");
@@ -285,7 +261,7 @@ export function is_project_save_mode(value: unknown): value is ProjectSaveMode {
 
 /** 写入拒绝非法模式。读取配置时补默认值。 */
 export function is_agent_approval_mode(value: unknown): value is AgentApprovalMode {
-  return Check(SETTING_SNAPSHOT_SCHEMA.properties.agent_approval_mode, value);
+  return AGENT_APPROVAL_MODES.includes(value as AgentApprovalMode);
 }
 
 /** 旧配置缺失或存储值无效时使用手动审批。 */
@@ -297,32 +273,14 @@ export function normalize_agent_approval_mode(value: unknown): AgentApprovalMode
  * 渲染进程、主进程和 worker 的设置快照只从这一处补默认值和收窄类型
  */
 export function normalize_setting_snapshot(value: unknown): SettingSnapshot {
-  const record = read_setting_record(value);
+  const record = read_json_record(value);
   return Object.fromEntries(
     SETTING_KEYS.map((key) => {
       const normalized = Setting.normalize_value(key, record[key] ?? DEFAULT_SETTING[key]);
       // 落盘文本保留用户输入，公开快照裁剪路径与预设名。
-      return [
-        key,
-        Type.IsString(SETTING_SNAPSHOT_SCHEMA.properties[key])
-          ? String(normalized).trim()
-          : normalized,
-      ];
+      return [key, typeof normalized === "string" ? String(normalized).trim() : normalized];
     }),
   ) as SettingSnapshot;
-}
-
-/** 设置读取以合法 JSON 对象为起点，其余输入视为空配置。 */
-function read_setting_record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as JsonRecord)
-    : {};
-}
-
-/** 有限数值才进入设置，缺失和非有限值沿用基线。 */
-function normalize_number_setting(value: unknown, fallback: number): number {
-  const number_value = Number(value ?? fallback);
-  return Number.isFinite(number_value) ? number_value : fallback;
 }
 
 /** 新增和读取记录共用文件名规则，保留扩展名并兼容两种路径分隔符。 */
@@ -336,9 +294,7 @@ function normalize_recent_project_settings(value: unknown): RecentProjectSetting
     return [];
   }
   return value
-    .filter((item): item is JsonRecord => {
-      return typeof item === "object" && item !== null && !Array.isArray(item);
-    })
+    .filter(is_json_record)
     .map((item) => {
       const path = String(item["path"] ?? "").trim();
       return {
@@ -356,6 +312,6 @@ export const normalize_project_save_mode = Setting.normalize_project_save_mode;
 export function normalize_context_lines_threshold(value: unknown): number {
   return Math.min(
     CONTEXT_LINES_THRESHOLD_MAX,
-    Math.max(CONTEXT_LINES_THRESHOLD_MIN, Math.trunc(normalize_number_setting(value, 0))),
+    Math.max(CONTEXT_LINES_THRESHOLD_MIN, read_json_integer(value, 0)),
   );
 }

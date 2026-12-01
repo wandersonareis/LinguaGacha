@@ -43,6 +43,8 @@ export const de_de_app = {
     },
   },
   action: {
+    quit: "Beenden",
+    minimize: "Minimieren",
     next: "Weiter",
     move_to_top: "An den Anfang verschieben",
     move_to_bottom: "An das Ende verschieben",
@@ -108,11 +110,6 @@ export const de_de_app = {
       title: "MTool-Optimierer",
       description:
         "Für MTool-Text <emphasis>reduziert dies die Übersetzungszeit und Token um bis zu 40%</emphasis>.\nStandardmäßig aktiviert.",
-    },
-    skip_duplicate_source_text_enable: {
-      title: "Duplikate überspringen",
-      description:
-        "Einträge mit identischem Text im gesamten Projekt teilen <emphasis>eine Übersetzung</emphasis>.\nStandardmäßig aktiviert.",
     },
   },
   project_storage: {

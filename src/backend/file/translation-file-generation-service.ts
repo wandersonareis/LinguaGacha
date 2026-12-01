@@ -1,10 +1,11 @@
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { AppError, is_app_error } from "../../shared/error";
-import { requires_agent_generation } from "../../shared/translation-generation";
+import { requires_agent_generation } from "../../domain/item-kinds";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteStore } from "../project/project-write-store";
 import { is_json_record } from "../../domain/json";
 import type {
+  GenerateFilesOptions,
   TranslationOutputPaths,
   TranslationFileGenerationResult,
 } from "../../shared/translation-generation";
@@ -16,7 +17,7 @@ import type { LogWriter } from "../log/log-manager";
 import { AppSettingService } from "../app/app-setting-service";
 import { FileFormatService } from "./file-format-service";
 import type { FormatPluginService } from "../plugin";
-import { type Item, create_item } from "../../domain/item";
+import { create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
 import {
@@ -29,7 +30,6 @@ import { resolve_available_directory } from "./shared/directory-availability";
 import { create_text_resolver, format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { GeneratedFilePaths } from "./file-format-types";
-import { build_project_item_duplicate_key } from "../../shared/project/project-item-duplicates";
 
 const FILE_GENERATION_LOG_SOURCE = "translation-generation"; // 各入口共用日志来源，便于按文件域筛选。
 
@@ -57,6 +57,7 @@ export class TranslationFileGenerationService {
     private readonly database: ProjectDatabase, // 译文生成读取工程事实和原稿资产的入口
     private readonly app_setting_service: AppSettingService, // 译文生成格式和完成后动作
     private readonly project_path: string, // 当前 .lg 工程身份
+    private readonly fonts_directory: string,
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
     private readonly log_manager?: Pick<LogWriter, "info" | "warning" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
@@ -64,16 +65,16 @@ export class TranslationFileGenerationService {
   ) {}
 
   /**
-   * GUI 译文生成固定本次设置快照，读取项目条目并补齐重复译文。
+   * GUI 译文生成固定本次设置快照。
    */
   public async generate_files(request: unknown): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
       this.run_generation(async (project_path, setting) => {
         // 请求校验先于工程读取，防止目录选择期间切换工程后生成错误的内容。
-        if (typeof request !== "object" || request === null || Array.isArray(request)) {
+        if (!is_json_record(request)) {
           throw new Error("Invalid generation request");
         }
-        const input = request as Record<string, unknown>;
+        const input = request;
         if (
           input.project_path !== project_path ||
           (input.output_directory !== undefined && typeof input.output_directory !== "string")
@@ -123,17 +124,24 @@ export class TranslationFileGenerationService {
   /** 工作材料与可交付产物分开存放，交付前由 Agent 核对完整集合。 */
   public async generate_staging_files(
     output_dir: string,
+    options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_agent_project_write(() =>
       this.run_generation(
         async (project_path, setting) =>
-          this.write_files(project_path, setting, await this.database.get_all_meta(project_path), {
-            paths: {
-              translated_path: path.resolve(output_dir, "translated"),
-              bilingual_path: path.resolve(output_dir, "bilingual"),
+          this.write_files(
+            project_path,
+            setting,
+            await this.database.get_all_meta(project_path),
+            {
+              paths: {
+                translated_path: path.resolve(output_dir, "translated"),
+                bilingual_path: path.resolve(output_dir, "bilingual"),
+              },
+              writeback_path: path.resolve(output_dir, "writeback"),
             },
-            writeback_path: path.resolve(output_dir, "writeback"),
-          }),
+            options,
+          ),
         false,
       ),
     );
@@ -240,6 +248,7 @@ export class TranslationFileGenerationService {
     setting: JsonRecord,
     meta: JsonRecord,
     target: GenerationTarget,
+    options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
     const config = build_project_execution_settings(setting, read_project_language_settings(meta));
     const all_assets = await this.database.get_all_asset_records(project_path);
@@ -256,12 +265,10 @@ export class TranslationFileGenerationService {
         public_details: { reason: "no_generatable_files", excluded_files },
       });
     if (assets.length === 0) throw new AppError("project.no_files");
-    // 重复译文填充只修改导出副本。
     const included = new Set(assets.map((asset) => asset.path));
     const items = (await this.database.get_all_items(project_path))
       .map((item) => create_item(item))
       .filter((item) => included.has(item.file_path));
-    this.fill_duplicated_translations(items);
     const { paths, writeback_path } = target;
     const writeback_files = assets
       .filter((asset) => requires_agent_generation(asset.file_type))
@@ -269,25 +276,27 @@ export class TranslationFileGenerationService {
     this.native_fs.make_dir(paths.translated_path); // 双语目录由各格式按需创建，无双语成果时不留空目录。
     const format_service = new FileFormatService(
       this.game_directory_operations,
-      { target_language: config.target_language },
+      {
+        target_language: config.target_language,
+        fonts_directory: this.fonts_directory,
+        ...options,
+      },
       this.native_fs,
       undefined,
       this.plugin_service,
     );
-    await format_service.write_items(
-      items,
-      {
-        paths,
-        asset_reader: (rel_path) => this.database.read_asset_content(project_path, rel_path),
-        source_files: assets,
-      },
-      writeback_path,
-    );
+    const reports = await format_service.write_items(items, {
+      paths,
+      asset_reader: (file_path) => this.database.read_asset_content(project_path, file_path),
+      source_files: assets,
+      ...(writeback_path === undefined ? {} : { writeback_path }),
+    });
     return {
       accepted: true,
       output_path: paths.translated_path,
       bilingual_output_path: paths.bilingual_path,
       excluded_files,
+      ...(reports.length === 0 ? {} : { renpy_tl_reports: reports }),
       ...(writeback_path === undefined || writeback_files.length === 0
         ? {}
         : {
@@ -344,32 +353,6 @@ export class TranslationFileGenerationService {
       translated_path: path.join(output_directory, `${translated_base}${suffix}`),
       bilingual_path: path.join(output_directory, `${bilingual_base}${suffix}`),
     };
-  }
-
-  /**
-   * `DUPLICATED` 条目复用组内首个已完成译文。
-   */
-  private fill_duplicated_translations(items: Item[]): void {
-    const translations = new Map<string, Item>(); // 条目按数据库 ID 顺序读取，首个成果即组内最小 ID。
-    for (const item of items) {
-      if (item.status !== "PROCESSED") {
-        continue;
-      }
-      const key = build_project_item_duplicate_key(item);
-      if (!translations.has(key)) translations.set(key, item);
-    }
-    for (const item of items) {
-      if (item.status !== "DUPLICATED") {
-        continue;
-      }
-      const translation = translations.get(build_project_item_duplicate_key(item));
-      if (translation === undefined) {
-        continue;
-      }
-      item.dst = translation.dst;
-      item.name_dst = translation.name_dst;
-      item.status = "PROCESSED";
-    }
   }
 
   /**

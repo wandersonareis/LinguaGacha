@@ -188,6 +188,7 @@ export const pt_br_agent_page = {
       "A inteligência do AGENT nas tarefas cai significativamente com o raciocínio do modelo desativado. Confirma continuar …?",
   },
   status: {
+    question: "Pergunta",
     running: "Processando",
     success: "Concluído",
     error: "Falhou",
@@ -195,7 +196,6 @@ export const pt_br_agent_page = {
   },
   doing: { current: "Trabalhando em" },
   tool: {
-    details: "Detalhes da chamada da ferramenta {tool}",
     input: "Entrada",
     output: "Saída",
   },

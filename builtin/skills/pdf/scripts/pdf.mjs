@@ -1,13 +1,12 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pack } from "@lg/generic";
 
 const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print.css"];
 export const NPM_DEPENDENCIES = Object.freeze([
   "mupdf@1.28.6",
   "remark-rehype@11.1.2",
   "rehype-stringify@10.0.1",
-  "katex@0.16.47", // 与 @streamdown/math 使用的 KaTeX 渲染器同版本。
+  "katex@0.16.47", // 前端和 PDF 的公式样式须与 `@streamdown/math` 实际加载的 KaTeX 渲染器同版。
   "entities@9.0.0",
   "unist-util-visit@5.2.0",
   "remark-github-blockquote-alert@2.1.1",
@@ -48,10 +47,7 @@ export async function prepareAndPack(source, output) {
   return pack_document(bytes, document, path.basename(source), output);
 }
 
-/**
- * 普通唯一页直接保存原始提取文本；仅无内嵌文字或同文重复页补系统标识，
- * 用于区分跨页空译稿，并避免触发后端按原文去重克隆或替换继承冲突。
- */
+/** 页码使同文页面在更换底稿时仍能分别继承译稿。 */
 function source_message(page, text, duplicated) {
   if (!text) return `[PAGE ${page} - NO TEXT]`;
   return duplicated ? `[PAGE ${page} - DUPLICATED PAGE]\n${text}` : text;
@@ -59,6 +55,7 @@ function source_message(page, text, duplicated) {
 
 /** 只封存原稿、定位和历史处置的附注。旧译稿在替换后经条目接口回填。 */
 async function pack_document(bytes, document, original_file_name, output, old_pages = []) {
+  const { pack } = await import("@lg/generic");
   const counts = new Map();
   for (const { text } of document.pages) {
     if (text) counts.set(text, (counts.get(text) ?? 0) + 1);

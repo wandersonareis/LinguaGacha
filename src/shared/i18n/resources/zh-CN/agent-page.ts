@@ -177,10 +177,15 @@ export const zh_cn_agent_page = {
     fork: "是否确认从此回复处分叉创建新对话？",
     thinking_off: "模型思考关闭时 AGENT 任务智能会显著下降，是否确认继续执行 …?",
   },
-  status: { running: "正在处理", success: "已完成", error: "失败", stopped: "已停止" },
+  status: {
+    question: "询问",
+    running: "正在处理",
+    success: "已完成",
+    error: "失败",
+    stopped: "已停止",
+  },
   doing: { current: "正在处理" },
   tool: {
-    details: "{tool} 工具调用详情",
     input: "输入",
     output: "输出",
   },

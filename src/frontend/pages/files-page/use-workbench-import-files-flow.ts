@@ -3,7 +3,7 @@ import type { GodotPackOrder } from "@shared/godot";
 import type { ImportInheritanceMode } from "@shared/translation-inheritance";
 import { useGodotPackOrder } from "@frontend/features/godot-pack-order/use-godot-pack-order";
 import { useGameBackupConfirm } from "@frontend/features/game-backup-confirm/use-game-backup-confirm";
-import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
+import { dismiss_toast, push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
@@ -18,7 +18,6 @@ import { normalize_source_paths } from "@frontend/app/desktop/source-paths";
 import {
   create_workbench_import_files_plan,
   type WorkbenchFileConflictAction,
-  type WorkbenchImportFileCandidate,
   type WorkbenchImportFilesPreview,
   type WorkbenchCommandPlanningState,
   type WorkbenchCommandPlan,
@@ -74,41 +73,49 @@ export type WorkbenchImportFilesFlow = {
   close_dialog: () => boolean;
 };
 
+const IMPORT_CONFLICT_TOAST_ID = "workbench-import-conflict";
+
+/** 阻断型路径冲突按规范冲突点分组并逐行展开参与文件，便于窄窗口下阅读与复制。 */
+function format_import_path_conflicts(error: unknown): string | null {
+  if (!(error instanceof DesktopApiError) || error.code !== "request.validation_failed")
+    return null;
+  const raw = error.details["conflicts"];
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const groups: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return null;
+    const conflict = item["conflict"];
+    const files = item["files"];
+    if (
+      typeof conflict !== "string" ||
+      !Array.isArray(files) ||
+      files.some((file) => typeof file !== "string")
+    )
+      return null;
+    groups.push([conflict, ...files.map((file) => `- ${file}`)].join("\n"));
+  }
+  return groups.join("\n\n");
+}
+
+/** 路径冲突需要时间核对明细，使用可手动关闭的持续通知；其余失败沿用普通错误通知。 */
+function notify_import_error(title: string, error: unknown): void {
+  const conflicts = format_import_path_conflicts(error);
+  if (conflicts !== null) {
+    push_error_toast(title, conflicts, { id: IMPORT_CONFLICT_TOAST_ID, persistent: true });
+    return;
+  }
+  push_error_toast(title, error);
+}
+
 /**
  * 构建关闭态工作台对话框，供导入流程和主工作台 Hook 共用同一空值形状。
  */
 export function close_dialog_state(): WorkbenchDialogState {
   return {
     kind: null,
-    target_rel_paths: [],
+    file_paths: [],
     pending_path: null,
     submitting: false,
-  };
-}
-
-/**
- * 收窄 Backend 导入预览响应中的单个导入候选，避免脏 payload 进入导入状态机。
- */
-function normalize_workbench_import_candidate(
-  payload: unknown,
-): WorkbenchImportFileCandidate | null {
-  if (
-    typeof payload !== "object" ||
-    payload === null ||
-    !("source_path" in payload) ||
-    typeof payload.source_path !== "string" ||
-    !("target_rel_path" in payload) ||
-    typeof payload.target_rel_path !== "string" ||
-    !("conflict" in payload) ||
-    typeof payload.conflict !== "boolean" ||
-    payload.source_path.trim() === "" ||
-    payload.target_rel_path.trim() === ""
-  )
-    return null;
-  return {
-    source_path: payload.source_path,
-    target_rel_path: payload.target_rel_path,
-    conflict: payload.conflict,
   };
 }
 
@@ -126,6 +133,7 @@ export function useWorkbenchImportFilesFlow(
 
   useEffect(() => {
     set_pending_import_files_request(null);
+    dismiss_toast(IMPORT_CONFLICT_TOAST_ID);
     game_backup_confirm.finish(false);
     godot_pack_order.finish(null);
   }, [options.project?.path, game_backup_confirm.finish, godot_pack_order.finish]);
@@ -154,7 +162,7 @@ export function useWorkbenchImportFilesFlow(
       });
       options.set_dialog_state({
         kind: "inherit-import-files",
-        target_rel_paths: files_to_import.map((file) => file.target_rel_path),
+        file_paths: files_to_import.map((file) => file.file_path),
         pending_path: files_to_import[0]?.source_path ?? null,
         submitting: false,
       });
@@ -171,7 +179,8 @@ export function useWorkbenchImportFilesFlow(
         return;
       }
 
-      // 准备接管流程时退出旧确认，空结果或异常都不能留下失效请求。
+      // 准备接管流程时退出旧确认并清除上次冲突提示，空结果或异常都不能留下失效请求。
+      dismiss_toast(IMPORT_CONFLICT_TOAST_ID);
       set_pending_import_files_request(null);
       options.set_dialog_state(close_dialog_state());
       const normalized_source_paths = normalize_source_paths(source_paths);
@@ -183,32 +192,20 @@ export function useWorkbenchImportFilesFlow(
         return;
       }
 
-      const import_preview = await options.run_modal_progress_toast({
-        message: options.t("app.feedback.operation_running"),
-        task: async (): Promise<WorkbenchImportFilesPreview> => {
-          const payload = await api_fetch<WorkbenchImportFilesPreview>(
-            "/api/workbench/files/preview",
-            {
+      const import_preview = await options
+        .run_modal_progress_toast({
+          message: options.t("app.feedback.operation_running"),
+          task: () =>
+            api_fetch<WorkbenchImportFilesPreview>("/api/workbench/files/preview", {
               source_paths: normalized_source_paths,
-            },
-          );
-          return {
-            ...payload,
-            contains_game: payload.contains_game === true,
-            files: Array.isArray(payload.files)
-              ? payload.files.flatMap((file) => {
-                  const candidate = normalize_workbench_import_candidate(file);
-                  return candidate ? [candidate] : [];
-                })
-              : [],
-          };
-        },
-      });
-      if (
-        !Number.isSafeInteger(import_preview.files_revision) ||
-        import_preview.files_revision < 0 ||
-        import_preview.files.length === 0
-      ) {
+            }),
+        })
+        .catch((error: unknown) => {
+          notify_import_error(options.t("app.feedback.operation_failed"), error);
+          return null;
+        });
+      if (import_preview === null) return;
+      if (import_preview.files.length === 0) {
         push_error_toast(
           options.t("app.feedback.operation_failed"),
           options.t("workbench_page.feedback.no_valid_file"),
@@ -230,7 +227,7 @@ export function useWorkbenchImportFilesFlow(
         set_pending_import_files_request(pending_request);
         options.set_dialog_state({
           kind: "confirm-import-files",
-          target_rel_paths: conflicts.map((file) => file.target_rel_path),
+          file_paths: conflicts.map((file) => file.file_path),
           pending_path: conflicts[0]!.source_path,
           submitting: false,
         });
@@ -351,7 +348,7 @@ export function useWorkbenchImportFilesFlow(
           await execute_import_files_request(pending, primary ? "inherit" : "none");
         }
       } catch (error) {
-        push_error_toast(options.t("app.feedback.operation_failed"), error);
+        notify_import_error(options.t("app.feedback.operation_failed"), error);
         options.set_dialog_submitting(false);
       }
       return true;

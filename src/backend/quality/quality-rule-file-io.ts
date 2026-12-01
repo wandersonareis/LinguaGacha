@@ -1,7 +1,6 @@
-import { readSheet } from "read-excel-file/node";
-import writeExcelFile, { type Cell, type SheetData } from "write-excel-file/node";
+import type { Cell, SheetData } from "write-excel-file/node";
 
-import type { JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { JsonTool } from "../../shared/utils/json-tool";
 
@@ -50,6 +49,7 @@ export async function export_quality_rule_entries_to_files(
       RULE_COLUMNS.map((key) => create_rule_cell(entry[key] as string | boolean)),
     ),
   ];
+  const { default: writeExcelFile } = await import("write-excel-file/node");
   const xlsx_bytes = await writeExcelFile(
     xlsx_rows,
     {
@@ -82,14 +82,14 @@ async function load_quality_rule_entries_from_json(
   const result: unknown[] = [];
   if (Array.isArray(data)) {
     for (const item of data) {
-      if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      if (!is_json_record(item)) {
         result.push(item);
         continue;
       }
-      result.push(project_external_rule_fields(item as QualityRuleFileEntry));
+      result.push(project_external_rule_fields(item));
     }
-  } else if (typeof data === "object" && data !== null) {
-    for (const [src, dst] of Object.entries(data as Record<string, unknown>)) {
+  } else if (is_json_record(data)) {
+    for (const [src, dst] of Object.entries(data)) {
       push_normalized_rule(result, {
         src,
         dst: String(dst ?? ""),
@@ -109,6 +109,7 @@ async function load_quality_rule_entries_from_xlsx(
   file_path: string,
   native_fs: NativeFs,
 ): Promise<QualityRuleFileEntry[]> {
+  const { readSheet } = await import("read-excel-file/node");
   const rows = await readSheet(native_fs.read_file(file_path));
   const result: QualityRuleFileEntry[] = [];
   for (const row of rows) {

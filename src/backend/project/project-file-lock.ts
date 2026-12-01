@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import lockfile from "proper-lockfile";
-import { acquire_no_delete_guard, type FileLockGuard } from "../../native/file-lock";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
 
@@ -22,7 +21,6 @@ type ProjectFileLockOptions = Readonly<{
   temp_root?: string; // 测试可注入独立临时根。
   native_fs?: NativeFs;
   on_compromised?: (info: { location: ProjectLockLocation; error: unknown }) => void;
-  guard_factory?: (lock_directory: string) => FileLockGuard | null;
   stale?: number; // 测试可注入较短的 stale/update，缩短心跳等待。
   update?: number;
 }>;
@@ -30,7 +28,6 @@ type ProjectFileLockOptions = Readonly<{
 type AcquiredLock = Readonly<{
   location: ProjectLockLocation;
   release: () => Promise<void>;
-  guard: FileLockGuard | null;
 }>;
 
 const TEMP_REGISTRY_DIR = "linguagacha-project-locks";
@@ -57,7 +54,6 @@ export class ProjectFileLock {
     options: ProjectFileLockOptions,
   ): Promise<ProjectFileLock> {
     const native_fs = options.native_fs ?? default_native_fs;
-    const guard_factory = options.guard_factory ?? acquire_no_delete_guard;
     const identity = resolve_project_file_identity(project_path, native_fs);
     const acquired: AcquiredLock[] = [];
     const compromised = new Set<ProjectLockLocation>();
@@ -88,8 +84,7 @@ export class ProjectFileLock {
             options.on_compromised?.({ location: candidate.location, error });
           },
         });
-        const guard = guard_factory(candidate.lockfile_path);
-        acquired.push({ location: candidate.location, release, guard });
+        acquired.push({ location: candidate.location, release });
       } catch (error) {
         if (is_lock_conflict(error)) {
           await release_all(acquired);
@@ -121,8 +116,6 @@ export class ProjectFileLock {
     this.released = true;
     const results = await Promise.allSettled(
       this.acquired.map(async (entry) => {
-        // 先关掉禁止删除的句柄，否则 rmdir 会因共享模式失败并留下残留锁。
-        entry.guard?.close();
         // 已被 proper-lockfile 判定失效的锁不再 release，避免 ENOTACQUIRED。
         if (this.compromised.has(entry.location)) return;
         await entry.release();
@@ -188,7 +181,6 @@ function is_lock_conflict(error: unknown): boolean {
 async function release_all(acquired: readonly AcquiredLock[]): Promise<void> {
   await Promise.allSettled(
     acquired.map(async (entry) => {
-      entry.guard?.close();
       await entry.release();
     }),
   );

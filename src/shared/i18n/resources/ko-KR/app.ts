@@ -40,6 +40,8 @@ export const ko_kr_app = {
     },
   },
   action: {
+    quit: "종료",
+    minimize: "최소화",
     next: "다음",
     move_to_top: "맨 위로 이동",
     move_to_bottom: "맨 아래로 이동",
@@ -103,11 +105,6 @@ export const ko_kr_app = {
       title: "MTool 최적화",
       description:
         "MTool 텍스트 번역 시 <emphasis>번역 시간과 Token 사용량을 최대 40% 줄일 수 있습니다</emphasis>.\n기본적으로 사용합니다.",
-    },
-    skip_duplicate_source_text_enable: {
-      title: "중복 원문 건너뛰기",
-      description:
-        "프로젝트 전체에서 텍스트가 같은 항목은 한 번만 번역하고 <emphasis>번역문을 재사용</emphasis>합니다.\n기본적으로 사용합니다.",
     },
   },
   project_storage: {

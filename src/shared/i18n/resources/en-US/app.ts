@@ -40,6 +40,8 @@ export const en_us_app = {
     },
   },
   action: {
+    quit: "Quit",
+    minimize: "Minimize",
     next: "Next",
     move_to_top: "Move to top",
     move_to_bottom: "Move to bottom",
@@ -104,11 +106,6 @@ export const en_us_app = {
       title: "MTool optimizer",
       description:
         "For MTool text, <emphasis>cuts translation time and tokens by up to 40%</emphasis>.\nEnabled by default.",
-    },
-    skip_duplicate_source_text_enable: {
-      title: "Skip duplicates",
-      description:
-        "Entries with identical text across the project share <emphasis>one translation</emphasis>.\nEnabled by default.",
     },
   },
   project_storage: {

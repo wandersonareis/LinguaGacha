@@ -296,51 +296,6 @@ describe("ProjectLifecycleService", () => {
     }
   });
 
-  it.each([true, false])("打开项目在缓存热机前协调同文件重复状态，开关为 %s", async (enabled) => {
-    const project_path = path.join(create_temp_dir(), "duplicates.lg");
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      await database.create_project(project_path, (database) => {
-        database.set_meta(project_path, "skip_duplicate_source_text_enable", enabled);
-        database.set_meta(project_path, "mtool_optimizer_enable", true);
-        database.set_items(project_path, [
-          create_item({ id: 1, src: "同文", file_path: "a.txt", row: 99, status: "DUPLICATED" }),
-          create_item({ id: 2, src: "同文", file_path: "a.txt", row: 0, status: "NONE" }),
-          create_item({
-            id: 3,
-            src: "已译",
-            file_path: "a.txt",
-            dst: "保留甲",
-            status: "PROCESSED",
-          }),
-          create_item({
-            id: 4,
-            src: "已译",
-            file_path: "a.txt",
-            dst: "保留乙",
-            status: "PROCESSED",
-          }),
-          create_item({ id: 5, src: "同文", file_path: "a.txt", status: "EXCLUDED" }),
-        ]);
-      });
-      const service = create_service({ database });
-      const snapshot = await service.load_project(project_path, undefined);
-      expect(snapshot.items.map((item) => item.status)).toEqual([
-        "NONE",
-        enabled ? "DUPLICATED" : "NONE",
-        "PROCESSED",
-        "PROCESSED",
-        "EXCLUDED",
-      ]);
-      const items = await database.get_all_items(project_path);
-      expect(items.slice(2, 4).map((item) => item.dst)).toEqual(["保留甲", "保留乙"]);
-      await service.load_project(project_path, undefined);
-      expect(await database.get_all_items(project_path)).toEqual(items);
-    } finally {
-      await database.close();
-    }
-  });
-
   it("打开工程以 meta 和旧预过滤记录为准，不改写设置或重跑语言预过滤", async () => {
     const project_path = write_file(path.join(create_temp_dir(), "existing.lg"));
     const database = create_database({
@@ -350,7 +305,6 @@ describe("ProjectLifecycleService", () => {
         prefilter_config: {
           source_language: "EN",
           mtool_optimizer_enable: true,
-          skip_duplicate_source_text_enable: false,
         },
       },
       asset_records: [{ path: "script.txt", sort_order: 0, file_type: "TXT" }],
@@ -360,7 +314,7 @@ describe("ProjectLifecycleService", () => {
     });
     const service = create_service({
       database,
-      config: { mtool_optimizer_enable: true, skip_duplicate_source_text_enable: true },
+      config: { mtool_optimizer_enable: true },
     });
 
     await expect(service.load_project(project_path, undefined)).resolves.toMatchObject({
@@ -368,7 +322,6 @@ describe("ProjectLifecycleService", () => {
         source_language: "EN",
         target_language: "DE",
         mtool_optimizer_enable: false,
-        skip_duplicate_source_text_enable: false,
       },
     });
     expect(database.upsert_meta_entries).not.toHaveBeenCalled();
@@ -439,7 +392,6 @@ describe("ProjectLifecycleService", () => {
       database,
       config: {
         mtool_optimizer_enable: false,
-        skip_duplicate_source_text_enable: false,
       },
     });
 
@@ -458,12 +410,12 @@ describe("ProjectLifecycleService", () => {
       });
 
       expect(await database.get_all_asset_records(project_path)).toEqual([
-        { path: path.join("source", "script.txt"), sort_order: 0, file_type: "TXT" },
+        { path: "source/script.txt", sort_order: 0, file_type: "TXT" },
       ]);
       expect(await database.get_all_items(project_path)).toMatchObject([
         {
           id: 1,
-          file_path: path.join("source", "script.txt"),
+          file_path: "source/script.txt",
           src: "こんにちは",
           status: "NONE",
         },
@@ -472,7 +424,6 @@ describe("ProjectLifecycleService", () => {
         source_language: "JA",
         target_language: "ZH",
         mtool_optimizer_enable: true,
-        skip_duplicate_source_text_enable: true,
       });
     } finally {
       await database.close();
@@ -697,10 +648,10 @@ describe("ProjectLifecycleService", () => {
 
       expect(await database.get_all_asset_records(project_path)).toEqual([
         ...(kind === "json"
-          ? [{ path: path.join("source", "broken.json"), sort_order: 0, file_type: "NONE" }]
+          ? [{ path: "source/broken.json", sort_order: 0, file_type: "NONE" }]
           : []),
         {
-          path: path.join("source", "script.txt"),
+          path: "source/script.txt",
           sort_order: kind === "json" ? 1 : 0,
           file_type: "TXT",
         },
@@ -729,6 +680,20 @@ describe("ProjectLifecycleService", () => {
     const log_manager = create_log_manager();
     const service = create_service({ app_root, database, log_manager });
     try {
+      const readme = write_file(path.join(app_root, "other", "game", "readme.txt"), "说明");
+      const on_game_sources_detected = vi.fn();
+      await expect(
+        service.create_project_commit(
+          { path: project_path, source_paths: [game, path.dirname(readme)] },
+          signal,
+          on_game_sources_detected,
+        ),
+      ).rejects.toMatchObject({
+        code: "request.validation_failed",
+        public_details: { conflicts: [{ conflict: "game", files: [game, readme] }] },
+      });
+      expect(on_game_sources_detected).not.toHaveBeenCalled();
+      expect(fs.existsSync(project_path)).toBe(false);
       const result = await service.create_project_commit(
         {
           source_paths: [game],
@@ -751,7 +716,7 @@ describe("ProjectLifecycleService", () => {
           context: {
             warning: expect.objectContaining({
               code: "script_syntax_error",
-              rel_path: "game.rpgmaker",
+              file_path: "game.rpgmaker",
               internal_file_path: "js/plugins/bad.js",
             }),
           },
@@ -822,9 +787,9 @@ describe("ProjectLifecycleService", () => {
       expect(records).toHaveLength(2);
       const files = records.map((record) => ({
         source_path: record.file_type === "RPGMAKER_MV_MZ" ? game : broken,
-        target_rel_path: record.path,
+        file_path: record.path,
       }));
-      const broken_path = files.find((file) => file.source_path === broken)!.target_rel_path;
+      const broken_path = files.find((file) => file.source_path === broken)!.file_path;
       await lifecycle.create_project_commit({ path: imported, source_paths: [] }, signal);
       expect(await database.get_all_asset_records(imported)).toEqual([]);
       const request = { files, conflict_action: "replace" };
@@ -854,7 +819,7 @@ describe("ProjectLifecycleService", () => {
           });
         else if (operation === "files")
           await content.reset_files({
-            rel_paths: records.map((record) => record.path),
+            file_paths: records.map((record) => record.path),
             expected_section_revisions: { files: 2, items: 2 },
           });
         else await content.reset_translation({ mode: "all" });
@@ -900,9 +865,7 @@ describe("ProjectLifecycleService", () => {
       ).resolves.toMatchObject({ source_operation: { saved_assets: 1, directory_changes: [] } });
 
       expect(
-        (
-          await database.read_asset_content(project_path, path.join("source", "broken.json"))
-        )?.toString(),
+        (await database.read_asset_content(project_path, "source/broken.json"))?.toString(),
       ).toBe("{");
       expect(log_manager.record).toHaveBeenCalledWith(
         expect.objectContaining({ level: "warning", source: "project-lifecycle" }),

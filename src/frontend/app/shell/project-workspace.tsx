@@ -1,3 +1,5 @@
+import { AppContentState } from "@frontend/widgets/app-content-state";
+import { Suspense } from "react";
 import {
   useEffect,
   useLayoutEffect,
@@ -15,7 +17,6 @@ import {
   BookA,
   BookOpenCheck,
   ChevronDown,
-  CopyMinus,
   FilePenLine,
   LayoutDashboard,
   LayoutGrid,
@@ -124,10 +125,7 @@ function get_workspace_tool_groups({
         { id: "project-knowledge", icon: NotebookText },
         { id: "custom-prompt", icon: FilePenLine },
       ],
-      settingItems: [
-        { field: "skip_duplicate_source_text_enable", icon: CopyMinus },
-        { field: "mtool_optimizer_enable", icon: Zap },
-      ],
+      settingItems: [{ field: "mtool_optimizer_enable", icon: Zap }],
       actionItems: [],
     },
   ];
@@ -256,8 +254,13 @@ export function ProjectWorkspace({
                 set_open_group((current) => (current === group.id ? null : group.id))
               }
               on_select_route={(route_id) => {
-                if (!docked) set_open_group(null);
-                navigate_to_route(route_id);
+                if (!docked) {
+                  set_open_group(null);
+                  navigate_to_route(route_id);
+                  return;
+                }
+                // 宽态常驻列表再点当前激活项时直接退回对话，省去跨屏寻找关闭入口。
+                navigate_to_route(selected === route_id ? "agent" : route_id);
               }}
               on_close_route={() => {
                 set_open_group(null);
@@ -283,7 +286,9 @@ export function ProjectWorkspace({
         </div>
         {FeaturePage !== null && (
           <div key={selected} className="project-workspace__panel project-workspace__panel--inset">
-            <FeaturePage />
+            <Suspense fallback={<AppContentState status="loading" />}>
+              <FeaturePage />
+            </Suspense>
           </div>
         )}
       </div>

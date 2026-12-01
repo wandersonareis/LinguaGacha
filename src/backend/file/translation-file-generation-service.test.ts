@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 
 import { ProjectDatabase } from "../database/database-operations";
 import { default_native_fs } from "../../native/native-fs";
@@ -75,13 +75,13 @@ function create_database(
         sort_order,
         file_type: asset.file_type,
       })),
-    read_asset_content: (_project_path: string, rel_path: string) =>
-      assets[rel_path]?.content ?? null,
+    read_asset_content: (_project_path: string, file_path: string) =>
+      assets[file_path]?.content ?? null,
   } as unknown as ProjectDatabase;
 }
 
 describe("TranslationFileGenerationService", () => {
-  it("图片交给 Agent 写回并沿用同组译文", async () => {
+  it("图片交给 Agent 按区域写回各自译文", async () => {
     const fixture = image_fixture(["completed", "duplicated"]);
     const cover = image_fixture(["cover"]);
     cover.book.pages[0]!.regions = [];
@@ -93,8 +93,8 @@ describe("TranslationFileGenerationService", () => {
         row,
         file_path: "book.image",
         file_type: "IMAGE",
-        status: row === 0 ? "PROCESSED" : "DUPLICATED",
-        dst: row === 0 ? "同组译文" : "",
+        status: "PROCESSED",
+        dst: row === 0 ? "第一处" : "第二处",
       }),
     );
     items.push(
@@ -118,6 +118,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       path.join(temp_dir, "book.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const generated = await service.generate_staging_files(path.join(temp_dir, "staging"));
@@ -139,10 +140,9 @@ describe("TranslationFileGenerationService", () => {
     ).toEqual([]);
     const snapshot = path.join(generated.writeback!.input_path, "book.image", "items.json");
     expect(JSON.parse(fs.readFileSync(snapshot, "utf8"))).toEqual([
-      { pageId: "completed", regionId: "text", output: "translated", text: "同组译文" },
-      { pageId: "duplicated", regionId: "text", output: "translated", text: "同组译文" },
+      { pageId: "completed", regionId: "text", output: "translated", text: "第一处" },
+      { pageId: "duplicated", regionId: "text", output: "translated", text: "第二处" },
     ]);
-    expect(items[1]!.status).toBe("DUPLICATED");
   });
   it("仅含写回资产时直接生成报告排除清单，且不创建目录", async () => {
     const project_path = path.join(temp_dir, "agent-only.lg");
@@ -157,6 +157,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     for (const generate of [
@@ -194,6 +195,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const pending = service.generate_files({
@@ -233,6 +235,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([]),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     for (const generate of [
@@ -284,6 +287,7 @@ describe("TranslationFileGenerationService", () => {
       create_database(items, assets),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mixed = await service.generate_staging_files(path.join(temp_dir, "agent-mixed"));
@@ -312,6 +316,7 @@ describe("TranslationFileGenerationService", () => {
       ),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mono = await mono_service.generate_staging_files(path.join(temp_dir, "agent-mono"));
@@ -350,6 +355,7 @@ describe("TranslationFileGenerationService", () => {
       create_database(items, assets),
       create_setting_service(),
       mixed_project,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mixed = await mixed_service.generate_files({
@@ -367,6 +373,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([items[1]!], { "notes.md": assets["notes.md"]! }),
       create_setting_service(),
       mono_project,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mono = await mono_service.generate_files({
@@ -443,6 +450,7 @@ describe("TranslationFileGenerationService", () => {
       ),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const gui = await service.generate_files({
@@ -523,6 +531,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const text = create_text_resolver("zh-CN");
@@ -625,6 +634,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       path.join(temp_dir, "legacy.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const result = await service.generate_files_to_directory(path.join(temp_dir, "legacy"));
@@ -650,6 +660,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([], assets),
       create_setting_service(),
       path.join(temp_dir, "empty.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const result = await service.generate_files_to_directory(path.join(temp_dir, "out"));
@@ -658,7 +669,7 @@ describe("TranslationFileGenerationService", () => {
     }
   });
 
-  it.each(["译文", ""])("普通译文生成复用已完成正文 %j 并写出 TXT", async (dst) => {
+  it.each(["译文", ""])("TXT 写出已完成译文 %j 并保留未完成的同文行", async (dst) => {
     const project_path = path.join(temp_dir, "demo.lg");
     const database = create_database([
       {
@@ -674,7 +685,7 @@ describe("TranslationFileGenerationService", () => {
         id: 2,
         src: "原文",
         dst: "",
-        status: "DUPLICATED",
+        status: "NONE",
         file_type: "TXT",
         file_path: "script.txt",
         row: 1,
@@ -688,6 +699,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -697,7 +709,7 @@ describe("TranslationFileGenerationService", () => {
       output_directory: temp_dir,
     });
     expect(fs.readFileSync(path.join(String(result.output_path), "script.txt"), "utf-8")).toBe(
-      `${dst}\n${dst}`,
+      `${dst}\n原文`,
     );
     expect(output_folder_opener).not.toHaveBeenCalled();
   });
@@ -715,6 +727,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([], { "game.zip": { content, file_type: "RPGMAKER_MV_MZ" } }, {}),
       create_setting_service(),
       path.join(temp_dir, "game.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     await service.generate_files_to_directory(output);
@@ -744,6 +757,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -757,7 +771,7 @@ describe("TranslationFileGenerationService", () => {
     );
   });
 
-  it("MESSAGEJSON 译文生成只在相同姓名间复用译文", async () => {
+  it("MESSAGEJSON 译文生成保留未完成条目的原名与原文", async () => {
     const project_path = path.join(temp_dir, "actors.lg");
     const database = create_database(
       [
@@ -778,7 +792,7 @@ describe("TranslationFileGenerationService", () => {
           dst: "",
           name_src: "アビゲイル",
           name_dst: null,
-          status: "DUPLICATED",
+          status: "NONE",
           file_type: "MESSAGEJSON",
           file_path: "actors.json",
           row: 1,
@@ -789,7 +803,7 @@ describe("TranslationFileGenerationService", () => {
           dst: "",
           name_src: "武藏",
           name_dst: null,
-          status: "DUPLICATED",
+          status: "NONE",
           file_type: "MESSAGEJSON",
           file_path: "actors.json",
           row: 2,
@@ -815,6 +829,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -828,7 +843,7 @@ describe("TranslationFileGenerationService", () => {
       JSON.parse(fs.readFileSync(path.join(String(result.output_path), "actors.json"), "utf-8")),
     ).toEqual([
       { name: "阿比盖尔", message: "嗷呜……。" },
-      { name: "阿比盖尔", message: "嗷呜……。" },
+      { name: "アビゲイル", message: "あうぅ……。" },
       { name: "武藏", message: "あうぅ……。" },
     ]);
   });
@@ -868,6 +883,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -903,6 +919,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ app_language: "DE" }),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
       log_collector,
     );
@@ -959,6 +976,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -992,6 +1010,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -1030,6 +1049,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
       log_collector,
     );
@@ -1085,6 +1105,7 @@ describe("TranslationFileGenerationService", () => {
         database,
         create_setting_service({ output_folder_open_on_finish: true }),
         project_path,
+        inject("appResources").fontsDirectory,
         vi.fn<OutputFolderOpener>(),
         log_collector,
       );
@@ -1134,6 +1155,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     await expect(
@@ -1161,6 +1183,7 @@ it.each(["PROJECT", "FIXED", "MANUAL"] as const)(
       create_database([], { "empty.txt": { content: Buffer.alloc(0), file_type: "TXT" } }),
       create_setting_service({ translation_save_mode: mode, translation_fixed_path: fixed }),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const paths = await service.read_output_paths();
@@ -1203,6 +1226,7 @@ it("工程存储覆盖优先于应用设置，空值回退应用默认", async (
       create_database([], { "empty.txt": { content: Buffer.alloc(0), file_type: "TXT" } }, meta),
       create_setting_service({ translation_save_mode: "FIXED", translation_fixed_path: app_fixed }),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
 

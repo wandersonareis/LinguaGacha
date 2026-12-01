@@ -22,7 +22,7 @@ import { rgss_archive_fixture } from "../../test/rgss-archive-fixture";
 import { ProjectCache } from "../cache/project-cache";
 import type { ComputeWorkerClient } from "../worker/compute-worker-client";
 import { ProjectSummaryService } from "./project-summary-service";
-import { read_zip_fixture, write_zip, zip_text } from "../../test/zip-fixture";
+import { read_zip_fixture, write_zip } from "../../test/zip-fixture";
 import {
   create_workbench_import_files_plan,
   create_workbench_reset_file_plan,
@@ -173,12 +173,12 @@ function pause_next_parse_asset(): {
   });
   vi.spyOn(FileFormatService.prototype, "parse_asset").mockImplementationOnce(async function (
     this: FileFormatService,
-    rel_path,
+    file_path,
     content,
   ) {
     mark_parse_started();
     await parse_released;
-    return original_parse_asset.call(this, rel_path, content);
+    return original_parse_asset.call(this, file_path, content);
   });
   return { parse_started, release_parse };
 }
@@ -204,7 +204,7 @@ describe("ProjectContentService", () => {
     await expect(service.inspect_sources([source])).resolves.toEqual([
       {
         source_path: source,
-        files: [{ path: source, kind: "file" }],
+        files: [{ path: source, file_path: "battle.po", kind: "file", file_type: null }],
         godot_packs: [],
         failures: [],
       },
@@ -310,7 +310,7 @@ describe("ProjectContentService", () => {
     fs.writeFileSync(source, original);
     try {
       await service.import_files({
-        files: [{ source_path: source, target_rel_path: "data.generic" }],
+        files: [{ source_path: source, file_path: "data.generic" }],
         conflict_action: "skip",
         expected_section_revisions: { files: 0, items: 0 },
       });
@@ -320,7 +320,7 @@ describe("ProjectContentService", () => {
       fs.unlinkSync(source);
       await database.close_project(lg_path);
       await service.reset_files({
-        rel_paths: ["data.generic"],
+        file_paths: ["data.generic"],
         expected_section_revisions: { files: 1, items: 1 },
       });
       const items = await database.get_all_items(lg_path);
@@ -358,7 +358,9 @@ describe("ProjectContentService", () => {
       expect(
         await service.apply_file_changes({
           ...request,
-          creates: [{ source_path: source, inheritance_mode: "inherit" }],
+          creates: [
+            { source_path: source, file_path: "v2/data.generic", inheritance_mode: "inherit" },
+          ],
           expectedSectionRevisions: await revision(),
         }),
       ).toMatchObject({
@@ -369,7 +371,6 @@ describe("ProjectContentService", () => {
               items: 3,
               inherited: 2,
               contested: [],
-              renamed: [{ from: "data.generic", to: "data_2.generic" }],
             },
           ],
         },
@@ -377,7 +378,7 @@ describe("ProjectContentService", () => {
       expect(
         await service.apply_file_changes({
           ...request,
-          updates: [{ file_path: "data_2.generic", new_file_path: "data.generic", line: 1 }],
+          updates: [{ file_path: "v2/data.generic", new_file_path: "data.generic", line: 1 }],
           deletes: ["data.generic"],
           expectedSectionRevisions: await revision(),
         }),
@@ -397,15 +398,15 @@ describe("ProjectContentService", () => {
       expect(
         await service.apply_file_changes({
           ...request,
-          creates: [{ source_path: source }],
+          creates: [{ source_path: source, file_path: "v2/data.generic" }],
           expectedSectionRevisions: await revision(),
         }),
       ).toMatchObject({
         kind: "applied",
-        files: { created: [{ items: 0, parse_failed: ["data_2.generic"] }] },
+        files: { created: [{ items: 0, parse_failed: ["v2/data.generic"] }] },
       });
       expect(await database.get_all_asset_records(lg_path)).toContainEqual({
-        path: "data_2.generic",
+        path: "v2/data.generic",
         file_type: "NONE",
         sort_order: 1,
       });
@@ -421,7 +422,7 @@ describe("ProjectContentService", () => {
     try {
       await service.import_files({
         source_paths: [temp_dir],
-        files: [{ source_path: source, target_rel_path: "source.txt" }],
+        files: [{ source_path: source, file_path: "source.txt" }],
         conflict_action: "skip",
         expected_section_revisions: { files: 0, items: 0 },
       });
@@ -476,20 +477,34 @@ describe("ProjectContentService", () => {
     const { database, service } = await create_service();
     const directory = project_path("mixed");
     const supported = path.join(directory, "a.txt");
+    const json = path.join(directory, "b.json");
     const unsupported = path.join(directory, "b.bin");
     fs.mkdirSync(directory);
     fs.writeFileSync(supported, "こんにちは");
     fs.writeFileSync(unsupported, "binary");
     try {
+      await expect(
+        service.inspect_file_create({ source_path: directory, file_path: "other/a.txt" }),
+      ).rejects.toMatchObject({ code: "request.validation_failed" });
+      fs.writeFileSync(json, "{}");
       expect(await service.inspect_sources([unsupported, directory])).toEqual([
         { source_path: unsupported, files: [], godot_packs: [], failures: [] },
         {
           source_path: directory,
-          files: [{ path: supported, kind: "file" }],
+          files: [
+            { path: supported, file_path: "mixed/a.txt", kind: "file", file_type: "TXT" },
+            { path: json, file_path: "mixed/b.json", kind: "file", file_type: null },
+          ],
           godot_packs: [],
           failures: [],
         },
       ]);
+      await expect(
+        service.inspect_file_create({ source_path: supported, file_path: "other/a.json" }),
+      ).rejects.toMatchObject({ code: "request.validation_failed" });
+      await expect(
+        service.inspect_file_create({ source_path: supported, file_path: "CON/a.txt" }),
+      ).rejects.toMatchObject({ code: "request.validation_failed" });
     } finally {
       await database.close();
     }
@@ -553,7 +568,6 @@ describe("ProjectContentService", () => {
     const { database, service, lg_path } = await create_service();
     await database.transaction(lg_path, (writer) => {
       writer.set_meta(lg_path, "source_language", "JA");
-      writer.set_meta(lg_path, "skip_duplicate_source_text_enable", true);
       writer.add_asset(lg_path, "a.txt", Buffer.from("こんにちは"), "TXT");
       writer.set_items(lg_path, [
         create_persistent_item({
@@ -567,25 +581,37 @@ describe("ProjectContentService", () => {
     const before = await database.get_all_items(lg_path);
     const source = project_path("a.txt");
     fs.writeFileSync(source, "こんにちは\nこんにちは");
-    const result = await service.apply_file_changes({
+    const request = {
       projectPath: lg_path,
       source: "test",
       expectedSectionRevisions: { files: 0 },
-      revisionSections: ["files"],
-      creates: [{ source_path: source }],
+      revisionSections: ["files" as const],
       updates: [],
       deletes: [],
       signal: new AbortController().signal,
+    };
+    await expect(
+      service.apply_file_changes({ ...request, creates: [{ source_path: source }] }),
+    ).rejects.toMatchObject({
+      code: "request.validation_failed",
+      public_details: { conflicts: [{ conflict: "a.txt", files: [source, "a.txt"] }] },
+    });
+    expect(await database.get_all_items(lg_path)).toEqual(before);
+    const result = await service.apply_file_changes({
+      ...request,
+      creates: [{ source_path: source, file_path: "chapter\\a.txt" }],
     });
     expect(result).toMatchObject({
       kind: "applied",
-      files: { created: [{ files: 1, items: 2, renamed: [{ from: "a.txt", to: "a_2.txt" }] }] },
+      files: { created: [{ files: 1, items: 2 }] },
     });
     const items = await database.get_all_items(lg_path);
     expect(items[0]).toEqual(before[0]);
-    expect(items.slice(1).map((item) => item["status"])).toEqual(["NONE", "DUPLICATED"]);
+    expect(items.slice(1).map((item) => item["status"])).toEqual(["NONE", "NONE"]);
     expect(
-      items.slice(1).every((item) => Number(item["id"]) > 20 && item["file_path"] === "a_2.txt"),
+      items
+        .slice(1)
+        .every((item) => Number(item["id"]) > 20 && item["file_path"] === "chapter/a.txt"),
     ).toBe(true);
     await database.close();
   });
@@ -637,7 +663,7 @@ describe("ProjectContentService", () => {
     try {
       expect(await service.inspect_sources([game])).toMatchObject([
         {
-          files: [{ path: game, kind: "game" }],
+          files: [{ path: game, file_path: "agent-game.godot", kind: "game", file_type: "GODOT" }],
           godot_packs: [{ game_root: game, external_pcks: ["game.pck", "patch.pck"] }],
           failures: [],
         },
@@ -689,9 +715,9 @@ describe("ProjectContentService", () => {
       expect(preview.godot_packs?.[0]?.external_pcks).toEqual(["game.pck", "patch.pck"]);
       expect(fs.readdirSync(game).sort()).toEqual(["game.pck", "patch.pck"]);
       const body = {
-        files: preview.files.map(({ source_path, target_rel_path }) => ({
+        files: preview.files.map(({ source_path, file_path }) => ({
           source_path,
-          target_rel_path,
+          file_path,
         })),
         expected_section_revisions: { files: preview.files_revision, items: 0 },
         conflict_action: "replace",
@@ -713,7 +739,7 @@ describe("ProjectContentService", () => {
     }
   });
 
-  it("预览使用资产快照修订和准确拼写，同批同名来源分配独立名称", async () => {
+  it("预览固定资产快照修订及已有拼写，同批同名来源整组拒绝", async () => {
     const { database, service, lg_path } = await create_service();
     const sources = ["left/ A.json", "right/A.json", "other/A.json"].map(project_path);
     for (const source of sources) {
@@ -726,14 +752,16 @@ describe("ProjectContentService", () => {
         writer.add_asset(lg_path, "a.json", Buffer.from("{}"), "KVJSON");
         writer.set_meta(lg_path, "project_runtime_revision.files", 7);
       });
-      const preview = await service.preview_import_files({ source_paths: sources });
+      const preview = await service.preview_import_files({ source_paths: sources.slice(0, 2) });
       expect(preview.files_revision).toBe(7);
-      expect(preview.files.slice(0, 2)).toEqual([
-        { source_path: sources[0], target_rel_path: " a.json", conflict: true },
-        { source_path: sources[1], target_rel_path: "a.json", conflict: true },
+      expect(preview.files).toEqual([
+        { source_path: sources[0], file_path: " a.json", conflict: true },
+        { source_path: sources[1], file_path: "a.json", conflict: true },
       ]);
-      expect(preview.files[2]).toMatchObject({ source_path: sources[2], conflict: false });
-      expect(new Set(preview.files.map((file) => file.target_rel_path.toLowerCase())).size).toBe(3);
+      await expect(service.preview_import_files({ source_paths: sources })).rejects.toMatchObject({
+        code: "request.validation_failed",
+        public_details: { conflicts: [{ conflict: "a.json", files: sources.slice(1) }] },
+      });
     } finally {
       await database.close();
     }
@@ -750,8 +778,8 @@ describe("ProjectContentService", () => {
     try {
       const preview = await service.preview_import_files({ source_paths: [root, ordinary] });
       expect(preview.files).toEqual([
-        { source_path: root, target_rel_path: "broken-game", conflict: false },
-        { source_path: ordinary, target_rel_path: "normal.txt", conflict: false },
+        { source_path: root, file_path: "broken-game", conflict: false },
+        { source_path: ordinary, file_path: "normal.txt", conflict: false },
       ]);
       const result = await service.import_files({
         files: preview.files!,
@@ -804,7 +832,7 @@ describe("ProjectContentService", () => {
       });
       fs.renameSync(root, root + "-moved");
       await service.reset_files({
-        rel_paths: ["wolf.wolfrpg"],
+        file_paths: ["wolf.wolfrpg"],
         expected_section_revisions: { files: 2, items: 2 },
       });
       expect(
@@ -839,7 +867,7 @@ describe("ProjectContentService", () => {
       });
       await expect(
         service.reset_files({
-          rel_paths: ["renpy.renpy"],
+          file_paths: ["renpy.renpy"],
           expected_section_revisions: { files: 1, items: 1 },
         }),
       ).rejects.toMatchObject({ code: "runtime.disposed" });
@@ -874,7 +902,7 @@ describe("ProjectContentService", () => {
       await database.close();
       fs.renameSync(root, root + "-unavailable");
       await service.reset_files({
-        rel_paths: ["renpy.renpy"],
+        file_paths: ["renpy.renpy"],
         expected_section_revisions: { files: 1, items: 1 },
       });
       expect(
@@ -915,7 +943,7 @@ describe("ProjectContentService", () => {
       expect(preview).toEqual({
         files_revision: 0,
         contains_game: true,
-        files: [{ source_path: root, target_rel_path: "packed.rpgmaker", conflict: false }],
+        files: [{ source_path: root, file_path: "packed.rpgmaker", conflict: false }],
       });
       expect(fs.readdirSync(root).sort()).toEqual(["Game.exe", "Game.ini", "Game.rgss3a"]);
       await database.transaction(lg_path, (writer) =>
@@ -953,7 +981,7 @@ describe("ProjectContentService", () => {
       );
       fs.renameSync(root, root + "-moved");
       await service.reset_files({
-        rel_paths: ["packed.rpgmaker"],
+        file_paths: ["packed.rpgmaker"],
         expected_section_revisions: { files: 1, items: 1 },
       });
       expect(
@@ -963,54 +991,40 @@ describe("ProjectContentService", () => {
       await database.close();
     }
   });
-  it("同批同名游戏只分配一次，已有 game_2 保持不变且提交沿用预览名称", async () => {
+  it("同批同名游戏的预览与提交列出来源，且不会进入准备", async () => {
     const { database, service, lg_path } = await create_service();
+    const roots = [project_path("a/game"), project_path("b/game")];
+    const prepare = vi.spyOn(FileFormatService.prototype, "prepare_source");
     try {
-      const old = write_zip(new Map([["data/System.json", "{}"]]));
-      await database.transaction(lg_path, (writer) =>
-        writer.add_asset(lg_path, "game_2.zip", old, "RPGMAKER_MV_MZ"),
-      );
-      const roots = [project_path("a/game"), project_path("b/game")];
       for (const root of roots) {
         fs.mkdirSync(path.join(root, "data"), { recursive: true });
         fs.mkdirSync(path.join(root, "js"), { recursive: true });
         fs.writeFileSync(path.join(root, "data/System.json"), "{}");
         fs.writeFileSync(path.join(root, "js/rmmz_core.js"), "");
       }
-      const preview = await service.preview_import_files({ source_paths: roots });
-      expect(preview.files.map((file) => file.target_rel_path)).toEqual([
-        "game.rpgmaker",
-        "game_3.rpgmaker",
-      ]);
-      await service.import_files({
-        files: preview.files,
-        conflict_action: "replace",
-        expected_section_revisions: { files: 0, items: 0 },
-      });
-      expect((await database.get_all_asset_records(lg_path)).map((asset) => asset.path)).toEqual([
-        "game_2.zip",
-        "game.rpgmaker",
-        "game_3.rpgmaker",
-      ]);
-      expect((await database.read_asset_content(lg_path, "game_2.zip"))!.equals(old!)).toBe(true);
-      const replacement = await service.preview_import_files({ source_paths: [roots[0]!] });
-      expect(replacement.files).toMatchObject([
-        { target_rel_path: "game.rpgmaker", conflict: true },
-      ]);
-      fs.writeFileSync(path.join(roots[0]!, "data/System.json"), '{"gameTitle":"更新"}');
-      await service.import_files({
-        files: replacement.files,
-        conflict_action: "replace",
-        expected_section_revisions: { files: 1, items: 1 },
-      });
-      expect((await database.get_all_asset_records(lg_path)).map((asset) => asset.path)).toEqual([
-        "game_2.zip",
-        "game.rpgmaker",
-        "game_3.rpgmaker",
-      ]);
-      const saved = await database.read_asset_content(lg_path, "game.rpgmaker");
-      expect(zip_text(read_zip_fixture(saved!), "data/System.json")).toBe('{"gameTitle":"更新"}');
+      const error = {
+        code: "request.validation_failed",
+        public_details: {
+          conflicts: [
+            { conflict: "game.rpgmaker", files: roots },
+            { conflict: "game", files: roots },
+          ],
+        },
+      };
+      await expect(service.preview_import_files({ source_paths: roots })).rejects.toMatchObject(
+        error,
+      );
+      await expect(
+        service.import_files({
+          files: roots.map((source_path) => ({ source_path, file_path: "game.rpgmaker" })),
+          conflict_action: "replace",
+          expected_section_revisions: { files: 0, items: 0 },
+        }),
+      ).rejects.toMatchObject(error);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(await database.get_asset_count(lg_path)).toBe(0);
     } finally {
+      prepare.mockRestore();
       await database.close();
     }
   });
@@ -1024,7 +1038,7 @@ describe("ProjectContentService", () => {
       fs.writeFileSync(path.join(root, "data/System.json"), content);
       fs.writeFileSync(path.join(root, "js/rmmz_core.js"), "");
       await service.import_files({
-        files: [{ source_path: root, target_rel_path: "game.zip" }],
+        files: [{ source_path: root, file_path: "game.zip" }],
         conflict_action: "replace",
         expected_section_revisions: { files: 0, items: 0 },
       });
@@ -1039,16 +1053,20 @@ describe("ProjectContentService", () => {
           })),
         ),
       );
-      const preview = await service.preview_import_files({ source_paths: [root] });
-      const target = "game_2.rpgmaker";
-      expect(preview.files).toEqual([
-        { source_path: root, target_rel_path: target, conflict: false },
-      ]);
-      await service.import_files({
-        files: preview.files,
-        conflict_action: "replace",
-        inheritance_mode: "inherit",
-        expected_section_revisions: { files: 1, items: 1 },
+      await expect(service.preview_import_files({ source_paths: [root] })).rejects.toMatchObject({
+        code: "request.validation_failed",
+        public_details: { conflicts: [{ conflict: "game", files: [root, "game.zip"] }] },
+      });
+      const target = "v2/game.rpgmaker";
+      await service.apply_file_changes({
+        projectPath: lg_path,
+        source: "agent_workspace_apply",
+        expectedSectionRevisions: { files: 1 },
+        revisionSections: ["files"],
+        creates: [{ source_path: root, file_path: target, inheritance_mode: "inherit" }],
+        updates: [],
+        deletes: [],
+        signal: new AbortController().signal,
       });
       expect((await database.get_all_asset_records(lg_path)).map((asset) => asset.path)).toEqual([
         "game.zip",
@@ -1060,7 +1078,7 @@ describe("ProjectContentService", () => {
       expect(inherited).toMatchObject({ src: "こんにちは", dst: "继承译文", status: "PROCESSED" });
       const saved = await database.read_asset_content(lg_path, target);
       await service.delete_files({
-        rel_paths: ["game.zip"],
+        file_paths: ["game.zip"],
         expected_section_revisions: { files: 2, items: 2 },
       });
       expect(await database.get_all_asset_records(lg_path)).toMatchObject([
@@ -1072,53 +1090,6 @@ describe("ProjectContentService", () => {
       await database.close();
     }
   });
-  it.each(["game-first", "file-first", "mixed"])(
-    "追加预览名称与提交身份一致：%s",
-    async (order) => {
-      const { database, service, lg_path } = await create_service();
-      const game = project_path("a/game");
-      const ordinary = project_path("b/game");
-      fs.mkdirSync(path.join(game, "data"), { recursive: true });
-      fs.mkdirSync(path.join(game, "js"), { recursive: true });
-      fs.mkdirSync(ordinary, { recursive: true });
-      fs.writeFileSync(path.join(game, "data/System.json"), "{}");
-      fs.writeFileSync(path.join(game, "js/rmmz_core.js"), "");
-      fs.writeFileSync(path.join(ordinary, "readme.txt"), "说明");
-      const batches =
-        order === "mixed"
-          ? [[game, ordinary]]
-          : order === "game-first"
-            ? [[game], [ordinary]]
-            : [[ordinary], [game]];
-      const prepared_paths: string[] = [];
-      try {
-        for (const source_paths of batches) {
-          const preview = await service.preview_import_files({ source_paths });
-          const files = preview["files"] as JsonRecord[];
-          prepared_paths.push(...files.map((file) => String(file["target_rel_path"])));
-          await service.import_files({
-            files: files.map(({ source_path, target_rel_path }) => ({
-              source_path: source_path!,
-              target_rel_path: target_rel_path!,
-            })),
-            conflict_action: "replace",
-            expected_section_revisions: await database.read(
-              lg_path,
-              (access) =>
-                new ProjectDataReader(access).build_manifest(lg_path)["sectionRevisions"]!,
-            ),
-          });
-        }
-        const assets = await database.get_all_asset_records(lg_path);
-        expect(assets.map((asset) => asset.path)).toEqual(prepared_paths);
-        const regular = assets.find((asset) => asset.file_type === "TXT")!;
-        expect((await database.read_asset_content(lg_path, regular.path))?.toString()).toBe("说明");
-      } finally {
-        await database.close();
-      }
-    },
-  );
-
   it.each(["TXT", "RPGMAKER_MV_MZ"])(
     "正式导入拒绝绕过预览的祖先冲突，保留资产、条目与修订：%s",
     async (type) => {
@@ -1128,16 +1099,32 @@ describe("ProjectContentService", () => {
         await database.transaction(lg_path, (writer) =>
           writer.add_asset(lg_path, identity, Buffer.from("原稿"), type),
         );
-        const source = project_path("readme.txt");
+        const directory = project_path("game");
+        fs.mkdirSync(directory);
+        const source = path.join(directory, "readme.txt");
         fs.writeFileSync(source, "新文");
         const meta = await database.get_all_meta(lg_path);
+        const error = {
+          code: "request.validation_failed",
+          public_details: {
+            conflicts: [
+              {
+                conflict: "game",
+                files: expect.arrayContaining([source, identity]),
+              },
+            ],
+          },
+        };
+        await expect(
+          service.preview_import_files({ source_paths: [directory] }),
+        ).rejects.toMatchObject(error);
         await expect(
           service.import_files({
-            files: [{ source_path: source, target_rel_path: "game/readme.txt" }],
+            files: [{ source_path: source, file_path: "game/readme.txt" }],
             conflict_action: "replace",
             expected_section_revisions: { files: 0, items: 0 },
           }),
-        ).rejects.toMatchObject({ code: "request.validation_failed" });
+        ).rejects.toMatchObject(error);
         expect((await database.get_all_asset_records(lg_path)).map((asset) => asset.path)).toEqual([
           identity,
         ]);
@@ -1166,14 +1153,14 @@ describe("ProjectContentService", () => {
         files_revision: 0,
         contains_game: false,
         files: [
-          { source_path: source, target_rel_path: "script.txt", conflict: false },
-          { source_path: broken, target_rel_path: "broken.json", conflict: false },
+          { source_path: source, file_path: "script.txt", conflict: false },
+          { source_path: broken, file_path: "broken.json", conflict: false },
         ],
       });
       await service.import_files({
         files: [
           ...preview.files!,
-          ...retired.map((file) => ({ source_path: file, target_rel_path: path.basename(file) })),
+          ...retired.map((file) => ({ source_path: file, file_path: path.basename(file) })),
         ],
         conflict_action: "replace",
         expected_section_revisions: { files: 0, items: 0 },
@@ -1202,7 +1189,7 @@ describe("ProjectContentService", () => {
         (access) => new ProjectDataReader(access).build_manifest(lg_path).sectionRevisions!,
       );
     const request = async () => ({
-      files: [{ source_path: source, target_rel_path: "game.zip" }],
+      files: [{ source_path: source, file_path: "game.zip" }],
       conflict_action: "replace",
       expected_section_revisions: await revisions(),
     });
@@ -1259,7 +1246,7 @@ describe("ProjectContentService", () => {
           expect.stringContaining(internal_file_path),
           expect.objectContaining({
             context: {
-              warning: expect.objectContaining({ rel_path: "game.zip", internal_file_path, code }),
+              warning: expect.objectContaining({ file_path: "game.zip", internal_file_path, code }),
             },
           }),
         );
@@ -1267,20 +1254,21 @@ describe("ProjectContentService", () => {
         true,
       );
       expect((await database.read_asset_content(lg_path, "game.zip"))!.equals(saved)).toBe(true);
+      const wrong_source = path.join(source + "-moved", "data/New.json");
       await expect(
         service.import_files({
           ...(await request()),
-          files: [
-            {
-              source_path: path.join(source + "-moved", "data/New.json"),
-              target_rel_path: "game.zip",
-            },
-          ],
+          files: [{ source_path: wrong_source, file_path: "game.zip" }],
         }),
-      ).rejects.toMatchObject({ code: "file.parse_failed" });
+      ).rejects.toMatchObject({
+        code: "request.validation_failed",
+        public_details: {
+          conflicts: [{ conflict: "game.zip", files: [wrong_source, "game.zip"] }],
+        },
+      });
       expect((await database.read_asset_content(lg_path, "game.zip"))!.equals(saved)).toBe(true);
       await service.delete_files({
-        rel_paths: ["game.zip"],
+        file_paths: ["game.zip"],
         expected_section_revisions: await revisions(),
       });
       expect((await database.get_all_asset_records(lg_path)).map((file) => file.path)).toEqual([
@@ -1300,15 +1288,13 @@ describe("ProjectContentService", () => {
         writer.add_asset(lg_path, file, Buffer.from("{}"), "MESSAGEJSON"),
       );
       const preview = await service.preview_import_files({ source_paths: [source] });
-      expect(preview.files).toEqual([
-        { source_path: source, target_rel_path: file, conflict: true },
-      ]);
+      expect(preview.files).toEqual([{ source_path: source, file_path: file, conflict: true }]);
       await database.transaction(lg_path, (writer) =>
         writer.set_asset_file_type(lg_path, file, "KVJSON"),
       );
       fs.writeFileSync(source, '{"key":"追加"}');
       await service.import_files({
-        files: [{ source_path: source, target_rel_path: file, file_type: "MESSAGEJSON" }],
+        files: [{ source_path: source, file_path: file, file_type: "MESSAGEJSON" }],
         conflict_action: "replace",
         expected_section_revisions: { files: 0, items: 0 },
       });
@@ -1370,7 +1356,7 @@ describe("ProjectContentService", () => {
           fs.writeFileSync(target, content);
         }
         await service.import_files({
-          files: [{ source_path: source, target_rel_path: "game.zip" }],
+          files: [{ source_path: source, file_path: "game.zip" }],
           conflict_action: "replace",
           expected_section_revisions: { files: 0, items: 0 },
         });
@@ -1397,7 +1383,7 @@ describe("ProjectContentService", () => {
           ),
         );
         await service.reset_files({
-          rel_paths: ["game.zip"],
+          file_paths: ["game.zip"],
           expected_section_revisions: { files: 1, items: 1 },
         });
         expect(
@@ -1560,25 +1546,28 @@ describe("ProjectContentService", () => {
     const { database, service, lg_path } = await create_service();
     try {
       await database.transaction(lg_path, (writer) => {
-        writer.add_asset(lg_path, "a.txt", Buffer.from("原文"), "TXT");
+        writer.add_asset(lg_path, "a.json", Buffer.from("{}"), "KVJSON");
         writer.set_items(lg_path, [
-          create_persistent_item({ item_id: 1, row_number: 1 }),
-          create_persistent_item({ item_id: 2, row_number: 2 }),
+          create_persistent_item({
+            file_path: "a.json",
+            file_type: "KVJSON",
+            src: "こんにちは",
+            status: "RULE_SKIPPED",
+          }),
         ]);
       });
-      const patch = { skip_duplicate_source_text_enable: false, mtool_optimizer_enable: false };
+      const patch = { mtool_optimizer_enable: false };
       await service.update_project_settings(patch);
-      await service.update_project_settings({ skip_duplicate_source_text_enable: true });
       expect((await database.get_all_items(lg_path)).map((item) => item["status"])).toEqual([
         "NONE",
-        "DUPLICATED",
       ]);
       const before = await database.get_all_meta(lg_path);
-      expect(before).toMatchObject({ ...patch, skip_duplicate_source_text_enable: true });
+      expect(before).toMatchObject(patch);
       expect(before).not.toHaveProperty("prefilter_config");
-      await expect(
-        service.update_project_settings({ skip_duplicate_source_text_enable: true }),
-      ).resolves.toEqual({ accepted: true, changes: [] });
+      await expect(service.update_project_settings(patch)).resolves.toEqual({
+        accepted: true,
+        changes: [],
+      });
       expect(await database.get_all_meta(lg_path)).toEqual(before);
     } finally {
       await database.close();
@@ -1645,13 +1634,13 @@ describe("ProjectContentService", () => {
       const before = await database.get_all_items(lg_path);
       await expect(
         service.reset_files({
-          rel_paths: ["a.txt"],
+          file_paths: ["a.txt"],
           expected_section_revisions: { files: 1, items: 0 },
         }),
       ).rejects.toMatchObject({ code: "data.revision_conflict" });
       expect(await database.get_all_items(lg_path)).toEqual(before);
       const ack = await service.reset_files({
-        rel_paths: ["a.txt"],
+        file_paths: ["a.txt"],
         expected_section_revisions: { files: 0, items: 0 },
       });
       const items = await database.get_all_items(lg_path);
@@ -1699,7 +1688,7 @@ describe("ProjectContentService", () => {
         return parse.apply(this, args);
       });
       await service.reset_files({
-        rel_paths: ["a.txt", "b.txt"],
+        file_paths: ["a.txt", "b.txt"],
         expected_section_revisions: { files: 0, items: 0 },
       });
       expect(await database.get_all_items(lg_path)).toEqual([]);
@@ -1925,7 +1914,7 @@ describe("ProjectContentService", () => {
         exported.candidates.find((item) => item.text === "已有译文")?.coordinates,
       ).toMatchObject([{ slot: 1 }, { slot: 2 }]);
       await service.reset_files({
-        rel_paths: [file],
+        file_paths: [file],
         expected_section_revisions: { files: 0, items: 0 },
       });
       const file_reset = await database.get_all_items(lg_path);
@@ -2126,7 +2115,7 @@ describe("ProjectContentService", () => {
 
     await expect(
       service.reset_files({
-        rel_paths: ["a.txt"],
+        file_paths: ["a.txt"],
         project_settings: { source_language: "EN" },
         expected_section_revisions: { items: 0 },
       }),
@@ -2156,7 +2145,7 @@ describe("ProjectContentService", () => {
     const { parse_started, release_parse } = pause_next_parse_asset();
 
     const import_files_promise = service.import_files({
-      files: [{ source_path: second_source, target_rel_path: "b.txt" }],
+      files: [{ source_path: second_source, file_path: "b.txt" }],
       conflict_action: "skip",
       expected_section_revisions: { files: 0, items: 0 },
     });
@@ -2208,8 +2197,8 @@ describe("ProjectContentService", () => {
 
     await service.import_files({
       files: [
-        { source_path: conflict_source, target_rel_path: "a.txt" },
-        { source_path: new_source, target_rel_path: "b.txt" },
+        { source_path: conflict_source, file_path: "a.txt" },
+        { source_path: new_source, file_path: "b.txt" },
       ],
       conflict_action: "skip",
       expected_section_revisions: { files: 0, items: 0 },
@@ -2236,8 +2225,8 @@ describe("ProjectContentService", () => {
     fs.writeFileSync(broken_json, kind === "json" ? "{" : evb_fixture(new Map()).subarray(0, -1));
     const ack = await service.import_files({
       files: [
-        { source_path: valid_source, target_rel_path: "valid.txt" },
-        { source_path: broken_json, target_rel_path: "broken.json" },
+        { source_path: valid_source, file_path: "valid.txt" },
+        { source_path: broken_json, file_path: "broken.json" },
       ],
       conflict_action: "replace",
       expected_section_revisions: { files: 0, items: 0 },
@@ -2269,7 +2258,7 @@ describe("ProjectContentService", () => {
 
     await expect(
       service.import_files({
-        files: [{ source_path: broken_json, target_rel_path: "broken.json" }],
+        files: [{ source_path: broken_json, file_path: "broken.json" }],
         conflict_action: "replace",
         expected_section_revisions: { files: 0, items: 0 },
       }),
@@ -2302,7 +2291,7 @@ describe("ProjectContentService", () => {
     );
 
     const ack = await service.import_files({
-      files: [{ source_path: replace_source, target_rel_path: "a.txt" }],
+      files: [{ source_path: replace_source, file_path: "a.txt" }],
       conflict_action: "replace",
       expected_section_revisions: { files: 0, items: 0 },
     });
@@ -2351,7 +2340,7 @@ describe("ProjectContentService", () => {
       ]),
     );
     await service.import_files({
-      files: [{ source_path: replace_source, target_rel_path: "a.txt" }],
+      files: [{ source_path: replace_source, file_path: "a.txt" }],
       conflict_action: "replace",
       inheritance_mode: "inherit",
       expected_section_revisions: { files: 0, items: 0 },
@@ -2392,7 +2381,7 @@ describe("ProjectContentService", () => {
         ),
       );
       await service.import_files({
-        files: [{ source_path, target_rel_path: "a.txt" }],
+        files: [{ source_path, file_path: "a.txt" }],
         inheritance_mode: "inherit",
         conflict_action: "replace",
         expected_section_revisions: { files: 0, items: 0 },
@@ -2413,7 +2402,6 @@ describe("ProjectContentService", () => {
     const settings = {
       source_language: "ALL",
       mtool_optimizer_enable: true,
-      skip_duplicate_source_text_enable: false,
     };
     await database.transaction(lg_path, (writer) => writer.upsert_meta_entries(lg_path, settings));
     const cache = new ProjectCache({
@@ -2430,11 +2418,7 @@ describe("ProjectContentService", () => {
     try {
       const preview = await service.preview_import_files({ source_paths });
       const candidates = preview.files as unknown as WorkbenchImportFileCandidate[];
-      expect(candidates.map((file) => file.target_rel_path)).toEqual([
-        " a.json",
-        "a.json",
-        " blank.txt",
-      ]);
+      expect(candidates.map((file) => file.file_path)).toEqual([" a.json", "a.json", " blank.txt"]);
       expect(candidates.map((file) => file.source_path)).toEqual(source_paths);
       const import_plan = create_workbench_import_files_plan({
         state: { files: [], section_revisions: { files: 0, items: 0 } },
@@ -2462,12 +2446,16 @@ describe("ProjectContentService", () => {
         return { files: result.snapshot.entries, section_revisions: result.sectionRevisions };
       }
       let state = await read_planning_state();
-      expect(state.files.map((file) => file.rel_path)).toEqual([" a.json", "a.json", " blank.txt"]);
-      expect(state.files.find((file) => file.rel_path === " blank.txt")).toMatchObject({
+      expect(state.files.map((file) => file.file_path)).toEqual([
+        " a.json",
+        "a.json",
+        " blank.txt",
+      ]);
+      expect(state.files.find((file) => file.file_path === " blank.txt")).toMatchObject({
         file_type: "TXT",
         progress: { total_items: 0 },
       });
-      const reset = create_workbench_reset_file_plan({ state, rel_path: " a.json" });
+      const reset = create_workbench_reset_file_plan({ state, file_path: " a.json" });
       await service.reset_files(reset.requestBody as JsonRecord);
       expect(
         (await database.get_all_items(lg_path))
@@ -2483,22 +2471,22 @@ describe("ProjectContentService", () => {
       state = await read_planning_state();
       const order = [" blank.txt", "a.json", " a.json"];
       await service.reorder_files(
-        create_workbench_reorder_plan({ state, ordered_rel_paths: order })
+        create_workbench_reorder_plan({ state, ordered_file_paths: order })
           .requestBody as JsonRecord,
       );
       state = await read_planning_state();
-      expect(state.files.map((file) => file.rel_path)).toEqual(order);
+      expect(state.files.map((file) => file.file_path)).toEqual(order);
       await service.rename_file(
         create_workbench_rename_file_plan({
           state,
-          rel_path: " blank.txt",
-          new_rel_path: " moved.txt",
+          file_path: " blank.txt",
+          new_file_path: " moved.txt",
         }).requestBody as JsonRecord,
       );
       expect(await database.read_asset_content(lg_path, " moved.txt")).not.toBeNull();
       state = await read_planning_state();
       await service.delete_files(
-        create_workbench_delete_files_plan({ state, rel_paths: [" a.json"] })
+        create_workbench_delete_files_plan({ state, file_paths: [" a.json"] })
           .requestBody as JsonRecord,
       );
       expect((await database.get_all_asset_records(lg_path)).map((file) => file.path)).toEqual([
@@ -2509,9 +2497,9 @@ describe("ProjectContentService", () => {
         "a.json",
       ]);
       state = await read_planning_state();
-      expect(state.files.map((file) => file.rel_path)).toEqual([" moved.txt", "a.json"]);
+      expect(state.files.map((file) => file.file_path)).toEqual([" moved.txt", "a.json"]);
       await service.delete_files(
-        create_workbench_delete_files_plan({ state, rel_paths: [" moved.txt", "a.json"] })
+        create_workbench_delete_files_plan({ state, file_paths: [" moved.txt", "a.json"] })
           .requestBody as JsonRecord,
       );
       expect((await read_planning_state()).files).toEqual([]);
@@ -2531,7 +2519,7 @@ describe("ProjectContentService", () => {
     );
 
     const ack = await service.reorder_files({
-      ordered_rel_paths: ["b.txt", "a.txt"],
+      ordered_file_paths: ["b.txt", "a.txt"],
       expected_section_revisions: { files: 0 },
     });
 
@@ -2576,7 +2564,7 @@ describe("ProjectContentService", () => {
       ]),
     );
     await service.reset_files({
-      rel_paths: ["a.txt"],
+      file_paths: ["a.txt"],
       expected_section_revisions: { files: 0, items: 0 },
     });
 
@@ -2613,7 +2601,7 @@ describe("ProjectContentService", () => {
       ]),
     );
     const ack = await service.delete_files({
-      rel_paths: ["a.txt"],
+      file_paths: ["a.txt"],
       expected_section_revisions: { files: 0, items: 0 },
     });
 
@@ -2686,7 +2674,7 @@ describe("ProjectContentService", () => {
 
     await expect(
       service.reorder_files({
-        ordered_rel_paths: ["b.txt", "a.txt"],
+        ordered_file_paths: ["b.txt", "a.txt"],
         expected_section_revisions: { files: 0 },
       }),
     ).rejects.toThrow(expect.objectContaining({ code: "runtime.busy" }));
@@ -2709,7 +2697,7 @@ describe("ProjectContentService", () => {
 
     await expect(
       service.reorder_files({
-        ordered_rel_paths: ["a.txt"],
+        ordered_file_paths: ["a.txt"],
         expected_section_revisions: { files: 0 },
       }),
     ).rejects.toThrow("事务失败");
@@ -2717,7 +2705,7 @@ describe("ProjectContentService", () => {
     transaction_spy.mockRestore();
     await expect(
       service.reorder_files({
-        ordered_rel_paths: ["a.txt"],
+        ordered_file_paths: ["a.txt"],
         expected_section_revisions: { files: 0 },
       }),
     ).resolves.toMatchObject({

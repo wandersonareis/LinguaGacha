@@ -2,7 +2,6 @@ import {
   Ban,
   CircleCheck,
   CircleMinus,
-  CopyX,
   Eraser,
   Eye,
   ListChecks,
@@ -13,7 +12,7 @@ import {
 } from "lucide-react";
 import { type JSX, useMemo, type ReactNode } from "react";
 
-import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item";
+import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item-kinds";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
   PROOFREADING_STATUS_LABEL_KEY_BY_CODE,
@@ -102,20 +101,8 @@ function resolve_status_icon(status: string): typeof CircleCheck | null {
   if (status === "RULE_SKIPPED") {
     return ListX;
   }
-  if (status === "DUPLICATED") {
-    return CopyX;
-  }
 
   return null;
-}
-
-/** 成功突出显示，其余状态使用中性图标色。 */
-function resolve_status_icon_tone(status: string): ProofreadingStatusIconTone {
-  if (status === "PROCESSED") {
-    return "success";
-  }
-
-  return "neutral";
 }
 
 // 正文负责单行展示，尾部按钮通过表格交互标记独立预览全文。
@@ -170,6 +157,7 @@ function ProofreadingTextCell(props: {
 function ProofreadingStatusIndicator(props: {
   tone: ProofreadingStatusIconTone;
   icon: ReactNode;
+  label?: string;
   children: ReactNode;
 }): JSX.Element {
   return (
@@ -180,6 +168,8 @@ function ProofreadingStatusIndicator(props: {
             className={`proofreading-page__status-icon proofreading-page__status-icon--${props.tone}`}
             data-app-table-ignore-box-select="true"
             data-app-table-ignore-row-click="true"
+            role={props.label === undefined ? undefined : "status"}
+            aria-label={props.label}
           >
             {props.icon}
           </span>
@@ -205,22 +195,23 @@ function ProofreadingStatusCell(props: {
       props.status as keyof typeof PROOFREADING_STATUS_LABEL_KEY_BY_CODE
     ];
   const status_label = status_label_key === undefined ? props.status : t(status_label_key);
-  if (props.retranslating)
+  if (props.retranslating) {
+    const retranslate_label = t("app.tooltip.value", {
+      TITLE: t("proofreading_page.fields.status"),
+      VALUE: t("proofreading_page.action.retranslate"),
+    });
     return (
       <div className="proofreading-page__status-icons">
         <ProofreadingStatusIndicator
           tone="neutral"
           icon={<Spinner className="proofreading-page__status-spinner" />}
+          label={retranslate_label}
         >
-          <p>
-            {t("app.tooltip.value", {
-              TITLE: t("proofreading_page.fields.status"),
-              VALUE: t("proofreading_page.action.retranslate"),
-            })}
-          </p>
+          <p>{retranslate_label}</p>
         </ProofreadingStatusIndicator>
       </div>
     );
+  }
   if (StatusIcon === null && props.warnings.length === 0) return null;
   const warning_label = read_proofreading_warning_codes(props.warnings)
     .map((warning) => {
@@ -232,7 +223,7 @@ function ProofreadingStatusCell(props: {
     <div className="proofreading-page__status-icons">
       {StatusIcon && (
         <ProofreadingStatusIndicator
-          tone={resolve_status_icon_tone(props.status)}
+          tone={props.status === "PROCESSED" ? "success" : "neutral"}
           icon={<StatusIcon />}
         >
           <p>

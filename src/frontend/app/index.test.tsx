@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentChatSnapshot } from "@shared/agent";
 import { create_text_resolver } from "@shared/i18n";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
-import { PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY } from "@frontend/features/project-lifecycle/project-language-preference";
+import { PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY } from "@frontend/features/project-language/project-language-preference";
 import {
   create_desktop_bridge_api_mock,
   type DesktopBridgeApiMockOverrides,
@@ -96,6 +96,34 @@ it("更新重启等待页面保存，保存失败后允许重试", async () => {
     latest_version: "1.2.4",
     zip_path: "update.zip",
   });
+});
+
+it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退出等待保存", async (supported) => {
+  desktop.api_get.mockReturnValue(new Promise(() => {}));
+  save.mockResolvedValue(true);
+  const quitApp = vi.fn();
+  const minimizeToTray = vi.fn();
+  const onWindowCloseRequest = vi.fn((_open: () => void) => () => {});
+  await render_app({
+    shell: { supportsMinimizeToTray: supported },
+    methods: { quitApp, minimizeToTray, onWindowCloseRequest },
+  });
+  const open = onWindowCloseRequest.mock.calls[0]![0];
+  await act(async () => open());
+  const action = (slot: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-slot="alert-dialog-${slot}"]`);
+  expect(Boolean(action("secondary-action"))).toBe(supported);
+  if (supported) {
+    await act(async () => action("primary-action")!.click());
+    expect(minimizeToTray).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(action("primary-action")).toBeNull();
+    await act(async () => open());
+  }
+  const quit = action(supported ? "secondary-action" : "primary-action")!;
+  await act(async () => quit.click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(quitApp).toHaveBeenCalledOnce();
 });
 
 const temporary_project = {
@@ -233,11 +261,13 @@ it("侧栏创建入口复用已有临时工程且不弹语言或保存对话框"
   await vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
   await act(async () => button("创建工程").click());
   expect(pickProjectSavePath).not.toHaveBeenCalled();
-  expect(
-    desktop.api_fetch.mock.calls.filter(
-      ([route]) => route === "/api/session/project/create-temporary",
-    ),
-  ).toHaveLength(2);
+  const create_requests = desktop.api_fetch.mock.calls.filter(
+    ([route]) => route === "/api/session/project/create-temporary",
+  );
+  expect(create_requests).toHaveLength(2);
+  expect(create_requests[0]?.[1]).toEqual({
+    languages: { source_language: "EN", target_language: "ZH" },
+  });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(container.querySelector('[aria-current="page"]')?.textContent).toContain(
     create_text_resolver("zh-CN")("project.temporary.name"),
@@ -288,6 +318,7 @@ it("临时工程从技能页返回 Agent 时保留草稿并选中预填占位符
   await vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
   await act(async () => editor().dispatch({ changes: { from: 0, insert: "原草稿" } }));
   await act(async () => button("技能").click());
+  await act(() => vi.dynamicImportSettled());
   await act(async () => button("安装指南").click());
   const action = document.querySelector<HTMLButtonElement>(
     '[data-slot="alert-dialog-primary-action"]',

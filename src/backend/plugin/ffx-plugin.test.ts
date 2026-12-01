@@ -100,11 +100,11 @@ describe.skipIf(!fs.existsSync(host))("FFX plugin", () => {
     fs.writeFileSync(file, source);
 
     const [entry] = await service.discover_import_sources([
-      { source_path: file, rel_path: "battle.po" },
+      { source_path: file, file_path: "battle.po" },
     ]);
     expect(entry!.source.kind).toBe("file");
     const parsed = await service.parse_asset(
-      entry!.rel_path,
+      entry!.file_path,
       fs.readFileSync(entry!.source_path),
       entry!.file_type,
     );

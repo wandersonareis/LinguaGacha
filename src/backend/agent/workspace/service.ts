@@ -56,7 +56,7 @@ import type {
   AgentWorkspaceWriteRisk,
 } from "./approval";
 import {
-  PROJECT_DATA_SECTIONS,
+  is_same_section_revisions,
   type ProjectDataSectionRevisions,
 } from "../../../shared/project-event";
 import { PROOFREADING_WARNING_CODES } from "../../../shared/proofreading/proofreading-types";
@@ -182,8 +182,8 @@ export class AgentWorkspaceService {
     return [
       ...this.options.cache.files.readFileEntries().map((file): AgentFileCandidate => ({
         kind: "workspace",
-        path: file.rel_path,
-        count: counts.get(file.rel_path) ?? 0,
+        path: file.file_path,
+        count: counts.get(file.file_path) ?? 0,
       })),
       ...(this.upload_store?.list() ?? []).map((file): AgentFileCandidate => ({
         kind: "upload",
@@ -208,7 +208,10 @@ export class AgentWorkspaceService {
       database: Pick<ProjectDatabase, "read_asset_content" | "read_knowledge">;
       knowledge: Pick<ProjectKnowledgeService, "read">; // 投影与知识页共用补位模板
       runtimeGate: Pick<ProjectOperationGate, "run_agent_project_write">;
-      files: Pick<ProjectContentService, "inspect_sources" | "apply_file_changes">;
+      files: Pick<
+        ProjectContentService,
+        "inspect_sources" | "inspect_file_create" | "apply_file_changes"
+      >;
       writeStore: Pick<ProjectWriteStore, "apply_agent_workspace_changes">;
       logManager: Pick<LogWriter, "warning" | "scope">;
       run: AgentWorkspaceRunPort;
@@ -481,7 +484,7 @@ export class AgentWorkspaceService {
     const baseline = { revisions, language };
     const current_items = this.options.cache.items.readItems();
     const snapshot_files = this.options.cache.files.readFileEntries().map((entry) => ({
-      file_path: entry.rel_path,
+      file_path: entry.file_path,
       file_type: entry.file_type,
     }));
     const file_order = new Map(snapshot_files.map((file, i) => [file.file_path, i]));
@@ -622,7 +625,7 @@ export class AgentWorkspaceService {
           filesRevision: snapshot.revisions.files ?? 0,
           files: this.options.cache.files
             .readFileEntries()
-            .map((entry) => ({ file_path: entry.rel_path, file_type: entry.file_type })),
+            .map((entry) => ({ file_path: entry.file_path, file_type: entry.file_type })),
         });
         // 脚本可能删除运行目录和变更目录。每次执行前补齐目录，保留已有提交意图。
         const directories = new Set([
@@ -682,8 +685,8 @@ export class AgentWorkspaceService {
                 );
                 return result.map((entry, index) => ({ ...entry, source_path: sources[index]! }));
               },
-              generateFiles: async () => {
-                const result = await generate_files();
+              generateFiles: async (options) => {
+                const result = await generate_files(options);
                 request.onFilesGenerated?.();
                 return result;
               },
@@ -781,16 +784,15 @@ export class AgentWorkspaceService {
           knowledge: parsed.batch.knowledge.length
             ? await this.options.database.read_knowledge(projectPath)
             : null,
-          items: parsed.batch.items.length > 0 ? this.options.cache.items.readItems() : [],
+          items: [...new Set(parsed.batch.items.map((item) => item.item_id))].flatMap(
+            (id) => this.options.cache.items.readItem(id) ?? [],
+          ),
           quality: Object.fromEntries(
             QUALITY_RULE_KINDS.map((kind) => [kind, quality[kind].entries]),
           ),
           prompts: parsed.batch.prompts.length
             ? project_workspace_prompts(this.options.cache.prompts.readBlock())
             : {},
-          duplicateFilterEnabled:
-            parsed.batch.items.length > 0 &&
-            this.options.cache.settings.readBlock().skip_duplicate_source_text_enable,
         };
         preview = resolve_agent_workspace_writes({ batch: parsed.batch, current });
         const write_preview = build_write_preview({
@@ -892,11 +894,12 @@ export class AgentWorkspaceService {
       parsed,
       current: this.options.cache.files
         .readFileEntries()
-        .map((file) => ({ path: file.rel_path, file_type: file.file_type })),
+        .map((file) => ({ path: file.file_path, file_type: file.file_type })),
       stale:
         (active.revisions.files ?? 0) !== (this.options.cache.readSectionRevisions().files ?? 0),
       resolve: (source) => this.resolve_source_path(source),
       inspect: this.options.files.inspect_sources.bind(this.options.files),
+      inspect_create: this.options.files.inspect_file_create.bind(this.options.files),
     });
     // 拒绝回执保留来源准备产生的目录变化。
     const reject = async (
@@ -1001,10 +1004,7 @@ export class AgentWorkspaceService {
 
   /** 工程修订涵盖设置变更，异步准备后按修订验收整份快照。 */
   private is_snapshot_fresh(active: ActiveAgentWorkspace): boolean {
-    const revisions = this.options.cache.readSectionRevisions();
-    return PROJECT_DATA_SECTIONS.every(
-      (section) => (revisions[section] ?? 0) === (active.revisions[section] ?? 0),
-    );
+    return is_same_section_revisions(this.options.cache.readSectionRevisions(), active.revisions);
   }
 
   /** apply 仍要求已有脚本准备出的活动快照。 */
@@ -1040,9 +1040,10 @@ export class AgentWorkspaceService {
       files: args.files.filter((file) => cache.assets.get(file.file_path)?.retry ?? true),
       readAsset: (file_path) =>
         this.options.database.read_asset_content(this.options.projectPath, file_path),
-      report: (asset, diagnostic) =>
+      report: (asset, { error, ...diagnostic }) =>
         this.log.warning("Agent 原稿准备未完成。", {
           source: "agent_workspace",
+          error, // 日志摘要从顶层异常读取诊断。
           context: { asset, ...diagnostic },
         }),
     });

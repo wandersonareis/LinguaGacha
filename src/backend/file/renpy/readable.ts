@@ -8,7 +8,7 @@ import {
   type ReadableFile,
 } from "../shared/game/readable";
 import { extract_script, type RenpyCandidate } from "./extract";
-import { read_member } from "./member";
+import { read_member, RENPY_SCRIPT_MEMBER } from "./member";
 import { attributes, class_name, resolve_node, type PickleNode } from "./pickle";
 import { read_renpy_format_metadata } from "./profile";
 import { PythonSession } from "./python-syntax";
@@ -21,6 +21,7 @@ import {
   node_children as children,
   node_text,
   node_value as value,
+  renpy_arguments,
   statement_line,
 } from "./script";
 
@@ -47,7 +48,7 @@ export async function* read_renpy_projections(
   using session = await PythonSession.create();
   for (const [file, entry] of files) {
     signal?.throwIfAborted();
-    if (file === GAME_METADATA_MEMBER) continue;
+    if (!RENPY_SCRIPT_MEMBER.test(file)) continue;
     yield* write_projection(
       file,
       async () => {
@@ -430,23 +431,15 @@ async function render_block(
 
 /** `ArgumentInfo` 写作调用参数列表，缺失时为空。 */
 function argument_parts(edge: PickleNode | undefined): Part[] {
-  if (!edge || resolve_node(edge).kind !== "object") return [];
-  const fields = attributes(edge);
-  const indexes = (name: string) =>
-    new Set(children(fields.get(name)).map((entry) => Number(value(entry))));
-  const starred = indexes("starred_indexes"),
-    doublestarred = indexes("doublestarred_indexes");
+  const args = renpy_arguments(edge);
+  if (!args) return [];
   return [
     "(",
-    ...children(fields.get("arguments")).flatMap((pair, index) => {
-      const [name, expression] = children(pair);
-      const prefix = starred.has(index)
-        ? "*"
-        : doublestarred.has(index)
-          ? "**"
-          : text(name) && text(name) + "=";
-      return [index ? ", " : "", prefix, code_of(expression)];
-    }),
+    ...args.flatMap(([prefix, expression], index) => [
+      index ? ", " : "",
+      prefix,
+      code_of(expression),
+    ]),
     ")",
   ];
 }

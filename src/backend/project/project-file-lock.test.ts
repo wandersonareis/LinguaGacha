@@ -124,21 +124,6 @@ describe("ProjectFileLock", () => {
       await lock.release();
     }
   });
-
-  it("持锁期间占用删除保护句柄，释放时先关闭", async () => {
-    using temp = create_temp();
-    const project = write_project(temp.path, "demo.lg");
-    const close = vi.fn();
-    const guard_factory = vi.fn(() => ({ close }));
-    const lock = await ProjectFileLock.acquire(project, {
-      ...lock_options(temp.path),
-      guard_factory,
-    });
-    expect(guard_factory).toHaveBeenCalledTimes(2);
-    expect(close).not.toHaveBeenCalled();
-    await lock.release();
-    expect(close).toHaveBeenCalledTimes(2);
-  });
 });
 
 function create_temp() {

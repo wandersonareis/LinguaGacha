@@ -1,3 +1,4 @@
+import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
 import { type JSX, memo, useMemo, useState } from "react";
 import { Image } from "lucide-react";
 
@@ -8,10 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@frontend/shadcn/tabs"
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import {
-  AGENT_STATUS_LABEL_KEYS,
-  useAgentElapsed,
-} from "@frontend/pages/agent-page/agent-entry-status";
+import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
 import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { AgentToolImage } from "./agent-tool-image";
 import { format_agent_tool_payload } from "./agent-tool-payload";
@@ -97,12 +95,10 @@ function AgentToolDetailDialogContent(
   const active = entry.status === "running";
   const duration = useAgentElapsed(entry.createdAt, active);
   const status_label = t(AGENT_STATUS_LABEL_KEYS[entry.status]);
-  const title = t("agent_page.tool.details", { tool: label });
   return (
     <AppPageDialog
       open
       size="viewport"
-      title={title}
       onClose={props.on_close}
       bodyClassName="overflow-hidden p-0"
     >
@@ -127,7 +123,7 @@ function AgentToolDetailDialogContent(
         className="agent-tool-detail__tabs"
       >
         <div className="agent-tool-detail__toolbar">
-          <TabsList aria-label={title} className="agent-tool-detail__tab-list">
+          <TabsList aria-label={label} className="agent-tool-detail__tab-list">
             <TabsTrigger value="input">{t("agent_page.tool.input")}</TabsTrigger>
             <TabsTrigger value="output">{t("agent_page.tool.output")}</TabsTrigger>
             {image_tabs.map(({ index, label }) => (

@@ -1,7 +1,8 @@
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
 
-import { JSON_VALUE_SCHEMA, is_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
+import { JSON_VALUE_SCHEMA } from "../../domain/json-schema";
 import { ITEM_STATUSES } from "../../domain/item";
 import { AppError } from "../../shared/error";
 

@@ -121,6 +121,7 @@ export class GuiBackendBootstrap {
         publishEvent: (topic, payload) => event_stream.publish(topic, payload),
         openOutputFolder: this.options.openDirectory,
         backendParsersDirectory: this.options.resources.backendParsersDirectory,
+        fontsDirectory: this.options.resources.fontsDirectory,
         workerExecution: this.options.workerExecution,
       });
       this.services = services;
