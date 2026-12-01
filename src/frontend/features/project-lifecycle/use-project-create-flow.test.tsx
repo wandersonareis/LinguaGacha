@@ -94,6 +94,20 @@ it("显式名称在无来源的 SOURCE 模式下进入另存为", async () => {
   expect(window.desktopApp.pickProjectSavePath).toHaveBeenCalledWith("新工程.lg");
 });
 
+it("显式名称去除重复扩展名后进入另存为", async () => {
+  await expect(flow.resolve_project_save_path({ custom_name: " 新工程.lg " })).resolves.toBe(
+    "E:/manual.lg",
+  );
+  expect(window.desktopApp.pickProjectSavePath).toHaveBeenCalledWith("新工程.lg");
+});
+
+it("非法显式名称在写入前被拒绝", async () => {
+  await expect(flow.resolve_project_save_path({ custom_name: "a/b" })).rejects.toMatchObject({
+    code: "request.validation_failed",
+  });
+  expect(window.desktopApp.pickProjectSavePath).not.toHaveBeenCalled();
+});
+
 it("FIXED 首次选择目录后保存设置并解析目标", async () => {
   mocks.state.settings_snapshot.project_save_mode = "FIXED";
   await expect(flow.resolve_project_save_path({ custom_name: "新工程" })).resolves.toBe(
