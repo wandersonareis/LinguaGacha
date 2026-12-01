@@ -114,7 +114,7 @@ export async function write(
     case FFX_JSON_FILE_TYPE:
       return { translated: render_ffx_json(items, text_of(input.asset)) };
     case FFX_CSV_FILE_TYPE:
-      return { translated: render_ffx_csv(items) };
+      return { translated: render_ffx_csv(items, text_of(input.asset)) };
     case FFX_XLSX_FILE_TYPE:
       return { translated: await render_ffx_xlsx(items, input.asset) };
     case FFX_STRINGS_FILE_TYPE:

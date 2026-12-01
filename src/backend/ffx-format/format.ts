@@ -44,15 +44,16 @@ export class FFXFormat {
       return { items: read_po_items(text, rel_path), file_type: FFX_PO_FILE_TYPE };
     }
 
-    // JSON: a estrutura metadata/rows confirma o formato.
+    // JSON: a estrutura metadata/rows confirma o formato；版本错误保留具体诊断。
     if (ext === ".json") {
+      let data: unknown;
       try {
-        const data = FfxJsonTool.parseStrict(text);
-        if (is_ffx_json(data)) {
-          return { items: read_ffx_json(data, rel_path), file_type: FFX_JSON_FILE_TYPE };
-        }
+        data = FfxJsonTool.parseStrict(text);
       } catch {
-        // JSON inválido ou de outro formato; tenta os próximos.
+        // JSON inválido ou de outro formato；tenta os próximos。
+      }
+      if (is_ffx_json(data)) {
+        return { items: read_ffx_json(data, rel_path), file_type: FFX_JSON_FILE_TYPE };
       }
     }
 
@@ -104,7 +105,13 @@ export class FFXFormat {
             );
             break;
           case FFX_CSV_FILE_TYPE:
-            await write_ffx_csv(group, rel_path, paths.translated_path, this.ports);
+            await write_ffx_csv(
+              group,
+              rel_path,
+              paths.translated_path,
+              await this.ports.decode_text(original),
+              this.ports,
+            );
             break;
           case FFX_XLSX_FILE_TYPE:
             await write_ffx_xlsx(group, rel_path, paths.translated_path, original, this.ports);

@@ -264,9 +264,12 @@ export class FileFormatService {
       const resolved = await discover_source(entry.source_path, this.native_fs, signal);
       const file_type = entry.file_type ?? resolved.file_type;
       // 正式提交与预览使用同一来源格式范围，避免直接提交时把未知文件保存为 NONE。
+      const extension = path.extname(resolved.source_path).toLowerCase();
+      const plugin_extensions = this.plugin_service?.known_extensions() ?? [];
       const unsupported_file =
         resolved.source.kind === "file" &&
-        !SOURCE_FILE_TYPES.has(path.extname(resolved.source_path).toLowerCase());
+        !SOURCE_FILE_TYPES.has(extension) &&
+        !plugin_extensions.includes(extension);
       // 游戏容器只能由同一引擎的来源形成，身份不符时来源无法交付目标资产的原稿。
       const mismatched =
         resolved.source.kind !== "failure" &&

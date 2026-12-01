@@ -148,11 +148,11 @@ Agent 交付前需完成通用写回与完整性核对，因此生成只写入�
 
 ### FFX Resources
 
-FFX 由内置格式插件 `builtin/plugins/ffx` 维护：插件只接收文件字节、相对路径和目标语言，返回条目或写回字节，不读取工程、设置或磁盘路径。模块固定 `us` 源语言和 `pt` 目标列，只有 PO 头使用工程目标语言。
+FFX 由内置格式插件 `builtin/plugins/ffx` 维护：插件只接收文件字节、相对路径和目标语言，返回条目或写回字节，不读取工程、设置或磁盘路径。JSON 按 `metadata.format_version`、CSV/XLSX 按 header 检测 v1/v2，并使用产物声明的源/目标语言；v1 保留历史默认 `us`/`br`。写回只修改目标字段或目标语言行，PO 头额外声明语言对。
 
 ### 格式插件
 
-格式插件在独立进程中懒启动，按插件与目标语言复用。宿主只向插件提供工作目录内的路径，校验清单、扩展名、条目形状、输出大小和超时；进程使用 Node 权限模型、环境变量白名单和堆上限。`.csv`、`.strings` 和 `.po` 由插件清单进入来源发现，`.json`/`.xlsx` 先内容识别再回退内置格式。插件根为 `builtin/plugins` 与 `userdata/plugins`，启停状态保存在 `userdata/plugins.json`。宿主构建与 FFX 插件打包由 `npm run build:plugins` 生成。
+格式插件在独立进程中懒启动，按插件与目标语言复用。宿主只向插件提供工作目录内的路径，校验清单、扩展名、条目形状、输出大小和超时；进程使用 Node 权限模型、环境变量白名单和堆上限。`.csv`、`.strings` 和 `.po` 由插件清单进入来源发现，`.json`/`.xlsx` 先内容识别再回退内置格式；显式文件导入同样接受插件扩展名。插件根为 `builtin/plugins` 与 `userdata/plugins`，启停状态保存在 `userdata/plugins.json`。宿主构建与 FFX 插件打包由 `npm run build:plugins` 生成。
 
 ### 原生游戏
 

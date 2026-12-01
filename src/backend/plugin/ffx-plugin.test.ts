@@ -64,4 +64,51 @@ describe.skipIf(!fs.existsSync(host))("FFX plugin", () => {
     expect(fs.readFileSync(path.join(temp.path, "resources.csv"), "utf8")).toContain(",Poção,");
     await plugins.dispose();
   }, 60_000);
+
+  it("importa PO explícito aceito pelo plugin", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-ffx-po-plugin-"));
+    const plugins = new FormatPluginService({
+      plugins_roots: [root],
+      state_path: path.join(temp.path, "plugins.json"),
+      host_entry: host,
+      node_executable: process.execPath,
+      hardening: true,
+      reserved_extensions: [...SOURCE_FILE_TYPES.keys()],
+    });
+    const service = new FileFormatService(
+      new GameDirectoryOperations(),
+      { target_language: "PT" },
+      undefined,
+      undefined,
+      plugins,
+    );
+    const source = [
+      'msgid ""',
+      'msgstr ""',
+      '"Language: pt-BR\\n"',
+      '"X-Source-Language: us\\n"',
+      '"X-Target-Language: br\\n"',
+      "",
+      '#. import: {"file":"part1/txtres/battle","name":"battle","index":0,"lang":"us","hash":"$abc"}',
+      "#: part1/txtres/battle:0",
+      'msgctxt "battle|0"',
+      'msgid "Hello"',
+      'msgstr "Olá"',
+      "",
+    ].join("\n");
+    const file = path.join(temp.path, "battle.po");
+    fs.writeFileSync(file, source);
+
+    const [entry] = await service.discover_import_sources([
+      { source_path: file, rel_path: "battle.po" },
+    ]);
+    expect(entry!.source.kind).toBe("file");
+    const parsed = await service.parse_asset(
+      entry!.rel_path,
+      fs.readFileSync(entry!.source_path),
+      entry!.file_type,
+    );
+    expect(parsed).toMatchObject({ file_type: "FFX_PO", items: [{ src: "Hello" }] });
+    await plugins.dispose();
+  }, 60_000);
 });

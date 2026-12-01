@@ -42,6 +42,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectDatabase, ProjectDatabaseAccess } from "../database/database-operations";
 import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
 import { FileFormatService } from "../file/file-format-service";
+import type { FormatPluginService } from "../plugin";
 import type { LogManager } from "../log/log-manager";
 import { ProjectOperationGate } from "../runtime-operation-gate";
 import { ProjectContentService } from "./project-content-service";
@@ -73,6 +74,7 @@ async function read_meta(
 async function create_service(
   project_change_publisher?: ProjectChangePublisher | null,
   log_manager: Pick<LogManager, "warning"> | null = create_log_manager(),
+  plugin_service?: FormatPluginService,
 ): Promise<{
   database: ProjectDatabase;
   service: ProjectContentService;
@@ -100,6 +102,8 @@ async function create_service(
       { read_app_language: () => "ZH" },
       undefined,
       log_manager,
+      undefined,
+      plugin_service,
     ),
     runtime_gate,
     lg_path,
@@ -189,6 +193,24 @@ afterEach(() => {
 });
 
 describe("ProjectContentService", () => {
+  it("现有工程的来源检查接收插件扩展名", async () => {
+    const plugins = {
+      known_extensions: () => [".po"],
+    } as unknown as FormatPluginService;
+    const { service } = await create_service(undefined, null, plugins);
+    const source = project_path("battle.po");
+    fs.writeFileSync(source, 'msgid "Hello"\nmsgstr "Olá"\n');
+
+    await expect(service.inspect_sources([source])).resolves.toEqual([
+      {
+        source_path: source,
+        files: [{ path: source, kind: "file" }],
+        godot_packs: [],
+        failures: [],
+      },
+    ]);
+  });
+
   it("新增按记录继承，争议回执使用实际提交 ID，缺省不继承", async () => {
     const { database, service, lg_path } = await create_service();
     const source = project_path("replacement.generic");

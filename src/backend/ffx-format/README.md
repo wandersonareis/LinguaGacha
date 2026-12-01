@@ -1,7 +1,9 @@
 # ffx-format
 
 宿主无关的 FFX Resources 文本格式模块。支持 JSON、CSV、XLSX、Strings（v1/v2）和 PO，
-负责识别、读取和写回，不依赖 LinguaGacha 的工程、数据库、日志或设置。
+负责识别、读取和写回，不依赖 LinguaGacha 的工程、数据库、日志或设置。JSON 按
+`metadata.format_version` 检测版本，CSV/XLSX 按 header 的列名和顺序检测版本；v1 与 v2
+都可读可写。
 
 ## 边界
 
@@ -40,17 +42,20 @@ await format.write_to_path(items, paths, asset_reader);
 识别规则：
 
 - `.po` 必须包含 gettext `msgid`/`msgstr`。
-- `.json` 必须包含 `metadata`/`rows` 结构，否则交给宿主其它 JSON 处理。
-- `.csv` 和 `.strings` 由扩展名进入；`.xlsx` 由表头确认。
+- `.json` 必须包含 `metadata`/`rows` 结构，否则交给宿主其它 JSON 处理；v2 必须声明
+  `format_version`、`source_lang` 和 `target_lang`，未知版本或混合版本会拒绝。
+- `.csv` 和 `.strings` 由扩展名进入；`.xlsx` 由表头确认。CSV/XLSX 接受 v1 的 8/10 列和
+  v2 的 10 列；v1 的 8 列没有目标字段，写入时升级为 v1 的 10 列，其余保留原 header/版本。
 - 已保存的 `FFX_*` 身份优先于内容推断。
 
 ## 不变式
 
-- 源语言固定 `us`；JSON/CSV/XLSX 的目标列固定 `pt`。
-- `target_language` 只影响 PO 头，不改变其它格式的槽位。
+- v2 的源/目标语言来自产物声明；v1 使用历史默认 `us`/`br`，PO 也保留声明的语言对。
+- `target_language` 只影响 PO 的显示头，不改变其它格式的槽位。
 - 译文写回只接受 `PROCESSED` 状态；其余状态保留原资产。
-- 哈希在产物中带 `$` 前缀，在 `extra_field` 中保存纯十六进制。
-- 归档只改写原文对应字段，保留未知列、样式、注释和结构。
+- 哈希在产物中带 `$` 前缀，在 `extra_field` 中保存纯十六进制；新目标文本使用 XXH64。
+- JSON/CSV/XLSX 只改写原文对应字段或目标语言行，保留未知列、样式、注释和结构。
+- 源文本为空不会中止整个文件；优先使用同 row 的非目标语言参考，绝不把目标译文当源文。
 - Strings 的每个块独立选择 v1/v2；未知版本直接拒绝。
 
 ## 宿主接入

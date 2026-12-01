@@ -99,6 +99,42 @@ describe("FFX PO", () => {
     });
   });
 
+  it("preserva o par jp/br do PO e o idioma fonte dos metadados", () => {
+    const source = [
+      'msgid ""',
+      'msgstr ""',
+      '"Language: pt-BR\\n"',
+      '"X-Source-Language: jp\\n"',
+      '"X-Target-Language: br\\n"',
+      "",
+      '#. import: {"file":"part1/txtres/battle","name":"battle","index":0,"field":"$row0","lang":"jp","hash":"$abc"}',
+      "#. ref[us]: Hello",
+      "#: part1/txtres/battle:0",
+      'msgctxt "battle|0|$row0"',
+      'msgid "こんにちは"',
+      'msgstr "こんにちは"',
+      "",
+    ].join("\n");
+    const items = read_po_items(source, "battle_JP_BR.po");
+    expect(items[0]).toMatchObject({ src: "こんにちは", row: 0 });
+    expect(read_extra(items[0]!)).toMatchObject({
+      ffx_source_lang: "jp",
+      ffx_target_lang: "br",
+      ffx_translations: {
+        jp: { text: "こんにちは", hash: "abc" },
+        us: { text: "Hello", hash: "" },
+      },
+    });
+
+    const output = render_po([{ ...items[0]!, status: "PROCESSED", dst: "Olá" }], "pt-BR");
+    expect(output).toContain('"X-Source-Language: jp\\n"');
+    expect(output).toContain('"X-Target-Language: br\\n"');
+    expect(output).toContain('"lang":"jp"');
+    expect(output).toContain('msgid "こんにちは"');
+    expect(output).toContain('msgstr "Olá"');
+    expect(output).toContain("#. ref[us]: Hello");
+  });
+
   it("跳过复数形式和废弃条目", () => {
     const items = read_po_items(SOURCE, "battle.po");
 
@@ -116,6 +152,8 @@ describe("FFX PO", () => {
     );
 
     expect(output).toContain('"Language: PT\\n"');
+    expect(output).toContain('"X-Source-Language: us\\n"');
+    expect(output).toContain('"X-Target-Language: br\\n"');
     expect(output).toContain(
       '#. import: {"file":"ffx/battle/btl/bika00_10/bika00_10.bin","name":"bika00_10","index":0,"lang":"us","hash":"$45c331fabe140a27"}',
     );

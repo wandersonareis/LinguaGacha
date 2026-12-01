@@ -1,14 +1,5 @@
 import { FfxJsonTool } from "./json-tool";
 
-// Idiomas de linha dos artefatos FFX Resources.
-export const FFX_LANGUAGES = ["us", "ch", "de", "fr", "it", "jp", "kr", "sp", "pt"] as const;
-
-// Idioma fonte dos artefatos FFX (inglês).
-export const FFX_SOURCE_LANG = "us";
-
-// Idioma da coluna/linha de tradução em JSON/CSV/XLSX.
-export const FFX_TARGET_LANG = "pt";
-
 /** Texto de um idioma no extra_field dos formatos JSON/CSV/XLSX. */
 export type FfxTranslation = {
   text: string;
@@ -23,8 +14,13 @@ export type FfxExtra = {
   ffx_key?: string;
   ffx_id?: string;
   ffx_name?: string;
+  ffx_row_key?: string;
   ffx_hash?: string;
   ffx_divergent?: boolean;
+  ffx_metadata?: Record<string, unknown>;
+  ffx_format_version?: 1 | 2;
+  ffx_source_lang?: string;
+  ffx_target_lang?: string;
   ffx_translations?: Record<string, FfxTranslation | undefined>;
 };
 
@@ -38,4 +34,9 @@ export function read_ffx_extra(value: unknown): FfxExtra {
 export function add_hash_prefix(hash: string): string {
   if (hash === "") return "";
   return hash.startsWith("$") ? hash : `$${hash}`;
+}
+
+/** Remove o prefixo `$` sem alterar o restante do valor. */
+export function strip_hash_prefix(hash: string): string {
+  return hash.startsWith("$") ? hash.slice(1) : hash;
 }

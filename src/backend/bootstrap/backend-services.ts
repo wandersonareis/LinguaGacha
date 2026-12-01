@@ -819,6 +819,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         undefined,
         project_log,
         this.game_prepare_worker.run,
+        this.formatPlugins ?? undefined,
       ),
       proofreading: {
         query: new ProofreadingQueryService({
@@ -987,8 +988,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
    */
   /** 插件页只消费公开快照；宿主不可用时仍返回稳定空结构。 */
   public formatPluginSnapshot(): JsonRecord {
-    if (this.formatPlugins === null)
-      return { available: false, plugins: [], diagnostics: [] };
+    if (this.formatPlugins === null) return { available: false, plugins: [], diagnostics: [] };
     return JSON.parse(
       JSON.stringify({ available: true, ...this.formatPlugins.list() }),
     ) as JsonRecord;

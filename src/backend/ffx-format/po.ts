@@ -44,6 +44,8 @@ type PoExtraField = {
   ffx_po_name?: string;
   ffx_po_field?: string;
   ffx_metadata?: { key?: string; id?: string };
+  ffx_source_lang?: string;
+  ffx_target_lang?: string;
   ffx_translations?: Record<string, PoTranslation | undefined>;
 };
 
@@ -58,6 +60,7 @@ export function is_po_document(text: string): boolean {
  */
 export function read_po_items(text: string, rel_path: string): FfxItem[] {
   const items: FfxItem[] = [];
+  const pair = read_po_language_pair(text);
   for (const entry of parse_po(text)) {
     if (entry.plural) continue;
     if (entry.msgctxt === "" && entry.msgid === "") continue; // 头部没有条目坐标。
@@ -73,17 +76,20 @@ export function read_po_items(text: string, rel_path: string): FfxItem[] {
       (context.index >= 0 ? context.index : reference.index >= 0 ? reference.index : 0);
     const field = meta?.field ?? context.field;
     const hash = strip_hash_prefix(meta?.hash ?? "");
+    const sourceLang = meta?.lang ?? pair.source;
     const translations: Record<string, PoTranslation> = {
-      us: { text: entry.msgid, hash, source: entry.msgid, target: entry.msgstr },
+      [sourceLang]: { text: entry.msgid, hash, source: entry.msgid, target: entry.msgstr },
     };
     for (const [lang, value] of Object.entries(read_language_references(entry))) {
-      translations[lang] = { text: value, hash: "" };
+      if (lang !== sourceLang) translations[lang] = { text: value, hash: "" };
     }
     const extra_field = {
       ffx_key: key,
       ffx_po_name: name,
       ...(field === "" ? {} : { ffx_po_field: field }),
       ffx_metadata: { key, id: name },
+      ffx_source_lang: sourceLang,
+      ffx_target_lang: pair.target,
       ffx_translations: translations,
     };
     items.push(
@@ -108,10 +114,13 @@ export function read_po_items(text: string, rel_path: string): FfxItem[] {
  */
 export function render_po(items: readonly FfxItem[], language: string): string {
   const blocks: string[] = [];
-  for (const item of items) {
-    const extra = read_extra_field(item.extra_field);
+  const extras = items.map((item) => read_extra_field(item.extra_field));
+  const sourceLang = extras.find((extra) => extra.ffx_source_lang)?.ffx_source_lang ?? "us";
+  const targetLang = extras.find((extra) => extra.ffx_target_lang)?.ffx_target_lang ?? "br";
+  for (const [index, item] of items.entries()) {
+    const extra = extras[index]!;
     const translations = extra.ffx_translations ?? {};
-    const source_entry = translations["us"];
+    const source_entry = translations[sourceLang];
     const source = source_entry?.text ?? item.src;
     const target = read_ffx_translation(item) ?? source_entry?.target ?? "";
     if (source === "" && target === "") continue;
@@ -124,12 +133,12 @@ export function render_po(items: readonly FfxItem[], language: string): string {
       name,
       index: item.row,
       ...(field === "" ? {} : { field }),
-      lang: "us",
+      lang: sourceLang,
       hash: add_hash_prefix(source_entry?.hash ?? ""),
     };
     const lines = [`#. ${IMPORT_PREFIX} ${JSON.stringify(meta)}`];
     for (const [lang, translation] of Object.entries(translations)) {
-      if (lang === "us" || translation === undefined || translation.text === "") continue;
+      if (lang === sourceLang || translation === undefined || translation.text === "") continue;
       lines.push(`#. ${REFERENCE_PREFIX}${lang}]: ${escape_po(translation.text)}`);
     }
     lines.push(`#: ${key}:${item.row}`);
@@ -138,7 +147,7 @@ export function render_po(items: readonly FfxItem[], language: string): string {
     lines.push(`msgstr "${escape_po(target)}"`);
     blocks.push(lines.join("\n"));
   }
-  return [render_header(language), ...blocks].join("\n\n") + "\n";
+  return [render_header(language, sourceLang, targetLang), ...blocks].join("\n\n") + "\n";
 }
 
 /** Grava o artefato PO no diretório de tradução. */
@@ -153,7 +162,7 @@ export async function write_ffx_po(
 }
 
 /** 与 FFX Resources 产物同形的 gettext 头，导入时不参与条目构建。 */
-function render_header(language: string): string {
+function render_header(language: string, source: string, target: string): string {
   return [
     'msgid ""',
     'msgstr ""',
@@ -162,7 +171,15 @@ function render_header(language: string): string {
     '"Content-Type: text/plain; charset=UTF-8\\n"',
     '"Content-Transfer-Encoding: 8bit\\n"',
     `"Language: ${escape_po(language)}\\n"`,
+    `"X-Source-Language: ${escape_po(source)}\\n"`,
+    `"X-Target-Language: ${escape_po(target)}\\n"`,
   ].join("\n");
+}
+
+function read_po_language_pair(text: string): { source: string; target: string } {
+  const source = /X-Source-Language:\s*([A-Za-z0-9-]+)/u.exec(text)?.[1]?.toLowerCase();
+  const target = /X-Target-Language:\s*([A-Za-z0-9-]+)/u.exec(text)?.[1]?.toLowerCase();
+  return { source: source ?? "us", target: target ?? "br" };
 }
 
 function read_extra_field(value: FfxItem["extra_field"]): PoExtraField {

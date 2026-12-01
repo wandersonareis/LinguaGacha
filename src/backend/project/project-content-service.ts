@@ -32,6 +32,7 @@ import type { ProjectFileRecord } from "./project-file-records";
 import type { JsonRecord, JsonValue, MutableJsonRecord } from "../../domain/json";
 import { ProjectDatabase, type ProjectAssetRecord } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
+import type { FormatPluginService } from "../plugin";
 import {
   SourceFileParsePipeline,
   type SourceFileParseResult,
@@ -117,6 +118,7 @@ export class ProjectContentService {
     native_fs: NativeFs = default_native_fs,
     log_manager: Pick<LogWriter, "warning"> | null = null,
     private readonly game_prepare_execution?: GamePrepareExecution,
+    private readonly plugin_service?: FormatPluginService,
   ) {
     this.database = database;
     this.runtime_gate = runtime_gate;
@@ -968,6 +970,7 @@ export class ProjectContentService {
       },
       this.native_fs,
       this.game_prepare_execution,
+      this.plugin_service,
     );
   }
 

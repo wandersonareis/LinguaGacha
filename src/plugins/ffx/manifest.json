@@ -1,7 +1,7 @@
 {
   "api_version": 1,
   "id": "ffx",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "FFX Resources",
   "description": "FFX Resources JSON, CSV, XLSX, Strings and PO formats.",
   "entry": "index.mjs",
