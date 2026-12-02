@@ -1104,6 +1104,23 @@ describe("AgentChatStore", () => {
     expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
   });
 
+  it("按需刷新技能集合，失败时保留上次结果", async () => {
+    const store = new AgentChatStore(window.localStorage, vi.fn());
+    store.connect();
+    await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+    desktop_api_mocks.api_fetch.mockReset();
+    const next = [TEST_SKILLS[0]!];
+    desktop_api_mocks.api_fetch.mockResolvedValueOnce(next);
+
+    await store.refresh_skills();
+    expect(store.get_skills().skills).toEqual(next);
+
+    desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("offline"));
+    await store.refresh_skills();
+    expect(store.get_skills().skills).toEqual(next);
+    store.dispose();
+  });
+
   it("纯图片受理后清空完整草稿且不写入文本历史", async () => {
     desktop_api_mocks.api_fetch.mockResolvedValue({
       revision: event_source.current_revision,

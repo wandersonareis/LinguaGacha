@@ -69,6 +69,7 @@ import {
   useAgentInput,
   useAgentQueue,
   useAgentChatActions,
+  useAgentRefreshSkills,
   useAgentSkills,
   useAgentTimeline,
 } from "@frontend/app/session/agent/agent-chat-context";
@@ -322,6 +323,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const controls = useAgentControls();
   const { inputQueue } = useAgentQueue();
   const { skills } = useAgentSkills();
+  const refresh_skills = useAgentRefreshSkills();
   const input = useAgentInput();
   const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
@@ -353,6 +355,16 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
       set_pending_thinking_off_action(null);
     }
   }, [active]);
+
+  /** 外部放入技能目录后，窗口恢复焦点时更新补全；模型仍按下一轮请求刷新。 */
+  useEffect(() => {
+    if (!active) return;
+    const on_focus = (): void => {
+      void refresh_skills();
+    };
+    window.addEventListener("focus", on_focus);
+    return () => window.removeEventListener("focus", on_focus);
+  }, [active, refresh_skills]);
 
   /** 页面级快捷键与按钮共享同一条跟随切换入口。 */
   const toggle_follow_latest = useCallback((): void => {
@@ -927,6 +939,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
                 locked={composer_locked}
                 skills={skills}
                 instructions={instructions}
+                on_mention_open={refresh_skills}
                 state={controls.state}
                 stop_disabled={workspace_apply_running}
                 compacting={compacting}

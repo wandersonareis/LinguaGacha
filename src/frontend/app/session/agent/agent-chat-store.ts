@@ -136,6 +136,7 @@ export class AgentChatStore {
   private controls = EMPTY_CONTROLS;
   private queue = EMPTY_QUEUE;
   private skills = EMPTY_SKILLS;
+  private refreshing_skills: Promise<void> | null = null; // 焦点与菜单打开共用一次读取。
   private input: AgentInputState;
   private revision = 0;
   private loaded_once = false;
@@ -230,6 +231,13 @@ export class AgentChatStore {
   public readonly get_queue = (): AgentQueueSlice => this.queue;
   /** 返回当前可用技能集合。 */
   public readonly get_skills = (): AgentSkillsSlice => this.skills;
+  /** 外部技能目录变化后按需重读补全列表；失败保留上次成功集合。 */
+  public readonly refresh_skills = (): Promise<void> => {
+    this.refreshing_skills ??= this.read_skills().finally(() => {
+      this.refreshing_skills = null;
+    });
+    return this.refreshing_skills;
+  };
   /** 返回当前对话身份，用于隔离异步文件查询。 */
   public readonly get_chat_id = (): string | null => this.chat_id;
   /** 返回跨路由稳定的草稿与历史入口。 */
@@ -462,6 +470,19 @@ export class AgentChatStore {
       }
     } finally {
       this.sync_countdown();
+    }
+  }
+
+  /** 读取后端当前可用技能；并发调用共用同一请求。 */
+  private async read_skills(): Promise<void> {
+    try {
+      const skills = await this.api.post<AgentSkillSnapshot[]>("/api/agent/skills", {});
+      if (!Array.isArray(skills)) return;
+      if (JSON.stringify(this.skills.skills) === JSON.stringify(skills)) return;
+      this.skills = { skills };
+      this.emit("skills");
+    } catch {
+      // 后台刷新失败不打断对话；下一轮、下次聚焦或菜单打开会重试。
     }
   }
 

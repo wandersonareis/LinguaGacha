@@ -1,4 +1,4 @@
-import { type JSX, useEffect, useRef, useState } from "react";
+import { type JSX, useCallback, useEffect, useRef, useState } from "react";
 import { DragDropProvider } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { BadgeHelp } from "lucide-react";
@@ -203,9 +203,10 @@ function useSkillsState(active: boolean) {
     };
   }, []);
 
-  useEffect(() => {
-    // 本页保存由命令回包更新快照；通知只为其它设置变更触发读取。
+  /** 外部文件变化由窗口焦点触发重读；保存期间不打断命令回包。 */
+  const read_snapshot = useCallback((): void => {
     if (saving.current || !active) return;
+    reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
     void api_fetch<AgentSkillsSnapshot>("/api/skills/snapshot", {}, controller.signal).then(
@@ -220,10 +221,23 @@ function useSkillsState(active: boolean) {
         push_error_toast(t("app.feedback.load_failed"), error);
       },
     );
+  }, [active, t]);
+
+  useEffect(() => {
+    // 本页保存由命令回包更新快照；通知只为其它设置变更触发读取。
+    if (!active) return;
+    read_snapshot();
     return () => {
-      controller.abort();
+      reading.current?.abort();
     };
-  }, [settings_snapshot, active, t]);
+  }, [settings_snapshot, active, read_snapshot]);
+
+  useEffect(() => {
+    if (!active) return;
+    const on_focus = (): void => read_snapshot();
+    window.addEventListener("focus", on_focus);
+    return () => window.removeEventListener("focus", on_focus);
+  }, [active, read_snapshot]);
 
   /** 以服务端回包更新页面，提交失败时保留上次成功快照。 */
   async function save(path: string, body: Record<string, unknown>): Promise<void> {

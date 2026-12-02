@@ -95,6 +95,11 @@ export function useAgentSkills(): AgentSkillsSlice {
   return useSyncExternalStore(store.subscribe_skills, store.get_skills, store.get_skills);
 }
 
+/** 窗口聚焦与菜单打开共用技能刷新入口。 */
+export function useAgentRefreshSkills(): () => Promise<void> {
+  return use_agent_store().refresh_skills;
+}
+
 /** 读取跨路由保留的草稿与输入历史入口。 */
 export function useAgentInput(): AgentInputState {
   const store = use_agent_store();

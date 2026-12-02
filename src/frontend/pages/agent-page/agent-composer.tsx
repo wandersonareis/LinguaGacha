@@ -29,6 +29,7 @@ type AgentComposerProps = {
   language_control: ReactNode;
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[];
+  on_mention_open?: (() => void) | undefined;
   state: AgentChatStatus; // 同一会话状态决定发送与停止收尾的可用性
   stop_disabled: boolean; // 当前原子阶段只禁用 stop，不锁定草稿编辑
   compacting: boolean;
@@ -77,6 +78,7 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
       read_only={editor_read_only}
       skills={props.skills}
       instructions={props.instructions}
+      on_mention_open={props.on_mention_open}
       input_state={props.input_state}
       on_submit={props.on_send}
       render_actions={({ has_content, uploads_pending }, add_file, open_instructions) => {

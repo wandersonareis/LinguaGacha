@@ -77,6 +77,7 @@ const settings_state = vi.hoisted(() => ({
   save: vi.fn<(path: string, body: Record<string, unknown>) => Promise<SettingsSnapshotPayload>>(),
 }));
 const read_reference_skills = vi.hoisted(() => vi.fn<() => Promise<AgentSkillSnapshot[]>>());
+const refresh_skills = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
   api_fetch: (path: string, body: Record<string, unknown>) =>
@@ -172,6 +173,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   useAgentControls: (): AgentControlsSlice => page_state.current,
   useAgentQueue: () => ({ inputQueue: page_state.current.inputQueue }),
   useAgentSkills: () => ({ skills: page_state.current.skills }),
+  useAgentRefreshSkills: () => refresh_skills,
   useAgentInput: () => page_state.current.input,
   useAgentDecisionCountdown: () => null,
   useAgentChatActions: () => page_state.current,
@@ -264,6 +266,7 @@ describe("AgentConversation", () => {
     settings_state.save.mockReset();
     settings_state.save.mockResolvedValue({});
     read_reference_skills.mockReset().mockResolvedValue([]);
+    refresh_skills.mockReset().mockResolvedValue(undefined);
     navigation.agent_input_request = null;
     navigation.clear_agent_input_request.mockReset();
     model_thinking_state.thinking_level = "OFF";
@@ -309,6 +312,15 @@ describe("AgentConversation", () => {
     );
     return container;
   }
+
+  it("窗口获得焦点时刷新技能补全", async () => {
+    await render_page();
+    expect(refresh_skills).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(refresh_skills).toHaveBeenCalledOnce();
+  });
 
   it("对话页拖入单个工程文件预览并锁定输入", async () => {
     settings_state.save.mockImplementation(async (path) => {

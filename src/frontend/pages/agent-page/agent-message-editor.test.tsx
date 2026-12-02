@@ -38,6 +38,7 @@ type RenderEditorOptions = Partial<
     | "on_cancel"
     | "skills"
     | "instructions"
+    | "on_mention_open"
     | "input_state"
     | "on_submit"
   >
@@ -332,6 +333,19 @@ describe("AgentMessageEditor", () => {
     expect(options).toHaveLength(1);
     expect(options[0]?.textContent).toContain("corpus-search");
     expect(editor.state.doc.toString()).toBe("草稿 @");
+  });
+
+  it("打开引用菜单时只通知一次", async () => {
+    const on_mention_open = vi.fn();
+    const view = await render_editor({ on_mention_open });
+    const editor = get_editor(view);
+    await set_document(editor, "@", 1);
+    expect(on_mention_open).toHaveBeenCalledOnce();
+    await set_document(editor, "@g", 2);
+    expect(on_mention_open).toHaveBeenCalledOnce();
+    await dispatch_key(editor.contentDOM, "Escape");
+    await set_document(editor, "@gx", 3);
+    expect(on_mention_open).toHaveBeenCalledTimes(2);
   });
 
   it("禁用的压缩指令保持筛选文本且不可触发", async () => {
@@ -1220,6 +1234,7 @@ function EditorFixture({
         read_only={options.read_only ?? false}
         skills={options.skills ?? skills}
         instructions={options.instructions}
+        on_mention_open={options.on_mention_open}
         input_state={options.input_state}
         on_submit={options.on_submit ?? vi.fn()}
         on_cancel={options.on_cancel}

@@ -114,6 +114,7 @@ type AgentMessageEditorProps = {
   placeholder?: string | undefined; // 主输入由页面提供工程提示，原位编辑沿用角色文案。
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[] | undefined;
+  on_mention_open?: (() => void) | undefined;
   input_state: AgentInputState;
   on_submit: (message: AgentMessageInput) => void;
   on_cancel?: (() => void) | undefined;
@@ -203,9 +204,15 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   );
   const draft_attachments = draft.attachments;
   const [mention_query, set_mention_query] = useState<MentionQuery | null>(null);
+  const mention_open_ref = useRef(false); // 只在菜单由关到开时通知调用方。
   const uploads_pending = draft_attachments.some((attachment) => attachment.kind === "upload");
   const [menu_index_value, set_menu_index] = useState(0);
   const [menu_suppressed, set_menu_suppressed] = useState(false);
+  useEffect(() => {
+    const open = mention_query !== null && !menu_suppressed;
+    if (open && !mention_open_ref.current) props.on_mention_open?.();
+    mention_open_ref.current = open;
+  }, [mention_query, menu_suppressed, props.on_mention_open]);
   const [file_menu, set_file_menu] = useState<{
     x: number;
     y: number;

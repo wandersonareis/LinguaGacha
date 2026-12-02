@@ -110,6 +110,31 @@ describe("知识页面的技能分组", () => {
     expect(personality.closest("ul")?.children).toHaveLength(1);
   });
 
+  it("窗口获得焦点时重新读取技能列表", async () => {
+    mocks.api.mockResolvedValue({ skills: [skill("sample", "user")] });
+    await render();
+    const reads = mocks.api.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mocks.api).toHaveBeenCalledTimes(reads + 1);
+    expect(mocks.api.mock.calls.at(-1)?.[0]).toBe("/api/skills/snapshot");
+  });
+
+  it("详情打开时窗口焦点不重复读取列表", async () => {
+    mocks.api.mockResolvedValue({ skills: [skill("sample", "user")] });
+    await render();
+    const entry = container.querySelector<HTMLButtonElement>(
+      'button.document-list__open[aria-label="sample"]',
+    )!;
+    await act(async () => entry.click());
+    const reads = mocks.api.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mocks.api).toHaveBeenCalledTimes(reads);
+  });
+
   it("安装指南可取消，前往 Agent 时携带请求和占位选区", async () => {
     mocks.api.mockResolvedValue({ skills: [] });
     await render();
