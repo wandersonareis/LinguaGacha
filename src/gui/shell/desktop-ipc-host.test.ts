@@ -425,7 +425,7 @@ describe("桌面 IPC 宿主", () => {
     electron_mock.show_save_dialog.mockResolvedValue({ canceled: false, filePath: "C:/saved" });
     for (const [kind, extensions] of [
       ["project-save", ["lg"]],
-      ["glossary-export", ["json", "xlsx"]],
+      ["glossary-export", ["json"]],
       ["prompt-export", ["txt"]],
     ]) {
       await expect(
@@ -463,7 +463,7 @@ describe("桌面 IPC 宿主", () => {
     electron_mock.show_save_dialog.mockResolvedValue({ canceled: true });
     const request = {
       kind: "glossary-export",
-      default_name: "glossary.xlsx",
+      default_name: "glossary.json",
       default_directory: null,
     };
     await invoke(IPC_CHANNEL_PICK_PATH, request);

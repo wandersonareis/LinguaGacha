@@ -187,13 +187,13 @@ function build_glossary_import_file_filters(t: TextResolver): Electron.FileFilte
 }
 
 /**
- * 保存对话框只选择共享基名，不决定最终导出格式。
+ * 保存对话框只选择共享基名，导出格式固定为 JSON。
  */
 function build_glossary_export_file_filters(t: TextResolver): Electron.FileFilter[] {
   return [
     {
-      name: t("app.native_file_filter.supported_json_xlsx_files"),
-      extensions: ["json", "xlsx"],
+      name: t("app.native_file_filter.json_files"),
+      extensions: ["json"],
     },
   ];
 }

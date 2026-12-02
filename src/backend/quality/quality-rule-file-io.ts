@@ -1,5 +1,3 @@
-import type { Cell, SheetData } from "write-excel-file/node";
-
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { JsonTool } from "../../shared/utils/json-tool";
@@ -7,8 +5,6 @@ import { JsonTool } from "../../shared/utils/json-tool";
 type QualityRuleFileEntry = JsonRecord;
 
 const RULE_COLUMNS = ["src", "dst", "info", "regex", "case_sensitive"] as const;
-const RULE_COLUMN_WIDTH = 24;
-const RULE_FONT_SIZE = 10;
 
 /**
  * 从外部规则文件读取质量规则条目，供 GUI 导入和 CLI 单次任务资源复用同一解析口径。
@@ -31,9 +27,9 @@ export async function load_quality_rule_entries_from_file(
 }
 
 /**
- * 同时导出 JSON 和 Excel 规则文件，保持两种外部格式使用同一份规则快照。
+ * 只导出 JSON 规则文件，避免打包后的 XLSX 动态导入在运行时失败。
  */
-export async function export_quality_rule_entries_to_files(
+export async function export_quality_rule_entries_to_json(
   base_path: string,
   entries: QualityRuleFileEntry[],
   native_fs: NativeFs = default_native_fs,
@@ -43,32 +39,6 @@ export async function export_quality_rule_entries_to_files(
     `${base_path}.json`,
     JsonTool.stringifyStrict(export_entries, { indent: 4 }),
   );
-  const xlsx_rows: SheetData = [
-    RULE_COLUMNS.map((label) => create_rule_cell(label)),
-    ...export_entries.map((entry) =>
-      RULE_COLUMNS.map((key) => create_rule_cell(entry[key] as string | boolean)),
-    ),
-  ];
-  const { default: writeExcelFile } = await import("write-excel-file/node");
-  const xlsx_bytes = await writeExcelFile(
-    xlsx_rows,
-    {
-      sheet: "rules",
-      columns: RULE_COLUMNS.map(() => ({ width: RULE_COLUMN_WIDTH })),
-    },
-    { fontSize: RULE_FONT_SIZE },
-  ).toBuffer();
-  native_fs.write_file_sync(`${base_path}.xlsx`, xlsx_bytes);
-}
-
-/** 统一规则单元格的可读样式。 */
-function create_rule_cell(value: string | boolean): Cell {
-  return {
-    value,
-    align: "left",
-    alignVertical: "center",
-    wrap: true,
-  };
 }
 
 /**
