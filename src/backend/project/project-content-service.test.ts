@@ -195,6 +195,7 @@ afterEach(() => {
 describe("ProjectContentService", () => {
   it("现有工程的来源检查接收插件扩展名", async () => {
     const plugins = {
+      reload: async () => {},
       known_extensions: () => [".po"],
     } as unknown as FormatPluginService;
     const { service } = await create_service(undefined, null, plugins);

@@ -15,6 +15,7 @@ export type DiscoveredPlugin = Readonly<{
   directory: string; // 插件根下的绝对目录
   entry_path: string; // 已确认存在的 ESM 入口
   manifest: PluginManifest;
+  signature: string; // 目录项、清单与入口的指纹，供宿主热重载判断。
 }>;
 
 export type PluginDiscoveryDiagnostic = Readonly<{ directory: string; message: string }>;
@@ -66,7 +67,12 @@ export function discover_plugins(
         for (const extension of manifest.extensions) seen_extensions.add(extension);
       }
       for (const file_type of manifest.file_types) seen_file_types.add(file_type);
-      plugins.push({ directory, entry_path, manifest });
+      plugins.push({
+        directory,
+        entry_path,
+        manifest,
+        signature: plugin_signature(directory, manifest_path, entry_path, native_fs),
+      });
     } catch (error) {
       diagnostics.push({ directory, message: read_error_message(error) });
     }
@@ -127,6 +133,23 @@ function resolve_entry_path(
     throw invalid_manifest("plugin_entry_missing", directory);
   }
   return entry_path;
+}
+
+/**
+ * 目录项、清单或入口变化都会生成新指纹；仅修改被入口导入的模块需要显式强制刷新。
+ */
+function plugin_signature(
+  directory: string,
+  manifest_path: string,
+  entry_path: string,
+  native_fs: NativeFs,
+): string {
+  return [directory, manifest_path, entry_path]
+    .map((target) => {
+      const stat = native_fs.stat(target);
+      return `${target}:${stat.mtimeMs}:${stat.size}`;
+    })
+    .join("|");
 }
 
 function invalid_manifest(reason: string, directory: string): AppError {

@@ -34,6 +34,7 @@ export function PluginsPage(): JSX.Element {
   const [snapshot, set_snapshot] = useState<Snapshot | null>(null);
   const [status, set_status] = useState<"loading" | "ready" | "error">("loading");
   const [busy, set_busy] = useState<string | null>(null);
+  const [refreshing, set_refreshing] = useState(false);
   const [pending, set_pending] = useState<Plugin | null>(null);
 
   const reload = useCallback(async () => {
@@ -45,6 +46,20 @@ export function PluginsPage(): JSX.Element {
       set_status("error");
     }
   }, []);
+
+  /** 刷新要求后端重新扫描插件目录并重载入口，列表保留到新快照到达。 */
+  const refresh = useCallback(async () => {
+    if (refreshing) return;
+    set_refreshing(true);
+    try {
+      set_snapshot(await api_fetch<Snapshot>("/api/plugins/reload", {}));
+      set_status("ready");
+    } catch (error) {
+      push_error_toast(t("app.feedback.operation_failed"), error);
+    } finally {
+      set_refreshing(false);
+    }
+  }, [refreshing, t]);
 
   useEffect(() => {
     void reload();
@@ -99,7 +114,12 @@ export function PluginsPage(): JSX.Element {
           <AppButton variant="outline" size="toolbar" onClick={() => void open_folder()}>
             {t("plugins_page.action.open_folder")}
           </AppButton>
-          <AppButton variant="outline" size="toolbar" onClick={() => void reload()}>
+          <AppButton
+            variant="outline"
+            size="toolbar"
+            disabled={refreshing || busy !== null}
+            onClick={() => void refresh()}
+          >
             {t("plugins_page.action.reload")}
           </AppButton>
         </div>

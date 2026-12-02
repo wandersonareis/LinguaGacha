@@ -1019,12 +1019,17 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /**
    * 组合根释放运行态资源。Bootstrap 关闭数据库和日志。
    */
-  /** 插件页只消费公开快照；宿主不可用时仍返回稳定空结构。 */
-  public formatPluginSnapshot(): JsonRecord {
+  /** 插件页只消费公开快照；读取前重新扫描插件根，使新插件无需重启即可出现。 */
+  public async formatPluginSnapshot(): Promise<JsonRecord> {
     if (this.formatPlugins === null) return { available: false, plugins: [], diagnostics: [] };
-    return JSON.parse(
-      JSON.stringify({ available: true, ...this.formatPlugins.list() }),
-    ) as JsonRecord;
+    await this.formatPlugins.reload();
+    return this.pluginSnapshotRecord();
+  }
+  /** 页面刷新要求入口代码也重新加载；旧宿主等待在途调用后释放。 */
+  public async reloadFormatPlugins(): Promise<JsonRecord> {
+    if (this.formatPlugins === null) return { available: false, plugins: [], diagnostics: [] };
+    await this.formatPlugins.reload({ force: true });
+    return this.pluginSnapshotRecord();
   }
 
   /** 启停只改变插件目录解释；被关闭插件的宿主会立即释放。 */
@@ -1036,6 +1041,13 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       throw new AppError("request.validation_failed", { public_details: { field: "id" } });
     await this.formatPlugins.set_enabled(id, enabled);
     return this.formatPluginSnapshot();
+  }
+
+  /** 列表与诊断的公开投影；目录扫描由调用方按需触发。 */
+  private pluginSnapshotRecord(): JsonRecord {
+    const service = this.formatPlugins;
+    if (service === null) return { available: false, plugins: [], diagnostics: [] };
+    return JSON.parse(JSON.stringify({ available: true, ...service.list() })) as JsonRecord;
   }
 
   /** 插件目录由用户维护；打开前创建，避免首次使用时缺失。 */

@@ -20,6 +20,7 @@ import { FileFormatService } from "./file-format-service";
 import { create_renpy_fixture, compiled_fixture, extract_fixture } from "../../test/renpy-fixture";
 import { read_renpy_metadata } from "./renpy/item";
 import { read_renpy_format_metadata } from "./renpy/profile";
+import type { FormatPluginService } from "../plugin";
 
 it.each(["script", "unselected"])("Ren’Py %s 读取失败按真实依赖保留离线语义", async (failure) => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-partial-context-"));
@@ -92,6 +93,35 @@ function create_service(): FileFormatService {
     target_language: "ZH",
   });
 }
+
+it("导入与导出前重新扫描插件目录", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-plugin-refresh-"));
+  const reload = vi.fn(async () => {});
+  const plugin_service = {
+    reload,
+    known_extensions: () => [".community"],
+  } as unknown as FormatPluginService;
+  const service = new FileFormatService(
+    new GameDirectoryOperations(),
+    { target_language: "ZH" },
+    undefined,
+    undefined,
+    plugin_service,
+  );
+  const source = path.join(temp.path, "sample.community");
+  fs.writeFileSync(source, "text");
+
+  await service.collect_source_file_entries([source]);
+  await service.discover_import_sources([
+    { source_path: source, file_path: "sample.community" },
+  ]);
+  await service.write_items([], {
+    paths: { translated_path: temp.path, bilingual_path: temp.path },
+    source_files: [],
+    asset_reader: () => null,
+  });
+  expect(reload).toHaveBeenCalledTimes(3);
+});
 
 it.each(["member", "commit"])("Godot %s 失败仍归档可靠原稿，胜出资源不回退", async (failure) => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-partial-"));

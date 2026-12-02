@@ -233,6 +233,7 @@ export class FileFormatService {
     signal?: AbortSignal,
     orders?: readonly GodotPackOrder[],
   ): Promise<DiscoveredSource[]> {
+    await this.plugin_service?.reload();
     return this.apply_godot_orders(
       await discover_sources(
         source_paths,
@@ -250,6 +251,7 @@ export class FileFormatService {
     signal?: AbortSignal,
     orders?: readonly GodotPackOrder[],
   ): Promise<DiscoveredSource[]> {
+    await this.plugin_service?.reload();
     const result: DiscoveredSource[] = [];
     for (const entry of entries) {
       const resolved = await discover_source(entry.source_path, this.native_fs, signal);
@@ -420,6 +422,7 @@ export class FileFormatService {
     items: Item[],
     context: FileFormatServiceWriteContext,
   ): Promise<GenerationReport[]> {
+    await this.plugin_service?.reload();
     const { paths, asset_reader, writeback_path } = context;
     const failures: unknown[] = [];
     const reports: GenerationReport[] = [];
@@ -483,13 +486,13 @@ export class FileFormatService {
       grouped.set(plugin, files);
     }
     for (const [plugin, files] of grouped) {
-      const supervisor = service.supervisor(plugin, this.target_language);
       for (const [rel_path, group] of files) {
         const asset = await context.asset_reader(rel_path);
         if (asset === null) {
           throw new AppError("file.not_found", { public_details: { file: rel_path } });
         }
-        const written = await supervisor.write(
+        // 每轮重新解析宿主：插件目录可能在等待资产期间被重载。
+        const written = await service.supervisor(plugin, this.target_language).write(
           rel_path,
           group.map(to_plugin_item),
           new Uint8Array(asset),

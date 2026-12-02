@@ -35,6 +35,7 @@ const POST_PATHS = new Set([
   "/api/skills/reorder",
   "/api/skills/tree",
   "/api/plugins/snapshot",
+  "/api/plugins/reload",
   "/api/plugins/enabled",
   "/api/plugins/open-folder",
   "/api/skills/file/read",

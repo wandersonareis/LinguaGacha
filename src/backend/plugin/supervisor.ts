@@ -158,6 +158,11 @@ export class PluginSupervisor {
     );
   }
 
+  /** 等待已排队的调用结束，之后可以安全释放宿主。 */
+  public async drain(): Promise<void> {
+    await this.queue;
+  }
+
   /** 关闭子进程并清理工作根；之后的调用统一报告已释放。 */
   public async dispose(): Promise<void> {
     if (this.disposed) return;

@@ -3,7 +3,7 @@ import path from "node:path";
 import { is_json_record } from "../../domain/json";
 import { ITEM_FILE_TYPES } from "../../domain/item";
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
-import { AppError } from "../../shared/error";
+import { AppError, read_error_message } from "../../shared/error";
 import { discover_plugins, type DiscoveredPlugin } from "./manifest";
 import type { PluginSupervisorOptions } from "./supervisor";
 import { PluginSupervisor } from "./supervisor";
@@ -29,46 +29,18 @@ export type FormatPluginServiceOptions = Readonly<{
  */
 export class FormatPluginService {
   private readonly native_fs: NativeFs;
-  private readonly plugins: readonly DiscoveredPlugin[];
-  private readonly diagnostics: readonly FormatPluginDiagnostic[];
+  private plugins: readonly DiscoveredPlugin[];
+  private diagnostics: readonly FormatPluginDiagnostic[];
   private readonly disabled: Set<string>;
   private readonly supervisors = new Map<string, PluginSupervisor>();
+  private readonly retiring = new Set<Promise<void>>(); // 等待在途调用结束后释放的宿主。
+  private pending: Promise<unknown> = Promise.resolve(); // 目录重读与启停共用顺序。
 
   public constructor(private readonly options: FormatPluginServiceOptions) {
     this.native_fs = options.native_fs ?? default_native_fs;
-    const reserved = options.reserved_extensions ?? [];
-    const seen_ids = new Set<string>();
-    const seen_extensions = new Set<string>(reserved);
-    const seen_file_types = new Set<string>(ITEM_FILE_TYPES); // 内置格式身份优先；插件不得覆盖。
-    const plugins: DiscoveredPlugin[] = [];
-    const diagnostics: FormatPluginDiagnostic[] = [];
-    for (const root of options.plugins_roots) {
-      const discovered = discover_plugins(root, this.native_fs, [...seen_extensions]);
-      diagnostics.push(...discovered.diagnostics);
-      for (const plugin of discovered.plugins) {
-        const manifest = plugin.manifest;
-        const conflict =
-          seen_ids.has(manifest.id) ||
-          manifest.file_types.some((file_type) => seen_file_types.has(file_type)) ||
-          (manifest.detection !== "content" &&
-            manifest.extensions.some((extension) => seen_extensions.has(extension)));
-        if (conflict) {
-          diagnostics.push({
-            directory: plugin.directory,
-            message: "Plugin identity conflicts with an earlier plugin or a built-in format.",
-          });
-          continue;
-        }
-        seen_ids.add(manifest.id);
-        for (const file_type of manifest.file_types) seen_file_types.add(file_type);
-        if (manifest.detection !== "content") {
-          for (const extension of manifest.extensions) seen_extensions.add(extension);
-        }
-        plugins.push(plugin);
-      }
-    }
-    this.plugins = plugins;
-    this.diagnostics = diagnostics;
+    const registry = this.build_registry();
+    this.plugins = registry.plugins;
+    this.diagnostics = registry.diagnostics;
     this.disabled = this.read_disabled();
   }
 
@@ -143,9 +115,9 @@ export class FormatPluginService {
     );
   }
 
-  /** 每个插件与目标语言组合复用同一宿主进程。 */
+  /** 每个插件、入口指纹与目标语言组合复用同一宿主进程。 */
   public supervisor(plugin: DiscoveredPlugin, target_language: string): PluginSupervisor {
-    const key = `${plugin.manifest.id}\u0000${target_language}`;
+    const key = `${plugin.manifest.id}\u0000${plugin.signature}\u0000${target_language}`;
     const existing = this.supervisors.get(key);
     if (existing !== undefined) return existing;
     const options: PluginSupervisorOptions = {
@@ -167,31 +139,122 @@ export class FormatPluginService {
     return supervisor;
   }
 
+  /**
+   * 重新读取插件根，让新增、移除和入口变化的插件在不重启应用时生效。
+   * 旧宿主先从映射移除，再等待在途调用结束后释放，避免打断当前操作。
+   */
+  public reload(options: { force?: boolean } = {}): Promise<void> {
+    return this.serial(async () => {
+      const registry = this.build_registry();
+      const next = new Map(
+        registry.plugins.map((plugin) => [plugin.manifest.id, plugin.signature]),
+      );
+      const retired: PluginSupervisor[] = [];
+      for (const [key, supervisor] of this.supervisors) {
+        const [id, signature] = key.split("\u0000");
+        const target = next.get(id ?? "");
+        if (options.force === true || target === undefined || target !== signature) {
+          this.supervisors.delete(key);
+          retired.push(supervisor);
+        }
+      }
+      this.plugins = registry.plugins;
+      this.diagnostics = registry.diagnostics;
+      for (const supervisor of retired) this.retire(supervisor);
+    });
+  }
+
   /** 启停状态写入 userdata，下一次目录读取立即生效。 */
-  public async set_enabled(plugin_id: string, enabled: boolean): Promise<void> {
-    if (!this.plugins.some((plugin) => plugin.manifest.id === plugin_id)) {
-      throw new AppError("request.validation_failed", {
-        diagnostic_context: { reason: "plugin_unknown", plugin_id },
-      });
-    }
-    if (enabled) this.disabled.delete(plugin_id);
-    else this.disabled.add(plugin_id);
-    for (const [key, supervisor] of this.supervisors) {
-      if (!key.startsWith(`${plugin_id}\u0000`)) continue;
-      this.supervisors.delete(key);
-      await supervisor.dispose();
-    }
-    this.native_fs.write_file_atomic(
-      this.options.state_path,
-      JSON.stringify({ disabled: [...this.disabled].sort() }, null, 2),
-    );
+  public set_enabled(plugin_id: string, enabled: boolean): Promise<void> {
+    return this.serial(async () => {
+      if (!this.plugins.some((plugin) => plugin.manifest.id === plugin_id)) {
+        throw new AppError("request.validation_failed", {
+          diagnostic_context: { reason: "plugin_unknown", plugin_id },
+        });
+      }
+      if (enabled) this.disabled.delete(plugin_id);
+      else this.disabled.add(plugin_id);
+      for (const [key, supervisor] of this.supervisors) {
+        if (!key.startsWith(`${plugin_id}\u0000`)) continue;
+        this.supervisors.delete(key);
+        this.retire(supervisor);
+      }
+      this.native_fs.write_file_atomic(
+        this.options.state_path,
+        JSON.stringify({ disabled: [...this.disabled].sort() }, null, 2),
+      );
+    });
   }
 
   /** 关闭全部宿主进程；之后的业务根不再服务插件。 */
   public async dispose(): Promise<void> {
+    await this.pending.catch(() => undefined);
     const supervisors = [...this.supervisors.values()];
     this.supervisors.clear();
-    await Promise.all(supervisors.map((supervisor) => supervisor.dispose()));
+    await Promise.all([...supervisors.map((supervisor) => supervisor.dispose()), ...this.retiring]);
+  }
+
+  /** 扫描两个插件根并应用身份与格式冲突规则。 */
+  private build_registry(): {
+    plugins: readonly DiscoveredPlugin[];
+    diagnostics: readonly FormatPluginDiagnostic[];
+  } {
+    const reserved = this.options.reserved_extensions ?? [];
+    const seen_ids = new Set<string>();
+    const seen_extensions = new Set<string>(reserved);
+    const seen_file_types = new Set<string>(ITEM_FILE_TYPES); // 内置格式身份优先；插件不得覆盖。
+    const plugins: DiscoveredPlugin[] = [];
+    const diagnostics: FormatPluginDiagnostic[] = [];
+    for (const root of this.options.plugins_roots) {
+      const discovered = discover_plugins(root, this.native_fs, [...seen_extensions]);
+      diagnostics.push(...discovered.diagnostics);
+      for (const plugin of discovered.plugins) {
+        const manifest = plugin.manifest;
+        const conflict =
+          seen_ids.has(manifest.id) ||
+          manifest.file_types.some((file_type) => seen_file_types.has(file_type)) ||
+          (manifest.detection !== "content" &&
+            manifest.extensions.some((extension) => seen_extensions.has(extension)));
+        if (conflict) {
+          diagnostics.push({
+            directory: plugin.directory,
+            message: "Plugin identity conflicts with an earlier plugin or a built-in format.",
+          });
+          continue;
+        }
+        seen_ids.add(manifest.id);
+        for (const file_type of manifest.file_types) seen_file_types.add(file_type);
+        if (manifest.detection !== "content") {
+          for (const extension of manifest.extensions) seen_extensions.add(extension);
+        }
+        plugins.push(plugin);
+      }
+    }
+    return { plugins, diagnostics };
+  }
+
+  /** 目录重读与启停共用顺序，避免宿主映射在切换期间被并发修改。 */
+  private serial<T>(action: () => T | Promise<T>): Promise<T> {
+    const result = this.pending.then(action);
+    this.pending = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /** 在途调用结束后释放宿主；清理失败只记录，不影响后续插件切换。 */
+  private retire(supervisor: PluginSupervisor): void {
+    const task = supervisor
+      .drain()
+      .then(() => supervisor.dispose())
+      .catch((error: unknown) => {
+        this.options.log?.(`Plugin supervisor cleanup failed: ${read_error_message(error)}`);
+      })
+      .finally(() => {
+        this.retiring.delete(task);
+      });
+    this.retiring.add(task);
   }
 
   private enabled_plugins(): readonly DiscoveredPlugin[] {

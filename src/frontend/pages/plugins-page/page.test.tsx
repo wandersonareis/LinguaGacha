@@ -99,6 +99,13 @@ describe("PluginsPage", () => {
     expect(container.textContent).toContain("清单缺少 entry");
   });
 
+  it("刷新按钮要求后端重新扫描插件目录", async () => {
+    await render();
+    mocks.api_fetch.mockClear();
+    await act(async () => button(t("plugins_page.action.reload")).click());
+    expect(mocks.api_fetch).toHaveBeenCalledWith("/api/plugins/reload", {});
+  });
+
   it("停用内置插件直接提交", async () => {
     await render();
     await act(async () => button(t("plugins_page.action.disable")).click());
