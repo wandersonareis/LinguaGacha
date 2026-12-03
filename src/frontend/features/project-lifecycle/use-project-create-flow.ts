@@ -57,11 +57,7 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
         ? await read_default_project_name(anchor_paths)
         : normalize_project_name(custom_name);
     // 用户输入的名称直接进入文件路径，非法字符与保留名在写入前拒绝；空名称回退默认名。
-    if (
-      project_name !== undefined &&
-      project_name !== "" &&
-      !is_portable_file_name(project_name)
-    )
+    if (project_name !== undefined && project_name !== "" && !is_portable_file_name(project_name))
       throw new AppError("request.validation_failed", { public_details: { field: "custom_name" } });
     const default_file_name = build_default_project_file_name(project_name);
     const save_mode = settings_snapshot.project_save_mode;
