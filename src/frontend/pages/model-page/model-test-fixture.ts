@@ -5,12 +5,11 @@ export function create_model_snapshot(
   overrides: Partial<ModelEntrySnapshot> = {},
 ): ModelEntrySnapshot {
   return {
-    auth_type: "api_key",
+    group: "llm_user",
+    provider: "custom",
     id: "model-1",
-    type: "PRESET",
-    can_reset: true,
     name: "默认模型",
-    api_format: "OpenAI",
+    protocol: "openai-completions",
     api_url: "https://api.example.test",
     api_key: "secret",
     model_id: "alpha-model",
@@ -19,6 +18,7 @@ export function create_model_snapshot(
       context_window: 0,
       max_output_tokens: 0,
     },
+    agent_limits: { context_window: 256_000, max_output_tokens: 32_000 },
     request: {
       speed_level: "DEFAULT",
       extra_headers: { Authorization: "Bearer token" },

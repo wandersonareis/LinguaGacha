@@ -3,7 +3,8 @@ import { random_id } from "../../../shared/utils/identifier";
 import { AppError } from "../../../shared/error";
 import type { NativeFs } from "../../../native/native-fs";
 
-export const AGENT_WORKSPACE_LIMIT = 64;
+export const AGENT_WORKSPACE_LIMIT = 16;
+const PROJECT_PATH_MARKER = ".project-path";
 const PERSISTENT_WORKSPACE_DIRS = ["work", "uploads"] as const;
 // 回收覆盖历史 Base64url、Base62 与新生成的 Base36 目录，独立于身份读取约束。
 const CHAT_DIRECTORY_PATTERN = /^[A-Za-z0-9_-]{8}$/u;
@@ -25,16 +26,17 @@ export class AgentWorkspaceDirectories {
     return path.join(this.root, id);
   }
 
-  /** 原子占用随机目录，撞名时生成新的身份。 */
-  public async create(): Promise<string> {
+  /** 排他创建会话目录，已有目录占用首选身份时换用随机身份。 */
+  public async create(preferred_id?: string): Promise<string> {
     await this.fs.make_dir_async(this.root);
+    let id = preferred_id ?? random_id();
     for (;;) {
-      const id = random_id();
       try {
         await this.fs.make_dir_exclusive(this.path(id));
         return id;
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+        id = random_id();
       }
     }
   }
@@ -42,8 +44,7 @@ export class AgentWorkspaceDirectories {
   /** 工程副本先获得新的材料目录，登记由工程事务提交。 */
   public async claim(id: string, projectPath: string, inUse: boolean): Promise<string> {
     const source = this.path(id);
-    const ownerFile = ".project-path";
-    const marker = path.join(source, ownerFile);
+    const marker = path.join(source, PROJECT_PATH_MARKER);
     const owner = this.fs.exists(marker) ? this.fs.read_text_file(marker) : undefined;
     // 打开的工程仍持有会话目录，即使它的工程文件已移走。
     const can_reuse =
@@ -63,7 +64,7 @@ export class AgentWorkspaceDirectories {
         if (this.fs.exists(directory) && this.fs.lstat(directory).isDirectory())
           await this.fs.copy_dir_async(directory, path.join(destination, name));
       }
-      await this.fs.write_file(path.join(destination, ownerFile), projectPath);
+      await this.fs.write_file(path.join(destination, PROJECT_PATH_MARKER), projectPath);
       return copy;
     } catch (error) {
       await this.remove(copy);
@@ -89,19 +90,29 @@ export class AgentWorkspaceDirectories {
     }
   }
 
+  /** 只枚举历史会话命名范围内的实体目录，目录联接不参与回收。 */
+  private list_chat_directories(): string[] {
+    if (!this.fs.exists(this.root)) return [];
+    return this.fs
+      .read_dirents(this.root)
+      .filter((entry) => entry.isDirectory() && CHAT_DIRECTORY_PATTERN.test(entry.name))
+      .map((entry) => entry.name);
+  }
+
   /** 保留所有打开工程的对话目录。回收按其余目录的最后使用时间排序。 */
   public async prune(protectedIds: ReadonlySet<string>): Promise<void> {
     try {
-      const candidates = this.fs
-        .read_dirents(this.root)
-        .filter(
-          (entry) =>
-            entry.isDirectory() &&
-            !entry.isSymbolicLink() &&
-            CHAT_DIRECTORY_PATTERN.test(entry.name) &&
-            !protectedIds.has(entry.name),
-        )
-        .map((entry) => ({ id: entry.name, modified: this.fs.stat(this.path(entry.name)).mtimeMs }))
+      const candidates = this.list_chat_directories()
+        .filter((id) => !protectedIds.has(id))
+        .flatMap((id) => {
+          try {
+            return [{ id, modified: this.fs.stat(this.path(id)).mtimeMs }];
+          } catch (error) {
+            // 另一工程可能刚刚释放了这个目录。
+            if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+            throw error;
+          }
+        })
         .sort((left, right) => right.modified - left.modified || left.id.localeCompare(right.id));
       for (const entry of candidates.slice(Math.max(0, AGENT_WORKSPACE_LIMIT - protectedIds.size)))
         await this.remove(entry.id);

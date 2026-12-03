@@ -126,9 +126,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.request("GET", "/api/agent/files", async (request) =>
     Response.json(ok(await query_chat(new URL(request.url).searchParams).list_files())),
   );
-  context.request("GET", "/api/agent/snapshot", async (request) =>
-    Response.json(ok(await query_chat(new URL(request.url).searchParams).read_snapshot())),
-  );
+  context.request("GET", "/api/agent/snapshot", async (request) => {
+    const params = new URL(request.url).searchParams;
+    return Response.json(
+      ok(await query_chat(params).read_snapshot(params.get("revision") ?? undefined)),
+    );
+  });
   context.postJson("/api/agent/message", (body) =>
     chat(body).input_command("send", request_data(body)),
   );
@@ -344,6 +347,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   );
 
   const models = services.model;
+  context.postJson("/api/models/antigravity/check", async () => ({
+    snapshot: await services.acp.check_status(),
+  }));
   context.postJson("/api/models/auth/snapshot", () => ({
     snapshot: services.modelAuth.snapshot(),
   }));
@@ -351,9 +357,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/auth/cancel", (body) =>
     services.modelAuth.cancel_login(body["id"]),
   );
-  context.postJson("/api/models/auth/logout", () => services.modelAuth.logout());
-  context.app.get("/api/models/selection", (hono_context) =>
-    hono_context.json(ok(models.get_selection_snapshot())),
+  context.postJson("/api/models/auth/logout", () => models.logout_chatgpt());
+  context.request("GET", "/api/models/selection", () =>
+    Response.json(ok(models.get_selection_snapshot())),
+  );
+  context.request("GET", "/api/models/providers", () =>
+    Response.json(ok({ providers: services.modelProviders.list() })),
   );
   context.postJson("/api/models/snapshot", () => models.get_snapshot());
   context.postJson("/api/models/update", (body) => models.update_model(body));
@@ -364,6 +373,10 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/reset-preset", (body) => models.reset_preset_model(body));
   context.postJson("/api/models/reorder", (body) => models.reorder_model(body));
   context.postJson("/api/models/list-available", (body) => models.list_available_models(body));
+  context.postJson("/api/models/search/update", (body) => models.update_search_model(body));
+  context.postJson("/api/models/search/reset", (body) => models.reset_search_model(body));
+  context.postJson("/api/models/search/reorder", (body) => models.reorder_search_models(body));
+  context.postJson("/api/models/search/test", (body) => models.test_search_model(body));
   context.postJson("/api/models/test", (body) => models.test_model(body));
 
   context.postJson("/api/batch-translation/start", async (body) => {

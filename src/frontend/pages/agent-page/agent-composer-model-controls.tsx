@@ -1,12 +1,17 @@
+import { MODEL_SELECTION_TARGETS } from "@domain/model";
 import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
 import { Fragment, type JSX, useState, type ReactNode } from "react";
-import { Network, Bot, ChevronDown } from "lucide-react";
+import { Network, ChevronDown } from "lucide-react";
 import type { ModelSelectionInput } from "@shared/model-selection";
 import type { AgentUsageSnapshot } from "@shared/agent";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { ModelSelectionOptions } from "@frontend/features/model-selection/model-selection-menu";
-import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  find_model_provider_icon,
+  MODEL_THINKING_LEVEL_LABEL_KEY,
+} from "@frontend/features/model-selection/model-selection-meta";
 import {
   read_selected_model,
   type ModelSelectionController,
@@ -40,6 +45,10 @@ export function AgentComposerModelControls(props: {
   const selected_model = read_selected_model(props.controller, "agent");
   const selected_model_name =
     selected_model?.name || selected_model?.id || t("app.model.selection.unavailable");
+  const selected_model_icon = find_model_provider_icon(
+    props.controller.snapshot.providers,
+    selected_model?.provider,
+  );
   const selected_thinking_label =
     selected_model === null
       ? null
@@ -57,11 +66,6 @@ export function AgentComposerModelControls(props: {
           maxTokens: limits.max_output_tokens,
         });
 
-  const function_rows = [
-    ["agent", t("agent_page.function_models.agent")],
-    ["agent_batch_translation", t("agent_page.function_models.translation")],
-    ["agent_media", t("agent_page.function_models.media")],
-  ] as const;
   return (
     <>
       <ModelMenuButton
@@ -73,7 +77,7 @@ export function AgentComposerModelControls(props: {
             ? model_selection_aria_label
             : `${model_selection_aria_label} · ${context_usage.percent}`
         }
-        icon={<Bot aria-hidden="true" />}
+        icon={<ModelProviderIcon icon={selected_model_icon} />}
         name={selected_model_name}
         thinking_label={selected_thinking_label}
         detail={
@@ -114,7 +118,9 @@ export function AgentComposerModelControls(props: {
         }
       >
         <ModelSelectionOptions
+          usage="agent"
           models={props.controller.snapshot.models}
+          providers={props.controller.snapshot.providers}
           value={props.controller.snapshot.model_selection.agent}
           on_select={props.on_agent_model_select}
           disabled={model_controls_disabled}
@@ -140,16 +146,20 @@ export function AgentComposerModelControls(props: {
         />
         <TooltipContent>
           <div className="agent-function-models__tooltip">
-            {function_rows.map(([usage, label]) => {
+            {MODEL_SELECTION_TARGETS.map((usage) => {
               const id = props.controller.snapshot.model_selection[usage];
-              const model = props.controller.snapshot.models.find((item) => item.id === id);
+              const options =
+                usage === "agent_search"
+                  ? props.controller.snapshot.search_models
+                  : props.controller.snapshot.models;
+              const model = options.find((item) => item.id === id);
               const name =
                 id === null
-                  ? t("agent_page.function_models.follow")
+                  ? t("app.model.usage.follow")
                   : model?.name || model?.id || t("app.model.selection.unavailable");
               return (
                 <Fragment key={usage}>
-                  <span>{label}</span>
+                  <span>{t(`app.model.usage.${usage}`)}</span>
                   <span>{name}</span>
                 </Fragment>
               );

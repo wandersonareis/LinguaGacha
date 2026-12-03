@@ -1,3 +1,4 @@
+import { normalize_model_selection } from "@domain/model";
 import { EditorView } from "@codemirror/view";
 import { act, useEffect, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -128,8 +129,8 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
 
 const temporary_project = {
   projectId: "temporary-project",
-  path: "E:/userdata/temp/internal.lg",
-  name: "internal.lg",
+  path: "E:/projects/project.lg",
+  name: "project.lg",
   temporary: true,
   loaded: true,
   file_count: 0,
@@ -162,6 +163,13 @@ function start_without_project(
   snapshot: Promise<AgentChatSnapshot> = Promise.resolve(agent),
 ): void {
   desktop.api_get.mockImplementation(async (route: string) => {
+    if (route === "/api/models/selection")
+      return {
+        models: [],
+        search_models: [],
+        providers: [],
+        model_selection: normalize_model_selection({}),
+      };
     if (route === "/api/session/projects") return { projects: [] };
     if (route === `/api/agent/snapshot?projectId=${temporary_project.projectId}`) return agent;
     if (route === `/api/agent/snapshot?projectId=${project.projectId}`) return snapshot;
@@ -199,6 +207,26 @@ function start_without_project(
 const editor = () => EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
 const button = (name: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+
+it("临时工程创建期间保留标题栏，失败后显示人工恢复入口并通知宿主", async () => {
+  start_without_project();
+  const request = Promise.withResolvers<never>();
+  const original = desktop.api_fetch.getMockImplementation()!;
+  desktop.api_fetch.mockImplementation((route, ...args) =>
+    route === "/api/session/project/create-temporary" ? request.promise : original(route, ...args),
+  );
+  const rendererReady = vi.fn();
+  await render_app({ methods: { rendererReady } });
+  const titlebar = container.querySelector(".shell-topbar");
+  const empty = create_text_resolver("zh-CN")("app.workspace.projects_empty");
+  expect(titlebar).not.toBeNull();
+  expect(container.textContent).not.toContain(empty);
+  expect(rendererReady).not.toHaveBeenCalled();
+  await act(async () => request.reject(new Error("create failed")));
+  expect(container.querySelector(".shell-topbar")).toBe(titlebar);
+  expect(container.textContent).toContain(empty);
+  await vi.waitFor(() => expect(rendererReady).toHaveBeenCalledOnce());
+});
 
 it("冷启动进入临时工程，首条消息先转正再交给新会话", async () => {
   const snapshot = Promise.withResolvers<AgentChatSnapshot>();

@@ -6,13 +6,10 @@ import { extract_parent_dir } from "@frontend/app/desktop/path";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
 import { AppError } from "@shared/error";
-import { read_project_language_preference } from "@frontend/features/project-language/project-language-preference";
-import {
-  build_project_file_name,
-  is_project_name_valid,
-  normalize_project_name,
-} from "./project-file-name";
-import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
+import { is_portable_file_name } from "@shared/utils/file-name";
+import { build_project_file_name, normalize_project_name } from "./project-file-name";
+import { request_temporary_project } from "./request-temporary-project";
+import type { RunProjectLoad } from "./use-project-load";
 
 export type ResolveProjectSavePathOptions = Readonly<{
   anchor_paths?: readonly string[];
@@ -59,8 +56,12 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
       custom_name === undefined
         ? await read_default_project_name(anchor_paths)
         : normalize_project_name(custom_name);
-    // 用户输入的名称直接进入文件路径，非法字符与保留名在写入前拒绝。
-    if (project_name !== undefined && !is_project_name_valid(project_name))
+    // 用户输入的名称直接进入文件路径，非法字符与保留名在写入前拒绝；空名称回退默认名。
+    if (
+      project_name !== undefined &&
+      project_name !== "" &&
+      !is_portable_file_name(project_name)
+    )
       throw new AppError("request.validation_failed", { public_details: { field: "custom_name" } });
     const default_file_name = build_default_project_file_name(project_name);
     const save_mode = settings_snapshot.project_save_mode;
@@ -90,10 +91,7 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
     try {
       return await run_project_load({
         message: t("project.create.loading_toast"),
-        request: () =>
-          api_fetch<ProjectLoadPayload>("/api/session/project/create-temporary", {
-            languages: read_project_language_preference(),
-          }),
+        request: request_temporary_project,
       });
     } catch (error) {
       push_error_toast(t("app.feedback.create_failed"), error);

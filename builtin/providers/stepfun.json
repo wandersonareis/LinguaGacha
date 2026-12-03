@@ -1,0 +1,23 @@
+{
+  "provider_id": "stepfun",
+  "provider_id_pi": "",
+  "name": "StepFun",
+  "name_zh": "阶跃星辰",
+  "order": 1700,
+  "group": "llm_user",
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://api.stepfun.com/v1"
+  },
+  "api_key": "no_key_required",
+  "model_id": "step-3.7-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

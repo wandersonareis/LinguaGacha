@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { PROJECT_FILE_EXTENSION } from "../../shared/project/project-file";
 import { TRANSLATION_PROMPT } from "../../domain/prompt";
 import { random_id } from "../../shared/utils/identifier";
 import { validate_file_name } from "../../shared/utils/file-name";
@@ -20,11 +22,23 @@ const USER_DATA_DIR_NAME = "userdata";
 const BERSERKER_DIR_NAME = "berserker";
 const SKILLS_DIR_NAME = "skills";
 const AGENT_WORKSPACE_DIR_NAME = "workspace";
-const TEMP_DIR_NAME = "temp";
+const PROJECTS_DIR_NAME = "projects";
 const LOG_DIR_NAME = "log";
 const TEMPLATE_DIR_NAME = "template";
 const PRESET_DIR_NAME = "preset";
 const VERSION_FILE_NAME = "version.txt";
+
+// 启动清理只接受生成器使用的 UUID v4 名称及 SQLite 副文件。
+const TEMPORARY_PROJECT_FILE_PATTERN =
+  /^\.unnamed-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.lg(?:-wal|-shm)?$/iu;
+
+export function create_temporary_project_file_name(): string {
+  return ".unnamed-" + randomUUID() + PROJECT_FILE_EXTENSION;
+}
+
+export function is_temporary_project_file_name(name: string): boolean {
+  return TEMPORARY_PROJECT_FILE_PATTERN.test(name);
+}
 
 /**
  * 预设 ID 只允许单段文件名。传入文件系统时优先定位已有文件，返回的名称始终使用 NFC。
@@ -173,9 +187,13 @@ export class AppPathService {
     return this.get_user_data_path(AGENT_WORKSPACE_DIR_NAME);
   }
 
-  /** 返回不跨 GUI Backend 启动保留的临时数据根。 */
-  public get_temp_dir(): string {
-    return this.get_user_data_path(TEMP_DIR_NAME);
+  public get_acp_dir(): string {
+    return this.get_user_data_path("acp");
+  }
+
+  /** 返回未命名工程与正式工程共用的目录。 */
+  public get_projects_dir(): string {
+    return this.get_user_data_path(PROJECTS_DIR_NAME);
   }
 
   /** 所有工程共用普通 npm 工程，系统锁文件位于工程目录之外。 */
@@ -188,14 +206,9 @@ export class AppPathService {
     return this.get_user_data_path("python");
   }
 
-  /** 模型下载成本高，独立于可重建的媒体缓存保留。 */
+  /** 模型下载成本高，随用户数据跨版本保留。 */
   public get_agent_models_dir(): string {
     return this.get_user_data_path("models");
-  }
-
-  /** 缓存目录同时承载准备锁，清理前须等待媒体任务退出。 */
-  public get_agent_media_cache_dir(): string {
-    return this.get_user_data_path("cache", "media");
   }
 
   /** 保留 node.lock 的物理身份，让不同应用版本继续共享同一租约与 Windows Job。 */
@@ -229,13 +242,6 @@ export class AppPathService {
    */
   public get_version_path(): string {
     return path.join(this.app_root, VERSION_FILE_NAME);
-  }
-
-  /**
-   * 返回内置模型预设目录，保持模型资源入口集中
-   */
-  public get_model_preset_dir(): string {
-    return this.get_builtin_path("model", PRESET_DIR_NAME);
   }
 
   /**

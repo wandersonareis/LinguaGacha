@@ -1,3 +1,5 @@
+import path from "node:path";
+import { is_temporary_project_file_name } from "../app/app-path-service";
 import type { AppLanguage } from "../../domain/app-language";
 import { AgentExecutionRuntime } from "../agent/execution/runtime";
 import { AgentPersonalityService } from "../agent/agent-personality-service";
@@ -109,10 +111,20 @@ export class GuiBackendBootstrap {
         proxyResolver: this.options.proxyResolver,
       });
       this.resources = resources;
-      await clear_temporary_data(resources);
+      const directories = new AgentWorkspaceDirectories(
+        resources.paths.get_agent_workspace_root_dir(),
+        default_native_fs,
+        (error) =>
+          resources.logManager.warning("Agent 工作区目录操作失败。", {
+            source: "agent_workspace",
+            error,
+          }),
+      );
+      await clear_stale_temporary_projects(resources);
       const event_stream = new ApiStreamHub();
       this.event_stream = event_stream;
       const services = new BackendServices<AgentService>({
+        proxyResolver: resources.proxyResolver,
         paths: resources.paths,
         metadata: resources.metadata,
         appSettingService: resources.settings,
@@ -149,15 +161,6 @@ export class GuiBackendBootstrap {
       });
       this.package_sources = package_sources;
       const protectedChatIds = new Set<string>();
-      const directories = new AgentWorkspaceDirectories(
-        resources.paths.get_agent_workspace_root_dir(),
-        default_native_fs,
-        (error) =>
-          resources.logManager.warning("Agent 工作区目录操作失败。", {
-            source: "agent_workspace",
-            error,
-          }),
-      );
       const skills = new AgentSkillsService(
         resources.paths,
         resources.settings,
@@ -172,8 +175,10 @@ export class GuiBackendBootstrap {
           projectPath: project.path,
           database: resources.database,
           auth: services.modelAuth,
+          acp: services.acp,
           skills,
           catalog: services.modelCatalog,
+          providers: services.modelProviders,
           images,
           batchTranslation: project.batchTranslation,
           batchRequests: project.batchRequests,
@@ -299,15 +304,12 @@ export class GuiBackendBootstrap {
     this.images = null;
     const gateway = this.gateway;
     this.gateway = null;
-    // Gateway 停止受理时同步取消在途接口测试与文件操作，排空须等到目录恢复结束。
-    await Promise.all([
-      collect_failure(failures, async () => await gateway?.stop()),
-      collect_failure(failures, async () => await this.services?.model.dispose()),
-      collect_failure(failures, async () => await this.services?.stop_file_operations()),
-    ]);
-
+    const drained = collect_failure(failures, async () => await gateway?.stop());
+    const services = this.services;
+    this.services = null;
+    await collect_failure(failures, async () => await services?.dispose(drained));
+    await drained;
     this.resources?.settings.set_stream_publisher(null);
-    await collect_failure(failures, async () => await this.services?.close_projects());
 
     const execution = this.execution;
     this.execution = null;
@@ -318,10 +320,6 @@ export class GuiBackendBootstrap {
     this.event_stream?.stop();
     this.event_stream = null;
 
-    const services = this.services;
-    this.services = null;
-    await collect_failure(failures, async () => await services?.dispose());
-
     const resources = this.resources;
     this.resources = null;
     await collect_failure(failures, async () => await resources?.dispose());
@@ -329,17 +327,28 @@ export class GuiBackendBootstrap {
   }
 }
 
-/** GUI Backend 装配业务服务前清除上次启动遗留的可丢弃数据。 */
-async function clear_temporary_data(resources: BackendResources): Promise<void> {
-  const directory = resources.paths.get_temp_dir();
-  try {
-    await default_native_fs.remove_async(directory, { recursive: true, force: true });
-  } catch (error) {
-    resources.logManager.warning("临时数据清理失败。", {
-      source: "temporary_data_cleanup",
-      context: { directory },
+/** 正式工程可与草稿共存，只回收直接子项中的保留文件名。 */
+async function clear_stale_temporary_projects(resources: BackendResources): Promise<void> {
+  const directory = resources.paths.get_projects_dir();
+  if (!default_native_fs.exists(directory)) return;
+  const warn = (error: unknown, location: string) =>
+    resources.logManager.warning("未命名工程清理失败。", {
+      source: "temporary_project_cleanup",
+      context: { path: location },
       error,
     });
+  try {
+    for (const entry of default_native_fs.read_dirents(directory)) {
+      if (!entry.isFile() || !is_temporary_project_file_name(entry.name)) continue;
+      const file = path.join(directory, entry.name);
+      try {
+        await default_native_fs.remove_async(file, { force: true });
+      } catch (error) {
+        warn(error, file);
+      }
+    }
+  } catch (error) {
+    warn(error, directory);
   }
 }
 

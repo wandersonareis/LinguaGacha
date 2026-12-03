@@ -1,9 +1,9 @@
-import type { Locale } from "../../domain/app-language";
+import type { AppLanguage, Locale } from "../../domain/app-language";
+import type { RendererDiagnosticsContext } from "../../shared/error";
 import type {
   DesktopAttentionNotification,
   DesktopBackendApiInfo,
   DesktopPathPickResult,
-  DesktopRendererDiagnosticsPayload,
   DesktopShellInfo,
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
@@ -17,6 +17,8 @@ import type {
 export const DESKTOP_BRIDGE_GLOBAL_NAME = "desktopApp"; // preload 只通过这个全局名暴露桌面能力，renderer 不直接接触 Electron 或 Node
 
 export interface DesktopBridgeApi {
+  readonly initialAppLanguage: AppLanguage;
+  rendererReady: () => void;
   readonly appVersion: string; // 启动期固定版本，标题栏与更新检查共用
   shell: DesktopShellInfo; // 宿主壳层快照只在 preload 初始化时生成，renderer 按快照渲染标题栏安全区
   backendApi: DesktopBackendApiInfo; // Backend API 地址由 main 创建窗口时注入，renderer 不读取环境变量或猜测端口
@@ -28,7 +30,7 @@ export interface DesktopBridgeApi {
   quitApp: () => Promise<void>; // 应用退出必须回到 main 统一收尾 Backend 生命周期
   openLogWindow: () => Promise<void>; // 日志窗口单例由 main 持有，renderer 只发起显隐请求
   onWindowCloseRequest: (callback: () => void) => () => void; // 主窗口关闭确认由 renderer 展示 UI，main 只发送请求事件
-  reportRendererDiagnostics: (payload: DesktopRendererDiagnosticsPayload) => void; // renderer 崩溃前的轻量黑匣子面包屑留在 main，避免依赖崩溃瞬间 HTTP 上报
+  reportRendererDiagnostics: (context: RendererDiagnosticsContext) => void; // 快照留在 main，供原生崩溃时读取
   revealPath: (targetPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>; // 外链统一交给 main，再由系统外部处理程序处理
   checkUpdate: () => Promise<DesktopUpdateInfo | null>; // main 独占双源检查和内部下载快照
@@ -42,7 +44,7 @@ export interface DesktopBridgeApi {
   pickSourceFilePaths: () => Promise<DesktopPathPickResult>; // 来源文件入口允许多选，格式识别留给后端
   pickDirectory: (default_path?: string) => Promise<DesktopPathPickResult>; // 目录选择可带入默认路径，最终路径由 main 确认
   pickGlossaryImportFilePath: () => Promise<DesktopPathPickResult>; // 术语导入导出只暴露路径选择，具体格式读写由业务流程处理
-  pickGlossaryExportPath: (default_name: string) => Promise<DesktopPathPickResult>; // main 确认共享基名，业务同步写出 JSON
+  pickGlossaryExportPath: (default_name: string) => Promise<DesktopPathPickResult>; // main 确认共享基名，业务同步写出 JSON 与 XLSX
   pickPromptImportFilePath: () => Promise<DesktopPathPickResult>; // Prompt 导入导出只暴露纯文本路径选择，不让 renderer 触碰 Node 文件 API
   pickPromptExportFilePath: () => Promise<DesktopPathPickResult>; // Prompt 导出路径由 main 保存对话框确认，renderer 不直接访问文件系统
   pickGameFontFilePath: () => Promise<DesktopPathPickResult>; // 修改游戏字体只开放后端可读取内部名称的字体格式

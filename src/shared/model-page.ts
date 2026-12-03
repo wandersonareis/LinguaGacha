@@ -1,39 +1,43 @@
-import type { ModelConfig, ModelThinkingLevel } from "../domain/model";
-
+import type { SearchModelConfig } from "../domain/search";
+import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
+import type { ModelAgentLimits } from "../domain/model-agent";
+import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
+export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
 export type ModelEntrySnapshot = ModelConfig & {
-  can_reset: boolean; // 由当前内置目录决定
+  group: ModelGroup;
+  agent_limits: ModelAgentLimits;
   available_thinking_levels: ModelThinkingLevel[];
 };
 
-export type ModelPageSnapshot = { models: ModelEntrySnapshot[] };
+export type SearchModelEntrySnapshot = SearchModelConfig & {
+  name: string;
+  docs_url: string;
+  icon: ProviderCatalogEntry["icon"];
+};
+export type ModelPageSnapshot = {
+  search_models: SearchModelEntrySnapshot[];
+  model_selection: ModelSelection;
+  models: ModelEntrySnapshot[];
+};
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
 
-export type ModelCopyResponse = ModelPageSnapshotResponse & {
-  copied_model_id: string;
-};
-
-export type ModelTestKeyResult = {
-  masked_key: string;
+/** 所有连接测试都返回诊断结果，只有 LLM 请求附带 token 统计。 */
+export type ConnectionTestResponse = {
   success: boolean;
-  input_tokens: number;
-  reasoning_tokens: number;
-  output_tokens: number;
+  result_msg: string;
   response_time_ms: number;
   error_reason: string;
 };
 
-export type ModelTestResponse = {
-  success: boolean;
-  result_msg: string;
-  total_count: number;
-  success_count: number;
-  failure_count: number;
-  total_response_time_ms: number;
-  key_results: ModelTestKeyResult[];
+export type ModelTestResponse = ConnectionTestResponse & {
+  input_tokens: number;
+  reasoning_tokens: number;
+  output_tokens: number;
 };
 
 export type ModelPatch = Partial<{
+  protocol: ModelConfig["protocol"];
   name: string;
   api_url: string;
   api_key: string;

@@ -30,7 +30,7 @@ import { read_json_record } from "../../domain/json";
 import * as AppErrors from "../../shared/error";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import {
-  export_quality_rule_entries_to_json,
+  export_quality_rule_entries_to_files,
   load_quality_rule_entries_from_file,
 } from "./quality-rule-file-io";
 
@@ -133,7 +133,7 @@ export class QualityRuleService {
   }
 
   /**
-   * 用用户选择的基名导出 JSON，并返回 JSON 路径。
+   * 用用户选择的基名导出 JSON 与 XLSX，并返回 JSON 路径。
    */
   public async export_rules(request: JsonRecord): Promise<QualityRuleExportResponse> {
     const file_path = String(request["path"] ?? "");
@@ -141,7 +141,7 @@ export class QualityRuleService {
     const entries = this.normalize_rule_entries(rule_type, request["entries"]);
     const parsed_path = path.parse(file_path);
     const base_path = path.join(parsed_path.dir, parsed_path.name);
-    await export_quality_rule_entries_to_json(base_path, entries, this.native_fs);
+    await export_quality_rule_entries_to_files(base_path, entries, this.native_fs);
     return { path: `${base_path}.json`.replace(/\\/g, "/") };
   }
 

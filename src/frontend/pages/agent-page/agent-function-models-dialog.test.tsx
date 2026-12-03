@@ -26,22 +26,28 @@ describe("AgentFunctionModelsDialog", () => {
     on_close.mockReset();
     controller = {
       snapshot: {
+        search_models: [
+          { id: "deepseek", name: "DeepSeek", icon: null },
+          { id: "exa", name: "Exa", icon: null },
+        ],
         model_selection: {
           agent: "a",
-          translation: "a",
           agent_batch_translation: null,
+          agent_search: "deepseek" as const,
           agent_media: null,
         },
         models: [
           {
             id: "a",
+            provider: "openai",
             name: "模型 A",
-            type: "PRESET",
+            group: "llm_preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
           },
         ],
+        providers: [{ provider_id: "openai", icon: null }],
       },
       loading: false,
       updating: false,
@@ -52,6 +58,23 @@ describe("AgentFunctionModelsDialog", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it("搜索选择直接提交供应商，菜单关闭后保留功能模型弹窗", async () => {
+    await render();
+    const trigger = [
+      ...document.querySelectorAll<HTMLButtonElement>(".agent-function-models__select"),
+    ].find((button) => button.textContent === "DeepSeek")!;
+    await act(async () => trigger.click());
+    const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent === "Exa",
+    )!;
+    await act(async () => option.click());
+    expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
+      target: "agent_search",
+      model_id: "exa",
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("翻译选择一次提交模型与等级", async () => {

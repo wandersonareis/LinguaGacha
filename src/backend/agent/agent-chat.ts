@@ -187,6 +187,8 @@ export class AgentChat {
   private harness!: Harness;
   private conversation!: Conversation; // 已受理的活动分支
   private compactionReason: "manual" | "length" = "manual"; // 产品主动压缩补充触发原因，SDK 自动压缩沿用原原因
+  private history_boundary = Symbol(); // 工程重开后重新建立本机供应商会话。
+  public readonly read_history_boundary = (): symbol => this.history_boundary;
   private contextRevision = 0; // 正文进度和队列变化不能使在途上下文查询失效
   private contextDirty = true; // 模型历史或配置变化使上下文查询失效
   private refreshWork: Promise<void> | null = null; // 合并提交后的刷新，命令回执等待同一次处理
@@ -292,13 +294,13 @@ export class AgentChat {
             },
           }),
           hook(CompactionTask, {
-            beforeCompact: async (compaction, api) => {
+            beforeCompact: async (compaction, api, context) => {
               const execution = chat.taskExecutions.get(api.taskId);
               // `beforeCompact` 已确认摘要范围，此时持久化公开起点，恢复后沿用同一时间。
               await chat.harness.commit(async (tx) => {
                 const state = await tx.doc(AgentChatDoc, options.documentKey, null);
                 state.compactionStartedAt[api.taskId] ??= Date.now();
-              }, BACKGROUND_CONTEXT);
+              }, context);
               if (compaction.reason === "overflow") chat.consume_recovery(execution, "overflow");
             },
           }),
@@ -413,14 +415,14 @@ export class AgentChat {
   /** 历史读取和实时提交使用同一缓存及投影。订阅本身不会回放旧记录。 */
   private async restore_records(): Promise<Conversation | undefined> {
     const storage = this.options.storage;
-    const restore = async <T extends { id: number }>(
-      records: Map<number, T>,
+    const restore = async <T>(
       read: (cursor: Cursor | undefined) => Promise<Page<T, Cursor>>,
+      accept: (record: T) => void,
     ): Promise<void> => {
       let cursor: Cursor | undefined;
       do {
         const page = await read(cursor);
-        for (const record of page.items) records.set(record.id, record);
+        for (const record of page.items) accept(record);
         cursor = page.next;
       } while (cursor !== undefined);
     };
@@ -433,10 +435,12 @@ export class AgentChat {
     if (conversation === undefined) throw new AppError("file.invalid_structure");
     await this.read_batch(async () => {
       const candidates = new Map<ConversationId, ConversationRecord>();
-      await restore(candidates, (cursor) =>
-        storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
+      await restore(
+        (cursor) =>
+          storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
+        (record) => candidates.set(record.id, record),
       );
-      let root = active;
+      let root = active; // 累计用量覆盖活动分支所属的整棵对话树。
       for (
         let parent = candidates.get(root)?.parent;
         parent !== undefined;
@@ -451,32 +455,39 @@ export class AgentChat {
         )
           continue;
         this.view.conversations.set(record.id, record);
-        await restore(this.view.submissions, (cursor) =>
-          storage.scanSubmissions(
-            { conversationId: record.id },
-            RESTORE_SCAN_PAGE_SIZE,
-            cursor,
-            BACKGROUND_CONTEXT,
-          ),
-        );
-        await restore(this.view.compactions, (cursor) =>
-          storage.scanTasks(
-            { kind: CompactionTask.definition.name, conversationId: record.id },
-            RESTORE_SCAN_PAGE_SIZE,
-            cursor,
-            BACKGROUND_CONTEXT,
-          ),
-        );
       }
-      await restore(this.view.records, (cursor) =>
-        storage.scanEntries(
-          { conversationId: active },
-          RESTORE_SCAN_PAGE_SIZE,
-          cursor,
-          BACKGROUND_CONTEXT,
-        ),
+      await restore(
+        (cursor) => storage.scanSubmissions({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
+        (record) => {
+          if (this.view.conversations.has(record.conversationId))
+            this.view.submissions.set(record.id, record);
+        },
+      );
+      await restore(
+        (cursor) =>
+          storage.scanTasks(
+            { kind: CompactionTask.definition.name },
+            RESTORE_SCAN_PAGE_SIZE,
+            cursor,
+            BACKGROUND_CONTEXT,
+          ),
+        (record) => {
+          if (this.view.conversations.has(record.conversationId))
+            this.view.compactions.set(record.id, record);
+        },
+      );
+      await restore(
+        (cursor) =>
+          storage.scanEntries(
+            { conversationId: active },
+            RESTORE_SCAN_PAGE_SIZE,
+            cursor,
+            BACKGROUND_CONTEXT,
+          ),
+        (record) => this.view.records.set(record.id, record),
       );
     });
+    // 先释放数据库队列，再进入 SDK 会话队列读取各分支用量。
     for (const { id } of this.view.conversations.values()) {
       const usage = await this.harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT);
       if (usage !== undefined) this.view.pendingUsages.set(id, usage);
@@ -484,21 +495,29 @@ export class AgentChat {
     return conversation;
   }
 
-  /** 先全部标记取消，再启动 SDK 收尾，防止打开历史时重新运行工具或模型。 */
+  /** 结算上次遗留的产品状态，并同步历史投影。 */
   private async recover(): Promise<void> {
-    await this.harness.commit(async (tx) => {
-      const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
-      for (const round of Object.values(state.rounds)) {
-        if (round.status !== "running") continue;
-        round.status = "stopped";
-        round.endedAt = Date.now();
-      }
-      const queue = new AgentInputQueue(state.queue);
-      queue.cancel_send();
-      if (state.queue.items.length > 0) queue.pause();
-      for (const command of Object.values(state.commands))
-        if (command.status === "pending") command.status = "cancelled";
-    }, BACKGROUND_CONTEXT);
+    const { rounds, commands, queue } = this.state;
+    const needs_recovery =
+      Object.values(rounds).some((round) => round.status === "running") ||
+      Object.values(commands).some((command) => command.status === "pending") ||
+      queue.items.some((item) => item.status === "sending") ||
+      (queue.items.length > 0 && !queue.paused);
+    if (needs_recovery) {
+      await this.harness.commit(async (tx) => {
+        const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
+        for (const round of Object.values(state.rounds)) {
+          if (round.status !== "running") continue;
+          round.status = "stopped";
+          round.endedAt = Date.now();
+        }
+        const recovered_queue = new AgentInputQueue(state.queue);
+        recovered_queue.cancel_send();
+        recovered_queue.pause();
+        for (const command of Object.values(state.commands))
+          if (command.status === "pending") command.status = "cancelled";
+      }, BACKGROUND_CONTEXT);
+    }
     this.schedule_refresh();
     await this.flush();
   }
@@ -1039,6 +1058,9 @@ export class AgentChat {
     }
     for (const change of publication.changes) {
       if (change.type === "entry") {
+        // 压缩或编辑会改写同一分支的既有前缀，普通追加保留增量位置。
+        if (change.value.head !== undefined || change.value.edits?.length)
+          this.history_boundary = Symbol();
         for (const message of change.value.model ?? []) {
           // 工具结果是日志终态的唯一入口，校验失败和取消也由 SDK 回执封口。
           if (message.role === "toolResult")

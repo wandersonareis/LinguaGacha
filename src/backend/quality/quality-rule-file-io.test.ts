@@ -1,13 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readSheet } from "read-excel-file/node";
 import writeExcelFile from "write-excel-file/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
-  export_quality_rule_entries_to_json,
+  export_quality_rule_entries_to_files,
   load_quality_rule_entries_from_file,
 } from "./quality-rule-file-io";
+
+vi.mock("write-excel-file/node", { spy: true });
 
 describe("quality-rule-file-io", () => {
   it("修复非标 JSON 并保留外部字段给领域边界统一校验", async () => {
@@ -68,7 +71,21 @@ describe("quality-rule-file-io", () => {
     ]);
   });
 
-  it("只导出 JSON 并保持公式样文本原值", async () => {
+  it("生成 Excel 失败时保留已有 JSON", async () => {
+    using root = create_temp_root();
+    const base_path = path.join(root.path, "rules");
+    fs.writeFileSync(`${base_path}.json`, "[]");
+    vi.mocked(writeExcelFile).mockImplementationOnce(() => {
+      throw new Error("Excel 编码失败");
+    });
+
+    await expect(export_quality_rule_entries_to_files(base_path, [{ src: "HP" }])).rejects.toThrow(
+      "Excel 编码失败",
+    );
+    expect(fs.readFileSync(`${base_path}.json`, "utf8")).toBe("[]");
+  });
+
+  it("同步导出两种格式并保持公式样文本原值", async () => {
     using root = create_temp_root();
     const base_path = path.join(root.path, "glossary");
     const entries = [
@@ -82,7 +99,7 @@ describe("quality-rule-file-io", () => {
       },
     ];
 
-    await export_quality_rule_entries_to_json(base_path, entries);
+    await export_quality_rule_entries_to_files(base_path, entries);
 
     expect(JSON.parse(fs.readFileSync(`${base_path}.json`, "utf-8"))).toEqual([
       {
@@ -93,7 +110,10 @@ describe("quality-rule-file-io", () => {
         case_sensitive: false,
       },
     ]);
-    expect(fs.existsSync(`${base_path}.xlsx`)).toBe(false);
+    expect(await readSheet(`${base_path}.xlsx`)).toEqual([
+      ["src", "dst", "info", "regex", "case_sensitive"],
+      ["=SUM(A1:A2)", "爱丽丝", "人名", false, false],
+    ]);
   });
 });
 

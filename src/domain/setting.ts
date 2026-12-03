@@ -1,3 +1,4 @@
+import { normalize_search_models } from "./search";
 import {
   is_json_record,
   read_json_boolean,
@@ -72,13 +73,8 @@ export type SettingSnapshot = typeof SNAPSHOT_DEFAULTS;
 export const SETTING_KEYS = Object.keys(SNAPSHOT_DEFAULTS) as SettingKey[];
 export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   ...SNAPSHOT_DEFAULTS,
-  model_selection: {
-    translation: "",
-
-    agent: "",
-    agent_batch_translation: null,
-    agent_media: null,
-  },
+  model_selection: normalize_model_selection({}),
+  search_models: normalize_search_models(null),
   models: null,
   agent_skills: { disabled: { builtin: [], user: [] }, user_order: [] },
   agent_personality: null,
@@ -227,6 +223,7 @@ export class Setting {
     if (key === "recent_projects") {
       return normalize_recent_project_settings(value) as unknown as JsonValue;
     }
+    if (key === "search_models") return normalize_search_models(value);
     if (key === "model_selection") {
       return normalize_model_selection(value) as unknown as JsonValue;
     }

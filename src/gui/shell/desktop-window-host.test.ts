@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { build_backend_api_base_url_argument } from "../../shared/backend-api";
 import { IPC_CHANNEL_WINDOW_CLOSE_REQUEST } from "../gui-ipc-contract";
 import { resolve_title_bar_overlay_theme } from "./shell-contract";
-import { LOG_WINDOW_QUERY_KEY, LOG_WINDOW_QUERY_VALUE } from "./log-window-host";
+import { IPC_CHANNEL_RENDERER_READY } from "../gui-ipc-contract";
 import type { RendererProcessDiagnosticsRegistry } from "./renderer-process-diagnostics";
 
 const record_host_diagnostic = vi.fn(async () => undefined);
@@ -23,6 +23,7 @@ const electron_mock = await vi.hoisted(async () => {
 
   /** 模拟页面加载、宿主消息与开发者工具入口。 */
   class FakeWebContents extends EventEmitter {
+    ipc = new EventEmitter();
     sent_channels: string[] = [];
     toggleDevTools = vi.fn();
 
@@ -45,6 +46,7 @@ const electron_mock = await vi.hoisted(async () => {
     webContents = new FakeWebContents();
     visible = false;
     focused = false;
+    destroyed = false;
     title_bar_overlays: unknown[] = [];
     flash_frames: boolean[] = [];
     load_file_calls: Array<{ file_path: string; options?: { query?: Record<string, string> } }> =
@@ -63,9 +65,26 @@ const electron_mock = await vi.hoisted(async () => {
       return this.visible;
     }
 
+    isDestroyed(): boolean {
+      return this.destroyed;
+    }
+
+    isMinimized(): boolean {
+      return false;
+    }
+
+    close(): void {
+      const event = { preventDefault: vi.fn() };
+      this.emit("close", event);
+      if (event.preventDefault.mock.calls.length > 0) return;
+      this.destroyed = true;
+      this.emit("closed");
+    }
+
     /** 记录窗口被显示。 */
     show(): void {
       this.visible = true;
+      this.emit("show");
     }
 
     /** 记录窗口获得焦点。 */
@@ -89,6 +108,7 @@ const electron_mock = await vi.hoisted(async () => {
     }
 
     /** 记录主题同步到原生按钮区的结果。 */
+    setBackgroundColor = vi.fn();
     setTitleBarOverlay(overlay: unknown): void {
       this.title_bar_overlays.push(overlay);
     }
@@ -124,15 +144,17 @@ const original_vite_public = process.env["VITE_PUBLIC"];
 
 describe("桌面窗口宿主", () => {
   afterEach(() => {
+    for (const win of electron_mock.FakeBrowserWindow.created_windows) win.emit("closed");
     restore_env("ELECTRON_RENDERER_URL", original_renderer_url);
     restore_env("VITE_PUBLIC", original_vite_public);
     electron_mock.FakeBrowserWindow.created_windows.length = 0;
     electron_mock.native_theme.shouldUseDarkColors = false;
+    vi.clearAllMocks();
+    vi.useRealTimers();
     vi.resetModules();
   });
 
-  it("主窗口按深色主题初始化并委托关闭确认", async () => {
-    electron_mock.native_theme.shouldUseDarkColors = true;
+  it("主窗口加载隔离的桌面桥接并委托关闭确认", async () => {
     restore_env("ELECTRON_RENDERER_URL", undefined);
     restore_env("VITE_PUBLIC", undefined);
     const { create_main_window } = await import("./desktop-window-host");
@@ -143,21 +165,26 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: desktop_bundle_dir,
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => false,
       onClosed: on_closed,
     });
     const main_window = get_created_window(0);
-    const close_event = { preventDefault: vi.fn() };
+    const early_close = { preventDefault: vi.fn() };
+    main_window.emit("close", early_close);
+    expect(early_close.preventDefault).not.toHaveBeenCalled();
 
+    main_window.webContents.emit("did-finish-load");
+    const close_event = { preventDefault: vi.fn() };
     main_window.emit("close", close_event);
-    main_window.emit("ready-to-show");
+    main_window.destroyed = true;
     main_window.emit("closed");
+    main_window.emit("unresponsive");
+    expect(record_host_diagnostic).not.toHaveBeenCalled();
 
     expect(main_window.options).toMatchObject({
-      backgroundColor: resolve_title_bar_overlay_theme("dark").color,
-      show: false,
       webPreferences: {
         preload: path.join(desktop_bundle_dir, "preload.cjs"),
         contextIsolation: true,
@@ -165,6 +192,7 @@ describe("桌面窗口宿主", () => {
         additionalArguments: [
           build_backend_api_base_url_argument("http://127.0.0.1:4567"),
           "--app-version=1.2.3",
+          "--app-language=JA",
         ],
         sandbox: true,
       },
@@ -174,16 +202,40 @@ describe("桌面窗口宿主", () => {
     );
     expect(close_event.preventDefault).toHaveBeenCalledTimes(1);
     expect(main_window.webContents.sent_channels).toEqual([IPC_CHANNEL_WINDOW_CLOSE_REQUEST]);
-    expect(main_window.webContents.listenerCount("context-menu")).toBeGreaterThan(0);
     main_window.flashFrame(true);
     main_window.emit("focus");
     expect(main_window.flash_frames).toEqual([true, false]);
-    expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
     expect(on_closed).toHaveBeenCalledTimes(1);
   });
 
-  it("日志窗口按浅色主题初始化并直接关闭", async () => {
+  it.each(["renderer", "timeout"])("首帧信号先到或超时仍只显窗一次（%s）", async (first) => {
+    vi.useFakeTimers();
+    try {
+      const { create_main_window } = await import("./desktop-window-host");
+      create_main_window({
+        desktopBundleDir: "bundle",
+        backendApiBaseUrl: "http://127.0.0.1:4567",
+        appVersion: "1.2.3",
+        language: "EN",
+        rendererDiagnostics: create_renderer_diagnostics_stub(),
+        recordHostDiagnostic: record_host_diagnostic,
+        shouldBypassCloseConfirmation: () => false,
+        onClosed: vi.fn(),
+      });
+      const win = get_created_window(0);
+      const show = vi.spyOn(win, "show");
+      if (first === "timeout") vi.runOnlyPendingTimers();
+      win.webContents.ipc.emit(IPC_CHANNEL_RENDERER_READY);
+      expect(win.visible).toBe(first === "timeout");
+      win.emit("ready-to-show");
+      vi.runAllTimers();
+      expect(show).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("日志窗口崩溃后记录诊断并关闭", async () => {
     restore_env("ELECTRON_RENDERER_URL", undefined);
     const { create_log_window_host } = await import("./desktop-window-host");
     const desktop_bundle_dir = path.join(process.cwd(), "build", "dist-electron");
@@ -194,40 +246,42 @@ describe("桌面窗口宿主", () => {
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
     });
-    const close_event = { preventDefault: vi.fn() };
-
-    host.open();
+    host.toggle("JA");
     const log_window = get_created_window(0);
-    log_window.emit("close", close_event);
 
-    expect(log_window.options.backgroundColor).toBe(resolve_title_bar_overlay_theme("light").color);
-    expect(log_window.load_file_calls[0]).toEqual({
-      file_path: path.join(desktop_bundle_dir, "..", "dist", "index.html"),
-      options: {
-        query: {
-          [LOG_WINDOW_QUERY_KEY]: LOG_WINDOW_QUERY_VALUE,
-        },
-      },
+    log_window.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    expect(log_window.destroyed).toBe(true);
+    expect(log_window.load_file_calls).toEqual([
+      { file_path: path.join(desktop_bundle_dir, "..", "dist", "log-window.html") },
+    ]);
+    expect(record_host_diagnostic).toHaveBeenCalledWith({
+      level: "error",
+      messageKey: "app.diagnostic.renderer.process_exited",
+      context: { recovery: "closed" },
     });
-    expect(close_event.preventDefault).not.toHaveBeenCalled();
-    expect(log_window.webContents.sent_channels).toEqual([]);
-    expect(log_window.webContents.listenerCount("context-menu")).toBeGreaterThan(0);
+    expect(electron_mock.show_error_box).not.toHaveBeenCalled();
   });
 
-  it("渲染层加载失败时记录诊断并显示原生错误提示", async () => {
-    restore_env("ELECTRON_RENDERER_URL", undefined);
-    const { create_main_window } = await import("./desktop-window-host");
-
-    create_main_window({
-      desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
-      backendApiBaseUrl: "http://127.0.0.1:4567",
-      appVersion: "1.2.3",
-      rendererDiagnostics: create_renderer_diagnostics_stub(),
-      recordHostDiagnostic: record_host_diagnostic,
-      shouldBypassCloseConfirmation: () => true,
-      onClosed: vi.fn(),
-    });
-    const main_window = get_created_window(0);
+  it("子框架加载失败只告警，主框架失败时放行关闭", async () => {
+    const main_window = await open_main_test_window();
+    main_window.webContents.emit("did-finish-load");
+    main_window.webContents.emit(
+      "did-fail-load",
+      {},
+      -3,
+      "ERR_ABORTED",
+      "https://asset.test",
+      false,
+    );
+    expect(record_host_diagnostic).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        level: "warning",
+        messageKey: "app.diagnostic.renderer.subframe_load_failed",
+      }),
+    );
+    expect(electron_mock.show_error_box).not.toHaveBeenCalled();
+    main_window.close();
+    expect(main_window.webContents.sent_channels).toEqual([IPC_CHANNEL_WINDOW_CLOSE_REQUEST]);
 
     main_window.webContents.emit(
       "did-fail-load",
@@ -237,86 +291,145 @@ describe("桌面窗口宿主", () => {
       "http://127.0.0.1:5173/",
       true,
     );
-    main_window.webContents.emit(
-      "did-fail-load",
-      {},
-      -3,
-      "子框架中断",
-      "https://asset.test",
-      false,
-    );
-
-    expect(record_host_diagnostic).toHaveBeenCalledWith({
-      level: "error",
-      messageKey: "app.diagnostic.renderer.main_frame_load_failed",
-      context: {
-        error_code: -102,
-        error_description: "连接被拒绝",
-        validated_url: "http://127.0.0.1:5173/",
-      },
-    });
-    expect(electron_mock.show_error_box).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.stringContaining("http://127.0.0.1:5173/"),
-    );
-    expect(record_host_diagnostic).toHaveBeenCalledWith({
-      level: "warning",
-      messageKey: "app.diagnostic.renderer.subframe_load_failed",
-      context: {
-        error_code: -3,
-        error_description: "子框架中断",
-        validated_url: "https://asset.test",
-      },
-    });
-    expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
+    expect(electron_mock.show_error_box).toHaveBeenCalledOnce();
+    main_window.close();
+    expect(main_window.destroyed).toBe(true);
   });
 
-  it("渲染进程退出时记录诊断注册器生成的崩溃上下文", async () => {
-    restore_env("ELECTRON_RENDERER_URL", undefined);
-    const { create_main_window } = await import("./desktop-window-host");
-    const renderer_diagnostics = create_renderer_diagnostics_stub({
-      processGoneContext: {
-        windowKind: "main",
-        rendererDiagnostics: {
-          route: "workbench",
-        },
-      },
-    });
-
-    create_main_window({
-      desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
-      backendApiBaseUrl: "http://127.0.0.1:4567",
-      appVersion: "1.2.3",
-      rendererDiagnostics: renderer_diagnostics,
-      recordHostDiagnostic: record_host_diagnostic,
-      shouldBypassCloseConfirmation: () => true,
-      onClosed: vi.fn(),
-    });
-    const main_window = get_created_window(0);
+  it("主窗口崩溃后静默重载，页面就绪后恢复关闭确认", async () => {
+    const main_window = await open_main_test_window();
     const details = {
       reason: "crashed",
       exitCode: -36861,
     };
 
-    main_window.webContents.emit("render-process-gone", {}, details);
+    main_window.webContents.emit("did-finish-load");
+    main_window.show();
+    main_window.visible = false; // 用户已隐藏到托盘。
+    main_window.webContents.emit("render-process-gone", {}, { ...details, reason: "clean-exit" });
+    expect(record_host_diagnostic).not.toHaveBeenCalled();
+    expect(main_window.load_file_calls).toHaveLength(1);
 
-    expect(renderer_diagnostics.buildRendererProcessGoneContext).toHaveBeenCalledWith(
-      main_window,
-      details,
-    );
+    main_window.webContents.emit("render-process-gone", {}, details);
+    const close_event = { preventDefault: vi.fn() };
+    main_window.emit("close", close_event);
+    expect(close_event.preventDefault).not.toHaveBeenCalled();
+    expect(main_window.webContents.sent_channels).toEqual([]);
+
     expect(record_host_diagnostic).toHaveBeenCalledWith({
       level: "error",
       messageKey: "app.diagnostic.renderer.process_exited",
       context: {
-        windowKind: "main",
-        rendererDiagnostics: {
-          route: "workbench",
-        },
+        recovery: "auto_reload",
+        recentReloadCount: 1,
       },
     });
-    expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
+    expect(main_window.load_file_calls).toEqual([
+      main_window.load_file_calls[0],
+      main_window.load_file_calls[0],
+    ]);
+    expect(main_window.visible).toBe(false);
+    expect(main_window.focused).toBe(false);
+    expect(electron_mock.show_error_box).not.toHaveBeenCalled();
+
+    main_window.webContents.emit("did-finish-load");
+    main_window.close();
+    expect(main_window.destroyed).toBe(false);
+    expect(main_window.webContents.sent_channels).toEqual([IPC_CHANNEL_WINDOW_CLOSE_REQUEST]);
+  });
+
+  it("主窗口滑动窗口过期后恢复预算，连续崩溃触发熔断", async () => {
+    vi.useFakeTimers();
+    const win = await open_main_test_window();
+    win.show();
+    const details = { reason: "crashed", exitCode: -1073741819 };
+    win.webContents.emit("render-process-gone", {}, details);
+    vi.advanceTimersByTime(60_001);
+    win.webContents.emit("render-process-gone", {}, details);
+    win.webContents.emit("render-process-gone", {}, details);
+    expect(win.load_file_calls).toHaveLength(4);
+    expect(electron_mock.show_error_box).not.toHaveBeenCalled();
+
+    win.webContents.emit("render-process-gone", {}, details);
+    expect(win.load_file_calls).toHaveLength(4);
+    expect(record_host_diagnostic).toHaveBeenLastCalledWith({
+      level: "error",
+      messageKey: "app.diagnostic.renderer.process_exited",
+      context: { recovery: "stopped", recentReloadCount: 2 },
+    });
+    expect(electron_mock.show_error_box).toHaveBeenCalledExactlyOnceWith(
+      "LinguaGacha renderer process exited",
+      expect.stringContaining("0xC0000005 (-1073741819)"),
+    );
+    expect(win.focused).toBe(true);
+    win.close();
+    expect(win.destroyed).toBe(true);
+  });
+
+  it.each(["launch-failed", "integrity-failure"])("%s 直接停止恢复", async (reason) => {
+    const win = await open_main_test_window();
+    win.webContents.emit("render-process-gone", {}, { reason, exitCode: 1 });
+    expect(win.load_file_calls).toHaveLength(1);
+    expect(win.visible).toBe(true);
+    expect(electron_mock.show_error_box).toHaveBeenCalledOnce();
+    win.close();
+    expect(win.destroyed).toBe(true);
+  });
+
+  it.each([true, false])("自动重载拒绝时只提示一次（有加载失败事件 %s）", async (emit_failure) => {
+    const win = await open_main_test_window();
+    const load = Promise.withResolvers<void>();
+    vi.spyOn(win, "loadFile").mockReturnValueOnce(load.promise);
+
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+    if (emit_failure) {
+      win.webContents.emit(
+        "did-fail-load",
+        {},
+        -6,
+        "ERR_FILE_NOT_FOUND",
+        "file:///index.html",
+        true,
+      );
+      win.webContents.emit("did-finish-load"); // Chromium 的内置错误页也会触发此事件。
+    }
+    load.reject(new Error("ERR_FILE_NOT_FOUND"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(electron_mock.show_error_box).toHaveBeenCalledOnce();
+    expect(record_host_diagnostic).toHaveBeenCalledTimes(2);
+    expect(record_host_diagnostic).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        messageKey: "app.diagnostic.renderer.main_frame_load_failed",
+      }),
+    );
+    win.close();
+    expect(win.destroyed).toBe(true);
+  });
+
+  it("关闭加载中的日志窗口时忽略已取消的加载", async () => {
+    const { create_log_window_host } = await import("./desktop-window-host");
+    const load = Promise.withResolvers<void>();
+    vi.spyOn(electron_mock.FakeBrowserWindow.prototype, "loadFile").mockReturnValueOnce(
+      load.promise,
+    );
+    const host = create_log_window_host({
+      desktopBundleDir: "bundle",
+      backendApiBaseUrl: "http://127.0.0.1:4567",
+      appVersion: "1.2.3",
+      rendererDiagnostics: create_renderer_diagnostics_stub(),
+      recordHostDiagnostic: record_host_diagnostic,
+    });
+    host.toggle("JA");
+    const log_window = get_created_window(0);
+
+    // Electron 可以在 close 与 closed 之间拒绝导航 Promise。
+    log_window.emit("close", { preventDefault: vi.fn() });
+    load.reject(new Error("ERR_FAILED"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(record_host_diagnostic).not.toHaveBeenCalled();
+    expect(electron_mock.show_error_box).not.toHaveBeenCalled();
   });
 
   it("开发态启用调试端口、加载 dev server 并响应 DevTools 快捷键", async () => {
@@ -333,6 +446,7 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => true,
@@ -351,9 +465,11 @@ describe("桌面窗口宿主", () => {
       expect.any(String),
     );
     expect(process.env["VITE_PUBLIC"]).toBe(path.join(process.cwd(), "public"));
-    expect(main_window.loaded_urls).toEqual(["http://127.0.0.1:5173/app"]);
+    expect(main_window.loaded_urls).toEqual(["http://127.0.0.1:5173/index.html"]);
+    main_window.emit("ready-to-show");
+    expect(main_window.visible).toBe(false);
+    main_window.webContents.ipc.emit(IPC_CHANNEL_RENDERER_READY);
     expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
     expect(shortcut_event.preventDefault).toHaveBeenCalledTimes(1);
     expect(main_window.webContents.toggleDevTools).toHaveBeenCalledTimes(1);
   });
@@ -400,19 +516,33 @@ function get_created_window(
   return target_window;
 }
 
+/** 创建启用网页关闭确认的主窗口，供故障生命周期用例复用。 */
+async function open_main_test_window() {
+  restore_env("ELECTRON_RENDERER_URL", undefined);
+  const { create_main_window } = await import("./desktop-window-host");
+  create_main_window({
+    desktopBundleDir: "bundle",
+    backendApiBaseUrl: "http://127.0.0.1:4567",
+    appVersion: "1.2.3",
+    language: "JA",
+    rendererDiagnostics: create_renderer_diagnostics_stub(),
+    recordHostDiagnostic: record_host_diagnostic,
+    shouldBypassCloseConfirmation: () => false,
+    onClosed: vi.fn(),
+  });
+  return get_created_window(0);
+}
+
 /**
  * 提供诊断快照，供宿主崩溃与无响应事件消费。
  */
-function create_renderer_diagnostics_stub(
-  options: {
-    processGoneContext?: Record<string, unknown>;
-  } = {},
-): RendererProcessDiagnosticsRegistry {
+function create_renderer_diagnostics_stub(): RendererProcessDiagnosticsRegistry {
   return {
-    registerWindow: vi.fn(),
+    registerWindow: () => ({
+      buildProcessGoneContext: () => ({}),
+      buildUnresponsiveContext: () => ({}),
+    }),
     recordRendererDiagnostics: vi.fn(),
-    buildRendererProcessGoneContext: vi.fn(() => options.processGoneContext ?? {}),
-    buildWindowUnresponsiveContext: vi.fn(() => ({})),
   };
 }
 

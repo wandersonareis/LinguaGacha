@@ -5,7 +5,7 @@ import { read_json_record } from "../../domain/json";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
-import { Model } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,7 +19,11 @@ import { BackendServices } from "./backend-services";
 import { ApiGatewayServer } from "../api/api-gateway-server";
 
 import { GuiBackendBootstrap } from "./gui-backend-bootstrap";
-import { AppPathService } from "../app/app-path-service";
+import {
+  AppPathService,
+  create_temporary_project_file_name,
+  is_temporary_project_file_name,
+} from "../app/app-path-service";
 import { LLMClient } from "../llm/llm-client";
 import { PiModelCatalog } from "../llm/pi-model-catalog";
 
@@ -163,7 +167,6 @@ describe("GuiBackendBootstrap 集成", () => {
       } = await snapshot(project.id);
       const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
       const work = path.join(workspace, "work", "proof.md");
-      fs.writeFileSync(work, "workspace");
       const upload = await fetch(
         `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${project.id}`,
         {
@@ -175,6 +178,7 @@ describe("GuiBackendBootstrap 集成", () => {
       expect(upload.ok).toBe(true);
       const { data: attachment } = await upload.json();
 
+      fs.writeFileSync(work, "workspace");
       const renamed_path = path.join(path.dirname(original_path), "renamed.lg");
       const renamed = await post("/api/session/project/rename", {
         projectId: project.id,
@@ -220,16 +224,24 @@ describe("GuiBackendBootstrap 集成", () => {
     }
   });
 
-  it("GUI 启动时递归清理上次遗留的临时数据", async () => {
+  it("GUI 启动仅清理工程目录顶层的未命名工程及副文件", async () => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
     const options = create_options(root.path);
-    const stale_file = path.join(new AppPathService(options).get_temp_dir(), "stale", "nested.bin");
-    fs.mkdirSync(path.dirname(stale_file), { recursive: true });
-    fs.writeFileSync(stale_file, "stale");
+    const paths = new AppPathService(options);
+    const projects = paths.get_projects_dir();
+    const stale = ".unnamed-550e8400-e29b-41d4-a716-446655440000.lg"; // 上次启动遗留的磁盘格式。
+    const nested = path.join(projects, "nested", stale);
+    fs.mkdirSync(path.dirname(nested), { recursive: true });
+    fs.writeFileSync(nested, "keep");
+    const keep = ["unnamed.lg", ".unnamed-bad.lg", stale + ".bak", "saved.lg"];
+    for (const name of [stale, stale + "-wal", stale + "-shm", ...keep]) {
+      fs.writeFileSync(path.join(projects, name), name);
+    }
     const bootstrap = new GuiBackendBootstrap(options);
     try {
       await bootstrap.start();
-      expect(fs.existsSync(stale_file)).toBe(false);
+      expect(fs.readdirSync(projects).sort()).toEqual(["nested", ...keep].sort());
+      expect(fs.readFileSync(nested, "utf8")).toBe("keep");
     } finally {
       await bootstrap.stop();
     }
@@ -249,7 +261,8 @@ describe("GuiBackendBootstrap 集成", () => {
         data: { project: { temporary: true, file_count: 0 } },
       });
       const temporary = created.data.project;
-      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_temp_dir());
+      expect(is_temporary_project_file_name(path.basename(temporary.path))).toBe(true);
+      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_projects_dir());
       expect(
         await post("/api/session/project/create-temporary", {
           languages: { target_language: "JA" },
@@ -265,11 +278,22 @@ describe("GuiBackendBootstrap 集成", () => {
         data: { chatId },
       } = await snapshot(temporary.projectId);
       const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
+      expect(fs.existsSync(workspace)).toBe(false);
       const upload = await fetch(
         `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${temporary.projectId}`,
         { method: "POST", body: "attachment" },
       );
       const { data: attachment } = await upload.json();
+      const reserved_path = path.join(
+        path.dirname(temporary.path),
+        create_temporary_project_file_name(),
+      );
+      expect(
+        await post("/api/session/project/save-temporary", {
+          projectId: temporary.projectId,
+          path: reserved_path,
+        }),
+      ).toMatchObject({ error: { code: "request.validation_failed" } });
       const saved_path = path.join(temp.path, "saved.lg");
       const saved = await post("/api/session/project/save-temporary", {
         projectId: temporary.projectId,
@@ -299,12 +323,57 @@ describe("GuiBackendBootstrap 集成", () => {
         services.app.paths.get_agent_workspace_root_dir(),
         next_snapshot.data.chatId,
       );
+      await upload_workspace_fixture(apiBaseUrl, next_temporary.projectId);
+      expect(fs.existsSync(next_workspace)).toBe(true);
       await post("/api/session/project/close", { projectId: next_temporary.projectId });
       expect(fs.existsSync(next_temporary.path)).toBe(false);
       expect(fs.existsSync(next_workspace)).toBe(false);
       expect(fs.existsSync(saved_path)).toBe(true);
     } finally {
       await bootstrap.stop();
+    }
+  });
+
+  it("未命名工程转正后重开失败，重启仍能从正式工程取回原附件", async () => {
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-save-restart-"));
+    const options = create_options(root.path);
+    const saved = path.join(root.path, "saved.lg");
+    const first = new GuiBackendBootstrap(options);
+    let uploadId: string;
+    try {
+      const { apiBaseUrl, backendServices } = await first.start();
+      const post = project_api(apiBaseUrl);
+      const { data } = await post("/api/session/project/create-temporary", {});
+      const projectId = data.project.projectId;
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${projectId}`,
+        {
+          method: "POST",
+          body: "attachment",
+        },
+      );
+      uploadId = (await upload.json()).data.uploadId;
+      vi.spyOn(backendServices, "openAgent").mockRejectedValueOnce(
+        new Error("Cannot restore Agent."),
+      );
+      expect(
+        await post("/api/session/project/save-temporary", { projectId, path: saved }),
+      ).toMatchObject({
+        error: { code: "data.committed_sync_failed" },
+      });
+    } finally {
+      await first.stop();
+    }
+    const second = new GuiBackendBootstrap(options);
+    try {
+      const { apiBaseUrl } = await second.start();
+      const { data } = await project_api(apiBaseUrl)("/api/session/project/open", { path: saved });
+      const download = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${uploadId}?projectId=${data.project.projectId}`,
+      );
+      expect(await download.text()).toBe("attachment");
+    } finally {
+      await second.stop();
     }
   });
 
@@ -326,12 +395,6 @@ describe("GuiBackendBootstrap 集成", () => {
       const open_saved = (discard_temporary_project_id?: string) =>
         post("/api/session/project/open", { path: saved_path, discard_temporary_project_id });
       const temporary = await create_temporary();
-      const workspace = path.join(
-        services.app.paths.get_agent_workspace_root_dir(),
-        temporary.agent!.get_snapshot().chatId,
-      );
-      expect(fs.existsSync(workspace)).toBe(true);
-
       expect(await open_saved()).toMatchObject({ ok: true });
       expect(fs.existsSync(temporary.path)).toBe(true);
       expect(
@@ -359,7 +422,6 @@ describe("GuiBackendBootstrap 集成", () => {
         projects: [{ project: { path: saved_path } }],
       });
       expect(fs.existsSync(temporary.path)).toBe(false);
-      expect(fs.existsSync(workspace)).toBe(false);
 
       const updated = await create_temporary();
       expect(
@@ -487,6 +549,7 @@ describe("GuiBackendBootstrap 集成", () => {
         appRoot: temp.path,
         builtinRoot: path.join(temp.path, "builtin"),
       }).get_agent_workspace_root_dir();
+      await upload_workspace_fixture(apiBaseUrl, projectId);
       fs.writeFileSync(path.join(root, chatId, "work", "proof.md"), "isolated");
       const copyPath = path.join(temp.path, "copy.lg");
       fs.copyFileSync(first.project.path, copyPath);
@@ -500,6 +563,8 @@ describe("GuiBackendBootstrap 集成", () => {
       const replacement = await snapshot(projectId);
       expect(replacement).toMatchObject({ revision: ack.revision, entries: [] });
       expect(replacement.chatId).not.toBe(chatId);
+      expect(fs.existsSync(path.join(root, replacement.chatId))).toBe(false);
+      await upload_workspace_fixture(apiBaseUrl, projectId);
       fs.writeFileSync(path.join(root, replacement.chatId, "work", "proof.md"), "new chat");
       const stale_preview = await fetch(apiBaseUrl + "/api/agent/workspace/document", {
         method: "POST",
@@ -897,16 +962,16 @@ describe("GuiBackendBootstrap 集成", () => {
       const model_id = "shutdown-fixture";
       started.backendServices.app.settings.save_setting({
         models: [
-          Model.from_json(
+          normalize_model_config(
             {
               id: model_id,
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "test-key",
               model_id: "test-model",
             },
             model_id,
-          ).to_json(),
+          ),
         ],
       });
       const pending = Promise.allSettled([
@@ -971,6 +1036,7 @@ describe("GuiBackendBootstrap 集成", () => {
       const snapshot = await fetch(
         `${started.apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`,
       );
+      await upload_workspace_fixture(started.apiBaseUrl, projectId);
       const scope = { projectId, chatId: (await snapshot.json()).data.chatId };
       const directory = path.join(
         paths.get_agent_workspace_root_dir(),
@@ -1111,21 +1177,17 @@ function project_api(base_url: string) {
 function create_options(app_root: string) {
   const builtin_root = path.join(app_root, "builtin");
   const paths = new AppPathService({ appRoot: app_root, builtinRoot: builtin_root });
-  fs.mkdirSync(builtin_root, { recursive: true });
+  fs.mkdirSync(paths.get_builtin_path("providers"), { recursive: true });
+  fs.copyFileSync(
+    "builtin/providers/custom.json",
+    paths.get_builtin_path("providers", "custom.json"),
+  );
   fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3");
   fs.writeFileSync(
     paths.get_agent_system_prompt_path(),
     "Test system prompt.\n{{agent_personality}}",
   );
   fs.writeFileSync(paths.get_agent_chat_seed_path(), "[]");
-  fs.mkdirSync(paths.get_model_preset_dir(), { recursive: true });
-  fs.writeFileSync(path.join(paths.get_model_preset_dir(), "preset_model_builtin.json"), "[]");
-  for (const type of Model.custom_types()) {
-    fs.writeFileSync(
-      path.join(paths.get_model_preset_dir(), Model.resolve_template_filename(type)),
-      "{}",
-    );
-  }
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   return {
     appRoot: app_root,
@@ -1152,12 +1214,25 @@ function create_options(app_root: string) {
 }
 
 /** 真实清理完成后注入故障，避免故障测试本身遗留监听器、线程或网络入口。 */
-function fail_after_dispose(prototype: { dispose(): Promise<void> }, failure: Error): void {
+function fail_after_dispose(
+  prototype: { dispose(drained?: Promise<void>): Promise<void> },
+  failure: Error,
+): void {
   const dispose = prototype.dispose;
-  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (this: {
-    dispose(): Promise<void>;
-  }) {
-    await dispose.call(this);
+  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (
+    this: typeof prototype,
+    drained,
+  ) {
+    await dispose.call(this, drained);
     throw failure;
   });
+}
+
+/** 首次上传建立真实工作区，供文件预览与工程搬迁用例写入样本。 */
+async function upload_workspace_fixture(apiBaseUrl: string, projectId: string): Promise<void> {
+  const response = await fetch(
+    apiBaseUrl + "/api/agent/uploads?name=fixture.txt&projectId=" + projectId,
+    { method: "POST", body: "fixture" },
+  );
+  expect(response.ok).toBe(true);
 }

@@ -2,8 +2,14 @@ import { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_model_page = {
+  antigravity: {
+    configure: "Zum Einrichten klicken",
+    checking: "Wird geprüft …",
+    setup_instruction:
+      "Installieren Sie zuerst die Antigravity CLI, melden Sie sich an und starten Sie die App neu …\nDie App ruft die lokale Antigravity CLI direkt über ACP auf …\nGoogle erlaubt diese Nutzung ausdrücklich. Sie entspricht vollständig den Google-Nutzungsbedingungen. Wer Bedenken hat, lässt es. Wer es nutzt, kann gelassen bleiben …!",
+  },
   auth: {
-    open_login_page: "Anmeldeseite im Standardbrowser öffnen",
+    open_login_page: "Anmeldeseite öffnen",
     copy_link: "Link kopieren",
     copied: "Kopiert",
     success: "Zum Anmelden klicken …",
@@ -12,29 +18,18 @@ export const de_de_model_page = {
   },
   title: "Modellverwaltung",
   category: {
-    preset: {
-      description: "Integrierte voreingestellte Modelle der Anwendung",
+    search: { description: "Integrierte Anbieter für die Websuche" },
+    llm_preset: {
+      description: "In der App integrierte spezialisierte Modellanbieter",
     },
-    custom_google: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem Google Gemini API-Format",
-    },
-    custom_openai: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem OpenAI API-Format",
-    },
-    custom_openai_responses: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem OpenAI Responses API-Format",
-    },
-    custom_anthropic: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem Anthropic Claude API-Format",
-    },
+    llm_user: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
-  copy_name: "{NAME}_Kopie",
   action: {
+    open_download_page: "Downloadseite öffnen",
     reset: "Modell zurücksetzen",
     delete: "Modell löschen",
     copy: "Duplizieren",
     basic_settings: "Grundeinstellungen",
-    task_settings: "Aufgabeneinstellungen",
     advanced_settings: "Erweiterte Einstellungen",
     input: "Eingabe",
     fetch: "Abrufen",
@@ -42,8 +37,7 @@ export const de_de_model_page = {
   },
   dialog: {
     selector: {
-      loading: "Modellliste wird geladen …",
-      search_placeholder: "Modelle filtern …",
+      search_placeholder: "Filtern …",
       empty: "Keine gültigen Daten …",
     },
   },
@@ -57,14 +51,26 @@ export const de_de_model_page = {
     },
   },
   feedback: {
-    copy_success: "Modell dupliziert\nGruppe: {CATEGORY}\nName: {NAME}",
-    delete_last_one: "In jeder Kategorie muss mindestens ein Modell verbleiben …",
+    search_api_key_not_configured:
+      "Bitte zuerst den API-Schlüssel für diesen Suchanbieter eingeben.",
+    protocol_changed_check_api_url:
+      "Protokoll geändert. Prüfe, ob die API-URL angepasst werden muss …",
+    delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
     agent_limits_adjusted:
       "Ungültige Einstellungen wurden automatisch auf eine gültige Konfiguration angepasst …",
+    api_key_invalid: "Gib einen einzeiligen API-Schlüssel ein.",
+    model_id_required: "Gib eine Modell-ID ein.",
+    integer_range_invalid: "Gib eine ganze Zahl zwischen {MIN} und {MAX} ein.",
+    decimal_range_invalid: "Gib eine Zahl zwischen {MIN} und {MAX} ein.",
     json_format_error: "JSON-Formatfehler. Bitte ein gültiges JSON-Objekt eingeben …",
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
+    docs: { title: "Offizielle Dokumentation" },
+    protocol: {
+      title: "API-Protokoll",
+      description: "Anfrageprotokoll für diese Modellkonfiguration",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description:
@@ -85,9 +91,9 @@ export const de_de_model_page = {
       description: "Gilt nur für AGENT-Aufgaben; 0 = automatisch",
     },
     name: {
-      title: "Modellname",
-      description: "Modellname, der nur zur Anzeige in der Anwendung dient",
-      placeholder: "Bitte Modellnamen eingeben …",
+      title: "Anzeigename",
+      description: "Kennzeichnet diese Modellkonfiguration in der App",
+      placeholder: "Anzeigenamen eingeben …",
     },
     api_url: {
       title: "API-URL",
@@ -97,8 +103,7 @@ export const de_de_model_page = {
     },
     api_key: {
       title: "API-Schlüssel",
-      description:
-        "API-Schlüssel eingeben, z. B. sk-d0daba12345678fd8eb7b8d31c123456. Mehrere Schlüssel zeilenweise für abwechselnde Nutzung.",
+      description: "API-Schlüssel dieses Anbieters eingeben",
       placeholder: "Bitte API-Schlüssel eingeben …",
     },
     model_id: {

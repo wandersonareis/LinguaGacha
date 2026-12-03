@@ -1,7 +1,10 @@
+import { normalize_app_language } from "../../domain/app-language";
 import { ipcRenderer, contextBridge, webUtils } from "electron";
 import { resolve_app_version_from_argv } from "../bridge/app-version";
 
 import {
+  APP_LANGUAGE_ARGUMENT,
+  IPC_CHANNEL_RENDERER_READY,
   IPC_CHANNEL_OPEN_EXTERNAL_URL,
   IPC_CHANNEL_REVEAL_PATH,
   IPC_CHANNEL_PICK_PATH,
@@ -19,6 +22,7 @@ import {
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
 } from "../gui-ipc-contract";
 import { resolve_backend_api_base_url_from_argv } from "../../shared/backend-api";
+import type { RendererDiagnosticsContext } from "../../shared/error";
 import { resolve_desktop_shell_info } from "../shell/shell-contract";
 import { DESKTOP_BRIDGE_GLOBAL_NAME, type DesktopBridgeApi } from "../bridge/bridge-api";
 import type {
@@ -26,7 +30,6 @@ import type {
   DesktopPathPickIpcRequest,
   DesktopPathPickResult,
   DesktopPlatform,
-  DesktopRendererDiagnosticsPayload,
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
   DesktopUpdateDownloadResult,
@@ -44,6 +47,12 @@ let next_update_download_request_id = 0; // preload 本地递增，避免进度�
 const LAST_DIALOG_DIRECTORY_STORAGE_KEY = "linguagacha:dialog:last-directory-workaround"; // 应用记录最近选择目录，供后续对话框复用
 
 const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
+  initialAppLanguage: normalize_app_language(
+    process.argv
+      .find((arg) => arg.startsWith(APP_LANGUAGE_ARGUMENT))
+      ?.slice(APP_LANGUAGE_ARGUMENT.length),
+  ),
+  rendererReady: () => ipcRenderer.send(IPC_CHANNEL_RENDERER_READY),
   appVersion: resolve_app_version_from_argv(process.argv),
   shell: DESKTOP_SHELL_INFO,
   backendApi: {
@@ -60,10 +69,6 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
    * 同步标题栏主题，保持窗口外观由 preload 窄接口承接
    */
   setTitleBarTheme(theme_mode: ResolvedThemeMode): void {
-    if (!DESKTOP_SHELL_INFO.usesTitleBarOverlay) {
-      return;
-    }
-
     ipcRenderer.send(IPC_CHANNEL_TITLE_BAR_THEME, theme_mode);
   },
   async requestUserAttention(notification): Promise<boolean> {
@@ -99,11 +104,8 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
       ipcRenderer.removeListener(IPC_CHANNEL_WINDOW_CLOSE_REQUEST, listener);
     };
   },
-  /**
-   * 上报 renderer 轻量诊断面包屑，供 main 在进程级崩溃后补齐上下文
-   */
-  reportRendererDiagnostics(payload: DesktopRendererDiagnosticsPayload): void {
-    ipcRenderer.send(IPC_CHANNEL_RENDERER_DIAGNOSTICS, payload);
+  reportRendererDiagnostics(context: RendererDiagnosticsContext): void {
+    ipcRenderer.send(IPC_CHANNEL_RENDERER_DIAGNOSTICS, context);
   },
   /**
    * 委托主进程打开外链，避免页面直接调用 shell

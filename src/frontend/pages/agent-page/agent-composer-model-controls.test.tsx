@@ -24,20 +24,28 @@ describe("AgentComposerModelControls", () => {
     on_agent_model_select.mockClear();
     controller = {
       snapshot: {
+        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null }],
         model_selection: {
           agent: "a",
-          translation: "a",
           agent_batch_translation: null,
+          agent_search: "deepseek" as const,
           agent_media: null,
         },
         models: [
           {
             id: "a",
+            provider: "openai",
             name: "模型 A",
-            type: "PRESET",
+            group: "llm_preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
+          },
+        ],
+        providers: [
+          {
+            provider_id: "openai",
+            icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
           },
         ],
       },
@@ -56,15 +64,19 @@ describe("AgentComposerModelControls", () => {
     controller.snapshot.models.push({ ...controller.snapshot.models[0]!, id: "c", name: "媒体 C" });
     controller.snapshot.model_selection.agent_media = "c";
     await render();
+    expect(main_trigger().querySelector("img")?.src).toBe(
+      controller.snapshot.providers[0]!.icon!.data_url,
+    );
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;
-    expect(tooltip.children[3]!.textContent).toBe("agent_page.function_models.follow");
+    expect(tooltip.children[7]!.textContent).toBe("DeepSeek");
+    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
     expect(tooltip.children[1]!.textContent).toBe("模型 A");
     expect(tooltip.textContent).toContain("媒体 C");
     controller.snapshot.models[0]!.name = "主控新名称";
     await render();
-    expect(tooltip.children[3]!.textContent).toBe("agent_page.function_models.follow");
+    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
     expect(tooltip.children[1]!.textContent).toBe("主控新名称");
     expect(tooltip.textContent).toContain("媒体 C");
     await act(async () => trigger.click());

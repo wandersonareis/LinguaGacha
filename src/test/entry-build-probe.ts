@@ -1,5 +1,13 @@
+import { providers } from "./model-provider-fixture";
 import assert from "node:assert/strict";
-import { Model } from "../domain/model";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { SourceTextModule } from "node:vm";
+import {
+  export_quality_rule_entries_to_files,
+  load_quality_rule_entries_from_file,
+} from "../backend/quality/quality-rule-file-io";
+import { normalize_model_config } from "../domain/model";
 import { read_model_request_snapshot } from "../backend/llm/llm-request";
 import { resolve_one_shot_pi_request } from "../backend/llm/llm-pi";
 import { resolve_model_capability } from "../backend/llm/model-capability";
@@ -13,7 +21,7 @@ type ResponseFixture = {
 // 自有模型名与成功响应覆盖 SDK 加载和流读取，协议细节由对应业务测试负责。
 const responses: ResponseFixture[] = [
   {
-    format: "OpenAI",
+    format: "openai-completions",
     events: [
       {
         choices: [
@@ -23,7 +31,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "OpenAIResponses",
+    format: "openai-responses",
     events: [
       {
         type: "response.output_item.added",
@@ -52,7 +60,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Anthropic",
+    format: "anthropic-messages",
     events: [
       {
         type: "message_start",
@@ -66,7 +74,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Google",
+    format: "google-generative-ai",
     events: [
       {
         candidates: [
@@ -77,11 +85,21 @@ const responses: ResponseFixture[] = [
   },
 ];
 
+// 只编译 ASAR 中的分包，避免执行其他入口的启动逻辑。
+for (const module of globSync("**/*.js", { cwd: import.meta.dirname })) {
+  const file = join(import.meta.dirname, module);
+  new SourceTextModule(readFileSync(file, "utf8"), { identifier: file });
+}
+
+const rules = [{ src: "HP", dst: "生命值", info: "属性", regex: false, case_sensitive: true }];
+await export_quality_rule_entries_to_files("rules", rules);
+assert.deepEqual(await load_quality_rule_entries_from_file("rules.xlsx"), rules);
+
 const catalog = create_pi_model_index([]);
 for (const fixture of responses) {
-  const model = Model.from_json(
+  const model = normalize_model_config(
     {
-      api_format: fixture.format,
+      protocol: fixture.format,
       model_id: "fixture",
       api_key: "fixture",
       api_url: "https://fixture.example/v1",
@@ -89,12 +107,12 @@ for (const fixture of responses) {
     },
     "fixture",
   );
-  const snapshot = read_model_request_snapshot(model.to_json(), { user_agent: "release-test" });
+  const snapshot = read_model_request_snapshot(model, { user_agent: "release-test" });
   const request = resolve_one_shot_pi_request(
     snapshot,
     [{ role: "user", content: "ping" }],
     new AbortController().signal,
-    resolve_model_capability(model, catalog),
+    resolve_model_capability(model, catalog, providers),
   );
   // 夹具在独立进程执行，fetch 替换随进程退出释放。
   globalThis.fetch = async () =>

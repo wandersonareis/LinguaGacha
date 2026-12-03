@@ -17,12 +17,20 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
-    type: {
-      preset: "プリセットモデル",
-      google: "カスタム Google モデル",
-      openai: "カスタム OpenAI モデル",
-      openai_responses: "カスタム OpenAI Responses モデル",
-      anthropic: "カスタム Anthropic モデル",
+    group: { search: "マイ検索", llm_preset: "プリセットモデル", llm_user: "マイモデル" },
+    usage: {
+      agent_search: "検索モデル",
+      agent_search_description:
+        "ウェブ上の情報を検索するモデル。使用するタイミングはメインモデルが判断します。",
+      agent: "メインモデル",
+      agent_batch_translation: "翻訳モデル",
+      agent_media: "音声・動画モデル",
+      agent_description: "タスクの流れを制御するメインモデル",
+      agent_batch_translation_description:
+        "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
+      agent_media_description:
+        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。</emphasis>",
+      follow: "メインモデルに従う",
     },
     selection: {
       label: "モデルを選択",
@@ -69,6 +77,7 @@ export const ja_jp_app = {
     select_folder: "フォルダーを選択",
   },
   feedback: {
+    name_required: "名前を入力してください。",
     invalid_file_name: "ファイル名に使用できない文字が含まれています …",
     activate_link: "リンクを処理できませんでした …",
     load_failed: "読み込みに失敗しました …",
@@ -302,6 +311,7 @@ export const ja_jp_app = {
       quality_rule_load_failed: "既定の品質ルールプリセットを読み込めませんでした …",
     },
     lifecycle: {
+      child_process_exited: "Electron サブプロセスが終了しました …",
       app_start_failed: "LinguaGacha を起動できませんでした …",
       backend_gateway_start_failed: "Backend / Gateway を起動できませんでした …",
       main_fatal_uncaught: "Electron main で未処理の致命的な例外が発生しました …",
@@ -327,27 +337,26 @@ export const ja_jp_app = {
     api_url: "API アドレス",
     model_name: "モデル名",
     model_id: "モデルID",
+    test_instruction: "テスト指示：",
     request_messages: "タスクの指示：",
     thinking_process: "思考過程：",
     rule_analysis: "ルール分析：",
     model_response: "モデルの返信：",
+    model_test_succeeded: "テスト成功",
+    model_test_result: "所要時間 {TIME} 秒\n入力 {PT} Tokens、思考 {RT} Tokens、出力 {CT} Tokens",
     task_result:
       "所要時間 {TIME} 秒、{STATUS}\n入力 {PT} Tokens、思考 {RT} Tokens、出力 {CT} Tokens",
     all_succeeded: "すべて成功",
     translation_response_partially_invalid: "一部の訳文が検証に失敗しました …",
     model_response_invalid: "モデルから返されたデータが無効です …",
     request_failed: "リクエストに失敗しました：{ERROR} …",
-    request_key_failed: "リクエスト失敗 - Key {KEY}：{ERROR}",
     request_timeout: "ネットワークリクエストがタイムアウトしました",
     request_retry_exhausted:
       "ネットワーク応答のないまま {COUNT} 回再試行したため、リクエストを終了しました",
     batch_translation_ended: "一括翻訳タスクが終了しました …",
     batch_request_ended: "一括リクエストタスクが終了しました …",
-    api_test_key: "テスト中のキー：",
     api_test_timeout: "リクエストがタイムアウトしました（{SECONDS} 秒）",
     api_test_fail: "API テストに失敗しました …",
-    api_test_result: "API を {COUNT} 件テストしました。成功 {SUCCESS} 件、失敗 {FAILURE} 件 …",
-    api_test_result_failure: "失敗したキー：",
   },
   sort: { ascending: "昇順", descending: "降順", clear: "並べ替えを解除" },
   language_role: { source: "原文の言語", target: "訳文の言語" },

@@ -12,9 +12,9 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 }));
 
 vi.mock("@frontend/features/model-selection/model-selection-menu", () => ({
-  ModelSelectionMenu: (props: { usage: string; disabled?: boolean }) => (
-    <button type="button" data-testid={`model-selection-${props.usage}`} disabled={props.disabled}>
-      model-selection-{props.usage}
+  ModelSelectionMenu: (props: { disabled?: boolean }) => (
+    <button type="button" data-testid="model-selection" disabled={props.disabled}>
+      model-selection
     </button>
   ),
 }));
@@ -68,13 +68,15 @@ const shared_props = {
   disabled: false,
   model_selection: {
     snapshot: {
+      search_models: [],
       model_selection: {
-        translation: "",
         agent: "",
         agent_batch_translation: null,
+        agent_search: "deepseek" as const,
         agent_media: null,
       },
       models: [],
+      providers: [],
     },
     loading: false,
     updating: false,

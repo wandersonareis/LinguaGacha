@@ -247,7 +247,7 @@ describe("QualityRuleService", () => {
     const { service, app_root } = create_service();
     const json_path = path.join(app_root, "rules.JSON");
     const text_path = path.join(app_root, "rules.txt");
-    const export_path = path.join(app_root, "exports", "rules.json");
+    const export_path = path.join(app_root, "exports", "rules.xlsx");
     fs.writeFileSync(json_path, '[{"src":"HP","dst":"生命值"}]', "utf-8");
     fs.writeFileSync(text_path, "HP=生命值", "utf-8");
 
@@ -277,7 +277,6 @@ describe("QualityRuleService", () => {
         entries: [{ entry_id: "hp", src: "HP", dst: "生命值" }],
       }),
     ).resolves.toEqual({ path: path.join(app_root, "exports", "rules.json").replace(/\\/gu, "/") });
-    expect(fs.existsSync(path.join(app_root, "exports", "rules.xlsx"))).toBe(false);
   });
 
   it("不再把 RPG Maker Actors 作为质量规则导入", async () => {

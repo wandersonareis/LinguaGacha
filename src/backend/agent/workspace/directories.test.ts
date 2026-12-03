@@ -50,6 +50,17 @@ it("按时间清理会话，失败下次重试并保留链接目标与其它目�
   expect(native.stat(directories.path(ids[0]!)).mtimeMs).toBeGreaterThan(1_600_000_100_000);
 });
 
+it("打开工程超过保留上限时全部保留，只回收已关闭的会话", async () => {
+  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-open-workspaces-"));
+  const directories = new AgentWorkspaceDirectories(root.path, new NativeFs(), vi.fn());
+  const open = new Set<string>();
+  for (let i = 0; i <= AGENT_WORKSPACE_LIMIT; ++i) open.add(await directories.create());
+  await directories.create();
+  await directories.create();
+  await directories.prune(open);
+  expect(new Set(fs.readdirSync(root.path))).toEqual(open);
+});
+
 it("原子创建撞名后重试并保留已有目录内容", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-workspace-collision-"));
   roots.push(root);
@@ -57,13 +68,9 @@ it("原子创建撞名后重试并保留已有目录内容", async () => {
   const directories = new AgentWorkspaceDirectories(root, new NativeFs(), report);
   fs.mkdirSync(directories.path("00000000"));
   fs.writeFileSync(path.join(directories.path("00000000"), "keep"), "existing");
-  let attempt = 0;
-  vi.spyOn(crypto, "getRandomValues").mockImplementation(((bytes: Uint8Array) => {
-    bytes.fill(attempt++ === 0 ? 0 : 10);
-    return bytes;
-  }) as typeof crypto.getRandomValues);
-
-  expect(await directories.create()).toBe("aaaaaaaa");
+  const allocated = await directories.create("00000000");
+  expect(allocated).not.toBe("00000000");
+  expect(fs.statSync(directories.path(allocated)).isDirectory()).toBe(true);
   expect(fs.readFileSync(path.join(directories.path("00000000"), "keep"), "utf8")).toBe("existing");
   expect(report).not.toHaveBeenCalled();
 });

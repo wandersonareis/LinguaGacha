@@ -34,6 +34,7 @@ describe("AppPathService", () => {
     expect(service.get_berserker_update_root_dir()).toBe(
       path.join(app_root, "userdata", "berserker"),
     );
+    expect(service.get_projects_dir()).toBe(path.join(app_root, "userdata/projects"));
     expect(service.get_agent_workspace_root_dir()).toBe(
       path.join(app_root, "userdata", "workspace"),
     );
@@ -41,7 +42,6 @@ describe("AppPathService", () => {
     expect(service.get_agent_node_root_dir()).toBe(path.join(app_root, "userdata/node"));
     expect(service.get_agent_python_root_dir()).toBe(path.join(app_root, "userdata/python"));
     expect(service.get_agent_models_dir()).toBe(path.join(app_root, "userdata/models"));
-    expect(service.get_agent_media_cache_dir()).toBe(path.join(app_root, "userdata/cache/media"));
     expect(service.get_agent_preparation_lock_path()).toBe(
       path.join(app_root, "userdata/node.lock"),
     );
@@ -50,7 +50,6 @@ describe("AppPathService", () => {
     );
     expect(service.get_version_path()).toBe(path.join(app_root, "version.txt"));
     expect(service.get_log_dir()).toBe(path.join(app_root, "log"));
-    expect(service.get_model_preset_dir()).toBe(path.join(builtin_root, "model", "preset"));
     expect(service.get_agent_system_prompt_path()).toBe(path.join(builtin_root, "system.md"));
     expect(service.get_agent_chat_seed_path()).toBe(path.join(builtin_root, "chat_seed.json"));
     expect(service.get_agent_builtin_skill_dir()).toBe(path.join(builtin_root, "skills"));

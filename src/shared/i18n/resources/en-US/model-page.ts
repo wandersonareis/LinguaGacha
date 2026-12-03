@@ -2,8 +2,14 @@ import { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_model_page = {
+  antigravity: {
+    configure: "Click to configure",
+    checking: "Checking …",
+    setup_instruction:
+      "Install Antigravity CLI and sign in first, then restart the app …\nThe app calls the local Antigravity CLI directly through ACP …\nGoogle officially allows this use, and it fully complies with Google’s Terms of Service. If you’re worried, skip it. If you use it, relax …!",
+  },
   auth: {
-    open_login_page: "Open sign-in page in default browser",
+    open_login_page: "Open sign-in page",
     copy_link: "Copy link",
     copied: "Copied",
     success: "Click to sign in …",
@@ -12,29 +18,18 @@ export const en_us_model_page = {
   },
   title: "Model management",
   category: {
-    preset: {
-      description: "Built-in preset models of the application",
+    search: { description: "Built-in web search providers" },
+    llm_preset: {
+      description: "Specialized model providers built into the app",
     },
-    custom_google: {
-      description: "Custom models compatible with Google Gemini API format",
-    },
-    custom_openai: {
-      description: "Custom models compatible with OpenAI API format",
-    },
-    custom_openai_responses: {
-      description: "Custom models compatible with OpenAI Responses API format",
-    },
-    custom_anthropic: {
-      description: "Custom models compatible with Anthropic Claude API format",
-    },
+    llm_user: { description: "General-purpose model providers you manage" },
   },
-  copy_name: "{NAME}_copy",
   action: {
+    open_download_page: "Open download page",
     reset: "Reset model",
     delete: "Delete model",
     copy: "Duplicate",
     basic_settings: "Basic settings",
-    task_settings: "Task settings",
     advanced_settings: "Advanced settings",
     input: "Input",
     fetch: "Fetch",
@@ -42,8 +37,7 @@ export const en_us_model_page = {
   },
   dialog: {
     selector: {
-      loading: "Loading model list …",
-      search_placeholder: "Filter models …",
+      search_placeholder: "Filter …",
       empty: "No valid data …",
     },
   },
@@ -57,13 +51,24 @@ export const en_us_model_page = {
     },
   },
   feedback: {
-    copy_success: "Model duplicated\nGroup: {CATEGORY}\nName: {NAME}",
-    delete_last_one: "At least one model must remain in each category …",
+    search_api_key_not_configured: "Set an API key for this search provider first.",
+    protocol_changed_check_api_url:
+      "Protocol changed. Check whether the API URL needs to be updated …",
+    delete_last_one: "Keep at least one model in My models",
     agent_limits_adjusted: "Invalid settings were adjusted to a valid configuration …",
+    api_key_invalid: "Enter an API key on a single line.",
+    model_id_required: "Enter a model ID.",
+    integer_range_invalid: "Enter an integer from {MIN} to {MAX}.",
+    decimal_range_invalid: "Enter a number from {MIN} to {MAX}.",
     json_format_error: "JSON format error. Please enter a valid JSON object …",
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
+    docs: { title: "Official documentation" },
+    protocol: {
+      title: "API protocol",
+      description: "Request protocol used by this model configuration",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "Leave the speed level unspecified and use the platform default.",
@@ -83,9 +88,9 @@ export const en_us_model_page = {
       description: "Only applies to AGENT tasks; 0 = automatic",
     },
     name: {
-      title: "Model name",
-      description: "Enter a model name used only for display inside the application",
-      placeholder: "Please enter model name …",
+      title: "Display name",
+      description: "Identifies this model configuration in the app",
+      placeholder: "Enter a display name …",
     },
     api_url: {
       title: "API URL",
@@ -94,8 +99,7 @@ export const en_us_model_page = {
     },
     api_key: {
       title: "API key",
-      description:
-        "Enter an API key, e.g., sk-d0daba12345678fd8eb7b8d31c123456. Enter multiple keys one per line to use them in rotation",
+      description: "Enter the API key for this provider",
       placeholder: "Please enter API key …",
     },
     model_id: {

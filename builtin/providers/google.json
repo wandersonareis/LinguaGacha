@@ -1,0 +1,23 @@
+{
+  "provider_id": "google",
+  "provider_id_pi": "google",
+  "name": "Google",
+  "name_zh": "",
+  "order": 300,
+  "group": "llm_user",
+  "protocol": "google-generative-ai",
+  "urls": {
+    "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"
+  },
+  "api_key": "no_key_required",
+  "model_id": "gemini-4-hydrogen",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

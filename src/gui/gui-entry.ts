@@ -1,10 +1,14 @@
 import { DesktopTrayHost } from "./shell/desktop-tray-host";
 import { supports_minimize_to_tray } from "./shell/shell-contract";
-import { resolve_app_locale, resolve_system_app_language } from "../domain/app-language";
+import {
+  type AppLanguage,
+  resolve_app_locale,
+  resolve_system_app_language,
+} from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
 import { resolve_aria2_executable } from "../native/aria2-download";
-import { app, BrowserWindow, session, shell } from "electron";
+import { app, BrowserWindow, crashReporter, session, shell } from "electron";
 import path from "node:path";
 
 import * as AppErrors from "../shared/error";
@@ -24,10 +28,8 @@ import {
 import { type LogWindowHost } from "./shell/log-window-host";
 import { install_main_fatal_error_handler } from "./shell/main-fatal-error-handler";
 import { try_show_native_error_dialog } from "./shell/native-error-dialog";
-import {
-  configure_renderer_crash_reporting,
-  create_renderer_process_diagnostics_registry,
-} from "./shell/renderer-process-diagnostics";
+import { create_renderer_process_diagnostics_registry } from "./shell/renderer-process-diagnostics";
+import { send_desktop_active_ping } from "./shell/desktop-active-ping";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
 import { default_native_fs } from "../native/native-fs";
@@ -45,13 +47,18 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     app.exit(0);
     return;
   }
+  const active_ping_controller = new AbortController(); // 退出时取消上报，不等待统计请求。
   let tray_host: DesktopTrayHost | null = null;
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
   configure_development_remote_debugging();
-  configure_renderer_crash_reporting();
+  // 在创建子进程前启用 Crashpad，崩溃转储只保留在本机。
+  crashReporter.start({
+    productName: "LinguaGacha",
+    uploadToServer: false,
+    globalExtra: { component: "electron-renderer" },
+  });
   const renderer_process_diagnostics = create_renderer_process_diagnostics_registry();
-  // main 持有 renderer 黑匣子，覆盖原生崩溃时 HTTP 诊断来不及发出的场景
 
   let win: BrowserWindow | null = null; // 主窗口是桌面宿主的唯一工作台窗口，关闭后引用必须归零，避免 IPC 误用失效窗口
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
@@ -117,10 +124,11 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   };
 
   /** 所有唤起入口共用启动快照；退出中的窗口不能再被显示或重建。 */
-  function open_main_window(ready: BackendRuntimeReady): void {
+  function open_main_window(ready: BackendRuntimeReady, language: AppLanguage): void {
     if (shutdown_promise !== null) return;
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
+      else if (!win.isVisible() && !tray_host?.isHidden(win)) return; // 启动中的隐藏窗口由首帧门槛负责。
       if (!win.isVisible()) win.show();
       if (process.platform === "darwin") app.focus({ steal: true });
       win.focus();
@@ -130,6 +138,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       desktopBundleDir: desktop_bundle_dir,
       backendApiBaseUrl: ready.apiBaseUrl,
       appVersion: ready.appVersion,
+      language,
       rendererDiagnostics: renderer_process_diagnostics,
       shouldBypassCloseConfirmation: () => shutdown_promise !== null,
       onClosed: () => {
@@ -181,6 +190,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         const failures: unknown[] = [];
         // 逐项等待，任一资源释放失败仍继续清理后续资源。
         for (const close of [
+          () => active_ping_controller.abort(),
           () => backend_runtime.stop(),
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
@@ -216,6 +226,22 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     getBackendRuntimeClient: () => backend_runtime,
   });
 
+  // GPU、Utility 等子进程的退出独立于窗口渲染进程记录。
+  app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
+    if (reason === "clean-exit") return;
+    void record_host_diagnostic({
+      level: "error",
+      messageKey: "app.diagnostic.lifecycle.child_process_exited",
+      context: {
+        type,
+        reason,
+        exitCode,
+        ...(serviceName ? { serviceName } : {}),
+        ...(name ? { name } : {}),
+      },
+    });
+  });
+
   // 所有窗口关闭时进入应用退出。日志窗口也要一起收掉，避免诊断窗口单独存活。
   app.on("window-all-closed", () => {
     win = null;
@@ -247,18 +273,16 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();
-      const locale = supports_minimize_to_tray(process.platform)
-        ? resolve_app_locale(await backend_runtime.readAppLanguage())
-        : null;
+      const language = await backend_runtime.readAppLanguage();
       if (shutdown_promise !== null) return;
-      const open = () => open_main_window(backend_start_result);
-      if (locale !== null) {
+      const open = () => open_main_window(backend_start_result, language);
+      if (supports_minimize_to_tray(process.platform)) {
         tray_host = new DesktopTrayHost(
           resolve_window_icon_path(desktop_bundle_dir),
           process.platform,
           open,
           () => app.quit(),
-          locale,
+          resolve_app_locale(language),
         );
       }
       log_window_host = create_log_window_host({
@@ -273,6 +297,13 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       app.on("second-instance", open);
       app.on("activate", open);
       open();
+      if (app.isPackaged) {
+        void send_desktop_active_ping({
+          version: backend_start_result.appVersion,
+          readLanguage: async () => language,
+          signal: active_ping_controller.signal,
+        });
+      }
     } catch (error) {
       try {
         if (!backend_started) {

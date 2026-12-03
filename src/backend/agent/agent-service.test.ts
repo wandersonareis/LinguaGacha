@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -14,9 +15,10 @@ import type { LogAppendPayload } from "../../shared/log";
 import { LogWriter } from "../log/log-manager";
 import { uploaded_file } from "../../test/agent-upload-fixture";
 import { workspace_execution } from "../../test/agent-workspace-fixture";
-import { Model as AppModel } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
+import { AcpService } from "../acp/acp-service";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -52,7 +54,6 @@ const next_model_catalog = create_pi_model_catalog_fixture([
     id: "next-model",
     api: "openai-completions",
     provider: "openai",
-    baseUrl: "https://example.test/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 16_000,
@@ -274,7 +275,7 @@ function create_fake_agent_stream(
 }
 
 /** 根据测试配置选择模型身份，远程行为统一交给同一个可控流边界。 */
-function register_fake_agent_model(model_runtime: MutableModels, config: JsonRecord) {
+function register_fake_agent_model(model_runtime: MutableModels, config: JsonRecord, api = "faux") {
   const selection = config["model_selection"];
   const selected =
     typeof selection === "object" && selection !== null && !Array.isArray(selection)
@@ -288,7 +289,7 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
   const model = {
     id: model_id,
     name: model_id,
-    api: "faux",
+    api,
     provider: "faux",
     baseUrl: "http://localhost:0",
     reasoning: false,
@@ -331,7 +332,8 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
     model,
     thinkingLevel: "off" as const,
     model_config:
-      resolve_model_for_usage(config, "agent") ?? AppModel.from_json(null, String(selected)),
+      resolve_model_for_usage(config, "agent", providers) ??
+      normalize_model_config(null, String(selected)),
   };
 }
 
@@ -597,7 +599,9 @@ describe("AgentService", () => {
     fake_agent_state.stream_token_size = 10_000;
     fake_agent_state.stream_tokens_per_second = undefined;
     agent_model_registrar.mockReset();
-    agent_model_registrar.mockImplementation(register_fake_agent_model);
+    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
+      register_fake_agent_model(models, config),
+    );
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
     agent_resource_fixture.chat_seed_loader.mockClear();
@@ -612,6 +616,39 @@ describe("AgentService", () => {
     fake_agent_state.release_summary?.();
     await Promise.all(services.splice(0).map(async (service) => await service.dispose()));
     for (const database of databases.splice(0)) await database.close();
+  });
+
+  it("空对话读取与重置只使用内存身份，首次并发写入共用工作区", async () => {
+    const { service, workspace } = await create_service();
+    const before = service.get_snapshot();
+    await expect(service.read_snapshot(String(before.revision))).resolves.toBeNull();
+    const db = databases.at(-1)!;
+    const stored = () => db.prepare("SELECT value FROM meta WHERE key='active_chat'").get();
+    expect(await service.list_files()).toEqual({ chatId: before.chatId, files: [] });
+    expect(() => service.read_upload("missing")).toThrowError(
+      expect.objectContaining({ code: "file.not_found" }),
+    );
+    await expect(service.read_workspace_document("work/missing.md")).rejects.toMatchObject({
+      code: "file.not_found",
+    });
+    await expect(
+      service.input_command_status({ chatId: before.chatId, commandId: "absent" }),
+    ).resolves.toMatchObject({ status: "unknown" });
+    await service.reset();
+    const chatId = service.get_snapshot().chatId;
+    await expect(service.read_snapshot(String(before.revision))).resolves.toMatchObject({ chatId });
+    expect(stored()).toBeUndefined();
+    expect(workspace.activate_chat).not.toHaveBeenCalled();
+    await Promise.all([
+      service.upload_file("note.txt", new ReadableStream(), new AbortController().signal),
+      service.input_command("send", { chatId, commandId: "first", text: "开始", attachments: [] }),
+    ]);
+    await wait_for_idle(service);
+    expect(workspace.activate_chat).toHaveBeenCalledTimes(1);
+    expect(stored()).toMatchObject({ value: JSON.stringify(chatId) });
+    await service.reset();
+    expect(stored()).toBeUndefined();
+    expect(workspace.activate_chat).toHaveBeenCalledTimes(1);
   });
 
   it("输入命令并发及回包丢失重试只受理一次，同文新命令仍执行", async () => {
@@ -653,6 +690,7 @@ describe("AgentService", () => {
       text: "输入",
       attachments: [],
     };
+    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
     const commit = SqliteStorage.prototype.commit;
     let writes = 0;
     const fault = new Error("storage admission failed");
@@ -2158,23 +2196,46 @@ describe("AgentService", () => {
     expect(fake_agent_state.prompts.at(-1)).toBe("普通对话");
   });
 
-  it("空闲回合之间重绑定 Agent 模型并保留历史", async () => {
-    const { service, select_agent_model } = await create_service();
+  it.each(["发送", "修订"])("%s时从 ACP 换模会释放原对话的暖会话", async (action) => {
+    const acp = new AcpService(
+      () => skill_test_fixture.app_root,
+      () => "test",
+      {
+        resolveProxy: async () => "DIRECT",
+      },
+    );
+    const close_session = vi.spyOn(acp.streams, "close_session");
+    const { service, select_agent_model } = await create_service({ acp });
+    agent_model_registrar.mockImplementationOnce((models: MutableModels, config: JsonRecord) =>
+      register_fake_agent_model(models, config, "antigravity-acp"),
+    );
 
     await service.send_message({ text: "第一轮", attachments: [] });
     await wait_for_idle(service);
+    const snapshot = service.get_snapshot();
     select_agent_model("next");
-    await service.send_message({ text: "第二轮", attachments: [] });
+    if (action === "发送") {
+      await service.send_message({ text: "第二轮", attachments: [] });
+    } else {
+      const first = snapshot.entries.find((entry) => entry.kind === "user_message")!;
+      await service.revise_round({
+        entryId: first.id,
+        message: { text: "修订第一轮", attachments: [] },
+      });
+    }
     await wait_for_idle(service);
 
+    expect(close_session).toHaveBeenCalledExactlyOnceWith(snapshot.chatId);
     expect(fake_agent_state.model_ids).toEqual(["test-model", "next-model"]);
     expect(
       service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toHaveLength(2);
+    ).toHaveLength(action === "发送" ? 2 : 1);
   });
 
   it("建会话准备失败时保留空白对话，重试采用最新技能", async () => {
     const { service, publish, skills } = await create_service();
+    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
+    publish.mockClear();
     agent_model_registrar.mockImplementationOnce(() => {
       throw new Error("模型解析失败");
     });
@@ -3270,6 +3331,7 @@ describe("AgentService", () => {
 
   /** 只替换资源、模型与领域协作者，生命周期、门禁和 AgentChat 仍走生产实现。 */
   async function create_service({
+    acp,
     batch_translation,
     batch_requests,
     images = {
@@ -3285,6 +3347,7 @@ describe("AgentService", () => {
     catalog = builtin_catalog,
     app_language: initial_app_language = "ZH",
   }: {
+    acp?: AcpService;
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     images?: Parameters<typeof AgentService.open>[0]["images"];
@@ -3320,7 +3383,6 @@ describe("AgentService", () => {
           agent_personality: personality,
           agent_approval_mode: approval_mode,
           model_selection: {
-            translation: "active",
             agent: agent_model_id,
             agent_batch_translation: batch_model_id,
             agent_media: media_model_id,
@@ -3331,7 +3393,7 @@ describe("AgentService", () => {
               model_id: "media-model",
               api_url: "https://media.test/v1",
               api_key: "media-key",
-              api_format: "OpenAIResponses",
+              protocol: "openai-responses",
               thinking: { level: "HIGH" },
               generation: { temperature: 0.4 },
             },
@@ -3339,7 +3401,7 @@ describe("AgentService", () => {
               id: "active",
               name: "Test",
               thinking: { level: "OFF" },
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "secret",
               model_id: "test-model",
@@ -3348,8 +3410,9 @@ describe("AgentService", () => {
             {
               id: "next",
               name: "Next",
+              provider: "openai",
               thinking: { level: "HIGH" },
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "next-secret",
               model_id: "next-model",
@@ -3452,8 +3515,10 @@ describe("AgentService", () => {
         },
       },
       database,
+      ...(acp && { acp }),
       skills,
       catalog,
+      providers,
       images,
       batchTranslation: batch_translation ?? {
         run_under_agent: async () => ({

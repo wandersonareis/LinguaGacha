@@ -24,7 +24,6 @@ import {
   type DesktopAttentionNotification,
   type DesktopPathPickIpcRequest,
   type DesktopPathPickResult,
-  type DesktopRendererDiagnosticsPayload,
   type DesktopUpdateDownloadIpcRequest,
   type DesktopUpdateDownloadProgress,
   type DesktopUpdateDownloadResult,
@@ -35,18 +34,20 @@ import {
 } from "../bridge/bridge-types";
 import { type LogWindowHost } from "./log-window-host";
 import { sync_title_bar_overlay } from "./desktop-window-host";
-import { LOCALES, resolve_app_locale, type Locale } from "../../domain/app-language";
+import {
+  type AppLanguage,
+  LOCALES,
+  resolve_app_locale,
+  type Locale,
+} from "../../domain/app-language";
 import { create_text_resolver, type TextResolver } from "../../shared/i18n";
 
 export type DesktopIpcHandlerOptions = {
   trayHost: Pick<DesktopTrayHost, "hide" | "isHidden" | "notify" | "setLocale"> | null;
   getMainWindow: () => BrowserWindow | null;
   getLogWindowHost: () => LogWindowHost | null;
-  recordRendererDiagnostics: (
-    sender: Electron.WebContents,
-    payload: DesktopRendererDiagnosticsPayload,
-  ) => void; // 诊断载荷由 main 注册器统一清洗，IPC 层只保持 sender 归属
-  readAppLanguage: () => Promise<unknown>; // 原生系统对话框文案必须跟随当前应用语言
+  recordRendererDiagnostics: (sender: Electron.WebContents, context: unknown) => void;
+  readAppLanguage: () => Promise<AppLanguage>; // 原生系统对话框文案必须跟随当前应用语言
   updateService: {
     check_update: () => Promise<DesktopUpdateInfo | null>;
     download_release: (
@@ -66,13 +67,10 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
     sync_title_bar_overlay(BrowserWindow.fromWebContents(event.sender), theme_mode);
   });
 
-  // renderer 运行态面包屑写入 main 内存，覆盖 Chromium 原生崩溃时 HTTP 上报来不及发出的场景
-  ipcMain.on(
-    IPC_CHANNEL_RENDERER_DIAGNOSTICS,
-    (event, payload: DesktopRendererDiagnosticsPayload) => {
-      options.recordRendererDiagnostics(event.sender, payload);
-    },
-  );
+  // 诊断快照按 sender 归属到对应窗口，renderer 退出后仍可读取。
+  ipcMain.on(IPC_CHANNEL_RENDERER_DIAGNOSTICS, (event, context: unknown) => {
+    options.recordRendererDiagnostics(event.sender, context);
+  });
 
   ipcMain.on(IPC_CHANNEL_APP_LOCALE, (_event, locale: Locale) => {
     if (LOCALES.includes(locale)) options.trayHost?.setLocale(locale);
@@ -102,7 +100,7 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
 
   // 侧栏日志入口只触发宿主显隐，日志数据仍由日志页面通过 SSE 订阅
   ipcMain.handle(IPC_CHANNEL_OPEN_LOG_WINDOW, async () => {
-    options.getLogWindowHost()?.toggle();
+    options.getLogWindowHost()?.toggle(await options.readAppLanguage());
   });
 
   // 外链统一交给系统外部处理程序；URL 语义与可用性由宿主和系统处理
@@ -187,13 +185,13 @@ function build_glossary_import_file_filters(t: TextResolver): Electron.FileFilte
 }
 
 /**
- * 保存对话框只选择共享基名，导出格式固定为 JSON。
+ * 保存对话框只选择共享基名，不决定最终导出格式。
  */
 function build_glossary_export_file_filters(t: TextResolver): Electron.FileFilter[] {
   return [
     {
-      name: t("app.native_file_filter.json_files"),
-      extensions: ["json"],
+      name: t("app.native_file_filter.supported_json_xlsx_files"),
+      extensions: ["json", "xlsx"],
     },
   ];
 }

@@ -14,16 +14,10 @@ import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-des
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
-import {
-  is_project_name_valid,
-  normalize_project_name,
-} from "@frontend/features/project-lifecycle/project-file-name";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  InputGroupText,
-} from "@frontend/shadcn/input-group";
+import { normalize_project_name } from "@frontend/features/project-lifecycle/project-file-name";
+import { is_portable_file_name } from "@shared/utils/file-name";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { ProjectLifecycleContext } from "./project-lifecycle-context";
 import { usePageLeave, type BeforePageLeave } from "@frontend/app/navigation/page-leave-context";
@@ -129,11 +123,10 @@ export function ProjectLifecycleProvider(props: {
     <ProjectLifecycleContext.Provider
       value={{
         busy,
-        request_create: (options) => {
+        request_create: () => {
           void run_operation(async () => {
             const project = await create_flow.create_temporary_project();
-            if (project !== null && options?.silent !== true)
-              push_toast("success", t("project.create.success"));
+            if (project !== null) push_toast("success", t("project.create.success"));
           });
         },
         save_temporary_project: async (options) =>
@@ -199,29 +192,27 @@ function ProjectRenameDialog(props: {
 }): JSX.Element {
   const { t } = useI18n();
   const title = t("project.rename");
-  const input_ref = useRef<HTMLInputElement>(null);
   const original_name = normalize_project_name(props.name);
   const [name, set_name] = useState(props.temporary ? "" : original_name);
-
-  /** 用户输入统一去掉重复的 `.lg`，非法名称在提交前拒绝。 */
+  const normalized = normalize_project_name(name);
+  const validation = useFieldValidation(() =>
+    !normalized
+      ? t("app.feedback.name_required")
+      : !is_portable_file_name(normalized)
+        ? t("app.feedback.invalid_file_name")
+        : null,
+  );
+  /** 原样确认直接关闭，允许保留旧工程已有的名称。 */
   function submit(): void | Promise<void> {
-    const normalized = normalize_project_name(name);
-    if (normalized === "") {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
-    if (normalized === original_name) return props.on_close();
-    if (!is_project_name_valid(normalized)) {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
+    if (normalized && normalized === original_name) return props.on_close();
+    if (!validation.accept()) return;
     return props.on_submit(normalized);
   }
 
   return (
     <AppPageDialog
       open
-      initialFocus={input_ref}
+      initialFocus={validation.input.ref}
       size="sm"
       submitting={props.submitting}
       onClose={props.on_close}
@@ -232,19 +223,15 @@ function ProjectRenameDialog(props: {
         disabled: props.confirm_disabled,
       }}
     >
-      <InputGroup>
-        <InputGroupInput
-          aria-label={title}
-          ref={input_ref}
-          value={name}
-          disabled={props.submitting}
-          onFocus={(event) => event.currentTarget.select()}
-          onChange={(event) => set_name(event.target.value)}
-        />
-        <InputGroupAddon align="inline-end">
-          <InputGroupText>{PROJECT_FILE_EXTENSION}</InputGroupText>
-        </InputGroupAddon>
-      </InputGroup>
+      <ValidatedInput
+        {...validation.input}
+        suffix={PROJECT_FILE_EXTENSION}
+        aria-label={title}
+        value={name}
+        disabled={props.submitting}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => set_name(event.target.value)}
+      />
     </AppPageDialog>
   );
 }

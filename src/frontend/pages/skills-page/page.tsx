@@ -29,6 +29,9 @@ import { PersonalityEditor } from "./personality-editor";
 import { SkillEditor } from "./skill-editor";
 import "./skills-page.css";
 
+// 设置页与技能编辑器都可改变列表，回切先展示最近快照，再读取当前事实。
+let last_snapshot: AgentSkillsSnapshot | undefined;
+
 type SkillsPageEntry = { kind: "personality" } | { kind: "skill"; skill: AgentSkillIdentity };
 
 /** 全局技能页托管角色设定与内置/用户技能列表及编辑器。 */
@@ -155,7 +158,7 @@ function SkillsList({
           },
         }}
       />
-      {state.status === "error" && <AppContentState status="error" />}
+      {state.status !== "ready" && <AppContentState status={state.status} on_retry={state.retry} />}
     </div>
   );
 }
@@ -189,9 +192,12 @@ function SortableSkillRow({
 function useSkillsState(active: boolean) {
   const { settings_snapshot } = useDesktopState();
   const { t } = useI18n();
-  const [snapshot, set_snapshot] = useState<AgentSkillsSnapshot>({ skills: [] });
-  const [status, set_status] = useState<"loading" | "ready" | "error">("loading");
+  const [snapshot, set_snapshot] = useState<AgentSkillsSnapshot>(last_snapshot ?? { skills: [] });
+  const [status, set_status] = useState<"loading" | "ready" | "error">(
+    last_snapshot ? "ready" : "loading",
+  );
   const [pending, set_pending] = useState(false);
+  const [retry_count, set_retry_count] = useState(0);
   const saving = useRef(false); // 同步拦截同一帧内的重复提交。
   const mounted = useRef(false); // 离开页面后停止发布命令反馈。
   const reading = useRef<AbortController | null>(null); // 保存开始时取消旧读取。
@@ -208,10 +214,12 @@ function useSkillsState(active: boolean) {
     if (saving.current || !active) return;
     reading.current?.abort();
     const controller = new AbortController();
+    set_status((previous) => (previous === "ready" ? previous : "loading"));
     reading.current = controller;
     void api_fetch<AgentSkillsSnapshot>("/api/skills/snapshot", {}, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
+        last_snapshot = next;
         set_snapshot(next);
         set_status("ready");
       },
@@ -230,7 +238,7 @@ function useSkillsState(active: boolean) {
     return () => {
       reading.current?.abort();
     };
-  }, [settings_snapshot, active, read_snapshot]);
+  }, [settings_snapshot, active, read_snapshot, retry_count]);
 
   useEffect(() => {
     if (!active) return;
@@ -248,6 +256,7 @@ function useSkillsState(active: boolean) {
     try {
       const next = await api_fetch<AgentSkillsSnapshot>(path, body);
       if (!mounted.current) return;
+      last_snapshot = next;
       set_snapshot(next);
       set_status("ready");
     } catch (error) {
@@ -260,6 +269,7 @@ function useSkillsState(active: boolean) {
 
   return {
     snapshot,
+    retry: () => set_retry_count((count) => count + 1),
     status,
     pending,
     set_enabled: (source: AgentSkillSource, name: string, enabled: boolean) =>
