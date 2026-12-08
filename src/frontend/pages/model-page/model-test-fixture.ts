@@ -1,17 +1,11 @@
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ProviderEntrySnapshot, ProviderModelEntrySnapshot } from "@shared/model-page";
 
-/** 为模型页测试提供完整、可按顶层字段覆盖的公开快照。 */
-export function create_model_snapshot(
-  overrides: Partial<ModelEntrySnapshot> = {},
-): ModelEntrySnapshot {
+/** 为模型页测试提供完整的单模型条目快照。 */
+export function create_model_entry_snapshot(
+  overrides: Partial<ProviderModelEntrySnapshot> = {},
+): ProviderModelEntrySnapshot {
   return {
-    group: "llm_user",
-    provider: "custom",
     id: "model-1",
-    name: "默认模型",
-    protocol: "openai-completions",
-    api_url: "https://api.example.test",
-    api_key: "secret",
     model_id: "alpha-model",
     available_thinking_levels: ["OFF", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"],
     agent: {
@@ -40,5 +34,24 @@ export function create_model_snapshot(
       top_p_custom_enable: false,
     },
     ...overrides,
+  };
+}
+
+/** 为模型页测试提供完整、可按顶层字段覆盖的两层供应商快照。 */
+export function create_provider_snapshot(
+  overrides: Partial<ProviderEntrySnapshot> = {},
+): ProviderEntrySnapshot {
+  const models = overrides.models ?? [create_model_entry_snapshot()];
+  return {
+    id: "provider-1",
+    provider: "custom",
+    group: "llm_user",
+    auth: "key",
+    name: "默认供应商",
+    protocol: "openai-completions",
+    api_url: "https://api.example.test",
+    api_key: "secret",
+    ...overrides,
+    models,
   };
 }

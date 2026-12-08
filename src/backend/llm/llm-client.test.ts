@@ -36,7 +36,7 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
 
   const body = {
     ...request_body({
-      protocol: "siwc",
+      protocol: "openai-responses",
       api_url: "https://api.openai.com/v1",
       provider: "chatgpt",
     }),
@@ -282,6 +282,25 @@ it.each([
   expect(result).toMatchObject({ timeout, cancelled: !timeout, response_result: "" });
   expect(result.request_error).toBeUndefined();
   expect(result.response_error).toBeUndefined();
+});
+
+it("LLMClient 将模型的 agent.max_output_tokens 透传给 Anthropic 自动输出上限", async () => {
+  let sent_payload: Record<string, unknown> | undefined;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    sent_payload = (await new Request(input, init).json()) as Record<string, unknown>;
+    return Response.json({}, { status: 400 });
+  });
+
+  await client.request(
+    request_body({
+      protocol: "anthropic-messages",
+      model_id: "provider-defined-claude",
+      threshold: { output_token_limit: 0 },
+      agent: { context_window: 0, max_output_tokens: 8192 },
+    }),
+    new AbortController().signal,
+  );
+  expect(sent_payload).toHaveProperty("max_tokens", 8192);
 });
 
 /** 默认模型只用来走正式请求入口，各场景只覆盖关心的字段。 */

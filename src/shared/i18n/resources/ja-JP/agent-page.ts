@@ -7,7 +7,6 @@ export const ja_jp_agent_page = {
     save_as: "名前を付けて保存",
   },
   link: {
-    open: "リンクを開く",
     copy: "リンクをコピー",
     copy_selection: "選択したテキストをコピー",
     jump_to_anchor: "アンカーに移動",
@@ -84,9 +83,7 @@ export const ja_jp_agent_page = {
     no_matches: "一致する項目がありません …",
   },
   annotation: {
-    title: "コメント",
     add: "コメントを追加",
-    edit: "コメントを編集",
     selected_text: "テキスト",
     user_comment: "コメント",
     comment_placeholder: "選択したテキストへのコメントを入力 …",
@@ -153,7 +150,7 @@ export const ja_jp_agent_page = {
     stop: "停止",
     applying: "プロジェクトの変更を適用中です。完了するまで停止できません",
     add_file: "ファイルを追加",
-    common_instructions: "よく使う指示",
+    common_instructions: "指示",
     continue: "続ける",
     edit: "編集",
     copy: "コピー",
@@ -166,8 +163,6 @@ export const ja_jp_agent_page = {
     queue: "待機中のメッセージを編集中",
   },
   queue: {
-    no_message_text: "メッセージ本文なし",
-    attachments: "添付ファイル {count} 件",
     send_now: "今すぐ送信",
     sending: "送信中",
     delete: "メッセージを削除",
@@ -191,12 +186,16 @@ export const ja_jp_agent_page = {
     output: "出力",
   },
   round: {
+    no_message_text: "メッセージ本文なし",
     running: "処理中 {duration}",
     success: "完了 · {duration}",
     error: "失敗 · {duration}",
     stopped: "停止済み · {duration}",
   },
-  upload: { uploading: "アップロード中", failed: "アップロードに失敗" },
+  upload: {
+    failed: "アップロードに失敗",
+    image_limit: "1 件のメッセージで送信できる画像は {count} 枚までです",
+  },
   file_saved: "ファイルを保存しました",
   error: {
     invalid_file_path: "無効なファイルパス …",
@@ -221,5 +220,37 @@ export const ja_jp_agent_page = {
       "あなたの小さなスター ✨ は LinguaGacha にとってとても大切です …!\n使いやすいと感じたら、GitHub プロジェクトページで Star を点けてね …!",
     never_remind: "今後表示しない",
     open_github: "GitHub へ移動",
+  },
+  mascot: {
+    celebrate: {
+      a: "大成功だよ！",
+      b: "終わったよ、あいぼう～",
+      c: "ふふん、朝飯前だよ！",
+      d: "わたしに任せて正解だったでしょ！",
+    },
+    happy: {
+      a: "むぅ…もう少し撫でてもいいよ",
+      b: "なによ、あいぼう～",
+      c: "えへへ～",
+    },
+    pout: {
+      a: "もう、つつかないで！",
+      b: "べ、別に照れてないし！",
+      c: "またつついたら無視するんだから！",
+    },
+    dizzy: {
+      a: "うぅ…目が回るよぉ…",
+      b: "あいぼう、高すぎるよぉ！",
+    },
+    tips: {
+      search_model: {
+        a: "💡 検索モデルを設定すると、ネット検索でもっと頼りになるよ～",
+        b: "💡 検索モデルを持たせてくれたら、訳名や背景設定ももっと正確に調べられるよ！",
+      },
+      media_model: {
+        a: "💡 音声・動画モデルに Gemini などを設定すると、もっとうまく仕上げられるよ～",
+        b: "💡 音声・動画モデルを Gemini にしてくれたら、聞き取りがもっと正確になるよ！",
+      },
+    },
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

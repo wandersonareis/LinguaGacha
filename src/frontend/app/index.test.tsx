@@ -8,6 +8,10 @@ import { create_text_resolver } from "@shared/i18n";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
 import { PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY } from "@frontend/features/project-language/project-language-preference";
 import {
+  apply_antigravity_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "./state/model-auth-store";
+import {
   create_desktop_bridge_api_mock,
   type DesktopBridgeApiMockOverrides,
 } from "../../test/desktop-bridge-mock";
@@ -54,6 +58,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   localStorage.removeItem(PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY);
+  localStorage.removeItem("lg-antigravity-risk-acknowledged");
+  reset_model_auth_for_tests();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -103,7 +109,7 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
   desktop.api_get.mockReturnValue(new Promise(() => {}));
   save.mockResolvedValue(true);
   const quitApp = vi.fn();
-  const minimizeToTray = vi.fn();
+  const minimizeToTray = vi.fn(async () => {});
   const onWindowCloseRequest = vi.fn((_open: () => void) => () => {});
   await render_app({
     shell: { supportsMinimizeToTray: supported },
@@ -116,9 +122,10 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
   expect(Boolean(action("secondary-action"))).toBe(supported);
   if (supported) {
     await act(async () => action("primary-action")!.click());
-    expect(minimizeToTray).toHaveBeenCalledOnce();
     expect(save).not.toHaveBeenCalled();
     expect(action("primary-action")).toBeNull();
+    expect(minimizeToTray).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(minimizeToTray).toHaveBeenCalledOnce());
     await act(async () => open());
   }
   const quit = action(supported ? "secondary-action" : "primary-action")!;
@@ -269,7 +276,6 @@ it("冷启动进入临时工程，首条消息先转正再交给新会话", asyn
         projectId: project.projectId,
         chatId: agent.chatId,
         text: draft,
-        attachments: [],
       }),
     ],
   ]);
@@ -359,4 +365,67 @@ it("临时工程从技能页返回 Agent 时保留草稿并选中预填占位符
   expect(
     desktop.api_fetch.mock.calls.some(([route]) => route === "/api/session/project/save-temporary"),
   ).toBe(false);
+});
+
+it("首次同时检测到反重力可用且槽位包含反重力时弹 3s 倒计时风险框，确认后记入本地存储不再弹出", async () => {
+  vi.useFakeTimers();
+  try {
+    start_without_project();
+    const original_get = desktop.api_get.getMockImplementation()!;
+    desktop.api_get.mockImplementation(async (route: string) =>
+      route === "/api/models/selection"
+        ? {
+            search_models: [],
+            model_selection: normalize_model_selection({ agent: "ag-1" }),
+            models: [
+              {
+                id: "ag-1",
+                provider_id: "antigravity",
+                provider_name: "Antigravity",
+                model_id: "gemini-4-hydrogen",
+                agent_limits: { context_window: 0, max_output_tokens: 0 },
+                thinking_level: "HIGH",
+                available_thinking_levels: ["HIGH"],
+              },
+            ],
+            providers: [
+              { id: "antigravity", group: "llm_preset", name: "Antigravity", icon: null },
+            ],
+          }
+        : original_get(route),
+    );
+
+    await render_app({});
+    expect(document.querySelector('[data-slot="alert-dialog-description"]')).toBeNull();
+
+    await act(async () => {
+      apply_antigravity_auth_snapshot({
+        instance_id: "acp-risk",
+        revision: 1,
+        status: "connected",
+      });
+    });
+
+    const description = document.querySelector('[data-slot="alert-dialog-description"]');
+    expect(description?.textContent).toBe(
+      create_text_resolver("zh-CN")("app.model.antigravity_risk_notice"),
+    );
+    expect(document.querySelector('[data-slot="alert-dialog-cancel"]')).toBeNull();
+
+    const primary = document.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-primary-action"]',
+    )!;
+    expect(primary.disabled).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(primary.disabled).toBe(false);
+    await act(async () => primary.click());
+
+    expect(localStorage.getItem("lg-antigravity-risk-acknowledged")).toBe("1");
+    expect(document.querySelector('[data-slot="alert-dialog-description"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

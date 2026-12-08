@@ -10,7 +10,7 @@ import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-messa
 import { AppButton } from "@frontend/widgets/app-button";
 import { LoaderCircle } from "lucide-react";
 import { ShortcutKbd, ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
-import { Tooltip, TooltipTrigger, TooltipContent, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipTarget } from "@frontend/widgets/tooltip";
 
 export type AgentInlineEditTarget =
   | {
@@ -146,10 +146,10 @@ export function AgentInlineEditor(props: AgentInlineEditorProps): JSX.Element {
                           size="sm"
                           disabled={!can_submit}
                           aria-label={t("app.action.save")}
-                          aria-busy={status === "saving" || undefined}
+                          aria-busy={status === "saving" || uploads_pending || undefined}
                           aria-keyshortcuts="Enter"
                         >
-                          {status === "saving" ? (
+                          {status === "saving" || uploads_pending ? (
                             <LoaderCircle className="animate-spin" aria-hidden="true" />
                           ) : null}
                           <span>{t("app.action.save")}</span>

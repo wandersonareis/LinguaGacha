@@ -1,4 +1,3 @@
-import { startTransition } from "react";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
@@ -26,7 +25,14 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import { open_external_url } from "@frontend/app/desktop/desktop-api";
+import { api_get, open_external_url } from "@frontend/app/desktop/desktop-api";
+import {
+  has_antigravity_in_selection,
+  sync_antigravity_slot_selected,
+  useAntigravityAuthSnapshot,
+  useAntigravitySlotSelected,
+} from "@frontend/app/state/model-auth-store";
+import type { ModelSelectionSnapshot } from "@shared/model-selection";
 import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
@@ -55,6 +61,14 @@ import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
 const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
 const NOOP_SUBSCRIBE = () => () => {};
+
+/** 等当前提交完成一帧绘制并进入下一帧后执行，避免原生窗口显隐抓到未更新的旧画面。 */
+function schedule_after_paint(callback: () => void): () => void {
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(callback);
+  });
+  return () => cancelAnimationFrame(frame);
+}
 
 /** 编排主窗口导航、关闭与工作区挂载。 */
 function AppContent(): JSX.Element {
@@ -105,6 +119,16 @@ function AppContent(): JSX.Element {
   const update_release_url = update_release?.release_url ?? null;
 
   const ready_sent = useRef(false);
+  const pending_minimize_ref = useRef(false); // 标记关闭确认框退场后需要隐藏到托盘
+  const cancel_minimize_frame_ref = useRef<(() => void) | null>(null); // 取消等待干净帧的挂起回调
+
+  /** 取消尚未执行的托盘隐藏，避免重新打开关闭确认框后误藏窗口。 */
+  function cancel_pending_minimize(): void {
+    pending_minimize_ref.current = false;
+    cancel_minimize_frame_ref.current?.();
+    cancel_minimize_frame_ref.current = null;
+  }
+
   useEffect(() => {
     if (
       ready_sent.current ||
@@ -112,14 +136,10 @@ function AppContent(): JSX.Element {
       (initial_state_status === "ready" && !active_project && !default_project_failed)
     )
       return;
-    // 第一帧绘制已提交的工作区，下一帧再通知主进程显窗。
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        ready_sent.current = true;
-        window.desktopApp.rendererReady();
-      });
+    return schedule_after_paint(() => {
+      ready_sent.current = true;
+      window.desktopApp.rendererReady();
     });
-    return () => cancelAnimationFrame(frame);
   }, [initial_state_status, default_project_failed, active_project]);
 
   useEffect(() => {
@@ -144,9 +164,14 @@ function AppContent(): JSX.Element {
   }, [app_title]);
 
   useEffect(() => {
-    return window.desktopApp.onWindowCloseRequest(() => {
+    const dispose = window.desktopApp.onWindowCloseRequest(() => {
+      cancel_pending_minimize();
       set_close_confirm_open(true);
     });
+    return () => {
+      dispose();
+      cancel_pending_minimize();
+    };
   }, []);
 
   /** 工程内导航沿用发起时的工程身份，离页保存成功后提交。 */
@@ -154,20 +179,18 @@ function AppContent(): JSX.Element {
     const is_global = GLOBAL_ROUTE_IDS.has(route_id);
     void (async () => {
       if (route_id !== selected_route && !(await prepare_page_leave(view_scope()))) return;
-      startTransition(() => {
-        if (is_global) {
-          set_global_route(route_id);
-          set_pending_agent_input(null);
-        } else {
-          active_project?.select_route(route_id);
-          set_global_route(null);
-          set_pending_agent_input(
-            request && (active_project || route_id === "agent")
-              ? { projectId: active_project_id ?? null, request }
-              : null,
-          );
-        }
-      });
+      if (is_global) {
+        set_global_route(route_id);
+        set_pending_agent_input(null);
+      } else {
+        active_project?.select_route(route_id);
+        set_global_route(null);
+        set_pending_agent_input(
+          request && (active_project || route_id === "agent")
+            ? { projectId: active_project_id ?? null, request }
+            : null,
+        );
+      }
     })().catch((error: unknown) => push_error_toast(t("app.feedback.update_failed"), error));
   }
 
@@ -183,11 +206,9 @@ function AppContent(): JSX.Element {
 
   /** 预填随前台工程切换一起提交，只交给本次打开的工程。 */
   function show_project(projectId: string, request?: AgentInputRequest): void {
-    startTransition(() => {
-      select_project(projectId);
-      set_global_route(null);
-      set_pending_agent_input(request ? { projectId, request } : null);
-    });
+    select_project(projectId);
+    set_global_route(null);
+    set_pending_agent_input(request ? { projectId, request } : null);
   }
 
   function view_scope() {
@@ -408,15 +429,23 @@ function AppContent(): JSX.Element {
   const quit_action = { label: t("app.action.quit"), onSelect: handle_confirm_window_close };
   const minimize_action = {
     label: t("app.action.minimize"),
-    onSelect: async () => {
+    onSelect: () => {
+      pending_minimize_ref.current = true;
       set_close_confirm_open(false);
-      try {
-        await window.desktopApp.minimizeToTray();
-      } catch (error) {
-        push_error_toast(t("app.feedback.update_failed"), error);
-      }
     },
   };
+
+  /** 关闭确认框彻底卸载并完成一帧绘制后再隐藏窗口，避免恢复时闪出旧帧。 */
+  function handle_close_confirm_complete(open: boolean): void {
+    if (open || !pending_minimize_ref.current) return;
+    pending_minimize_ref.current = false;
+    cancel_minimize_frame_ref.current = schedule_after_paint(() => {
+      cancel_minimize_frame_ref.current = null;
+      void window.desktopApp.minimizeToTray().catch((error: unknown) => {
+        push_error_toast(t("app.feedback.update_failed"), error);
+      });
+    });
+  }
 
   const shell = (
     <>
@@ -506,6 +535,14 @@ function AppContent(): JSX.Element {
         onClose={close_update_dialog}
       />
 
+      {initial_state_status === "ready" && (
+        <AntigravityRiskDialog
+          blocked={
+            update_dialog_state.phase !== "idle" && update_dialog_state.phase !== "available"
+          }
+        />
+      )}
+
       <AppActionDialog
         open={close_confirm_open}
         description={t("app.close_confirm.description")}
@@ -513,6 +550,7 @@ function AppContent(): JSX.Element {
         submittingAction={shell_info.supportsMinimizeToTray ? "secondary" : "primary"}
         primaryAction={shell_info.supportsMinimizeToTray ? minimize_action : quit_action}
         secondaryAction={shell_info.supportsMinimizeToTray ? quit_action : undefined}
+        onOpenChangeComplete={handle_close_confirm_complete}
         onClose={() => {
           set_close_confirm_open(false);
         }}
@@ -535,6 +573,56 @@ function AppContent(): JSX.Element {
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
+  );
+}
+
+const ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY = "lg-antigravity-risk-acknowledged"; // 浏览器本地一次性风险确认记录键
+
+/** 首次同时检测到 ACP 可用且任一用途槽选中反重力时，弹不可取消的倒计时风险确认框。 */
+function AntigravityRiskDialog(props: { blocked: boolean }): JSX.Element | null {
+  const { t } = useI18n();
+  const [acknowledged, set_acknowledged] = useState(
+    () => window.localStorage.getItem(ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY) === "1",
+  ); // 浏览器本地已确认过风险则不再打扰
+  const acp = useAntigravityAuthSnapshot(!acknowledged); // ACP 连接状态，已确认后退订
+  const slot_selected = useAntigravitySlotSelected(!acknowledged); // 任一用途槽是否命中反重力，null 表示尚未同步
+
+  useEffect(() => {
+    if (acknowledged || acp?.status !== "connected" || slot_selected !== null) return;
+    let active = true;
+    // 启动页尚未挂载任何选模读取时兜底查一次当前槽位，避免漏检已绑定的反重力模型。
+    void api_get<ModelSelectionSnapshot>("/api/models/selection")
+      .then((snapshot) => {
+        if (active) {
+          sync_antigravity_slot_selected(
+            has_antigravity_in_selection(snapshot.model_selection, snapshot.models),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [acknowledged, acp?.status, slot_selected]);
+
+  if (acknowledged || props.blocked || acp?.status !== "connected" || slot_selected !== true) {
+    return null;
+  }
+
+  return (
+    <AppActionDialog
+      open
+      confirmDelay
+      dismissible={false}
+      description={t("app.model.antigravity_risk_notice")}
+      primaryAction={{
+        label: t("app.action.confirm"),
+        onSelect: () => {
+          window.localStorage.setItem(ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY, "1");
+          set_acknowledged(true);
+        },
+      }}
+    />
   );
 }
 

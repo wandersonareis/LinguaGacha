@@ -1,4 +1,4 @@
-import { get_model_access, is_sakura_model } from "../../../domain/model";
+import { is_sakura_model } from "../../../domain/model";
 import { read_request_timeout_ms } from "../../llm/llm-request";
 import type { LLMRequestBody, LLMRequestResult, LLMClientPort } from "../../llm/llm-types";
 import type { ChatGPTAuthService } from "../../auth/chatgpt-auth-service";
@@ -74,7 +74,7 @@ export class BatchTranslationRunner {
   private readonly task_runtime: BatchTranslationRunnerOptions["taskRuntime"]; // 任务锁、取消、快照与请求压力的最小运行态能力
   private readonly executor_client: WorkUnitExecutor; // 屏蔽 worker_threads / in_process runner 差异，主流程只关心 work-unit 结果
   private readonly task_planner: BatchTranslationRunnerOptions["taskPlanner"]; // 初始切块与 token 缓存复用入口。
-  private readonly request_pool: BatchRequestPool;
+  private readonly request_pool: BatchRequestPool; // 多任务共享的远端并发、速率与冷却配额池
   private readonly llm_client: BatchTranslationRunnerOptions["llmClient"]; // 父线程真实请求入口，由共享请求池统一派发。
   /**
    * 注入任务执行依赖，保证任务数据写入口和 work-unit executor 边界可测试
@@ -99,12 +99,12 @@ export class BatchTranslationRunner {
     run_context: BatchTranslationRunContext,
     log: Pick<LogWriter, "append">,
   ): Promise<"done" | "stopped"> {
-    const retranslate = command.operation === "retranslate";
+    const retranslate = command.operation === "retranslate"; // 重译模式会显式锁定目标条目 ID
     try {
-      const oauth = get_model_access(run_context.model) === "chatgpt";
-      const auth_session = oauth ? this.auth?.bind() : undefined;
-      if (oauth && auth_session === undefined)
-        throw new Error("ChatGPT authentication is not configured");
+      // ChatGPT 翻译任务在启动前绑定统一 OAuth 会话，未注入认证服务时抛出标准认证错误。
+      const is_siwc = run_context.model.auth === "siwc";
+      const auth_session = is_siwc ? this.auth?.bind() : undefined;
+      if (is_siwc && auth_session === undefined) throw new AppError("model.auth_required");
       await this.task_runtime.publish_running(handle);
       const t = create_text_resolver(resolve_app_locale(run_context.config_snapshot.app_language));
       const quality_snapshot = this.task_store.build_quality_snapshot();
@@ -112,7 +112,7 @@ export class BatchTranslationRunner {
       const items = this.task_store.get_translation_items();
       const prepared = prepare_translation_targets(items, command.item_ids, command.item_statuses);
       let run_progress = empty_batch_task_progress("item", prepared.target_ids.size);
-      const pending_ids = retranslate ? prepared.target_ids : undefined;
+      const pending_ids = retranslate ? prepared.target_ids : undefined; // 仅重译模式追踪逐条剩余集合
       await this.task_runtime.publish_progress(
         handle,
         run_progress,
@@ -139,7 +139,7 @@ export class BatchTranslationRunner {
             (model) =>
               this.task_runtime.update_endpoint(handle, {
                 id: run_context.model.id,
-                name: run_context.model.name || model.model_id,
+                name: model.model_id,
                 ...model,
               }),
           ),

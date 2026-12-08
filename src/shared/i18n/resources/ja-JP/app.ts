@@ -17,7 +17,13 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
-    group: { search: "マイ検索", llm_preset: "プリセットモデル", llm_user: "マイモデル" },
+    antigravity_risk_notice:
+      "アプリは ACP プロトコル経由でローカルの Antigravity CLI を直接呼び出します …\nGoogle 利用規約に完全準拠して実装されており、リバースエンジニアリングやインジェクションは一切ありません …\nただし誤判定などの可能性を考慮すると、LinguaGacha は必ず安全であると保証できません …\n不安なら使わず、使うなら気にしないでください …!",
+    group: {
+      search: "検索プロバイダー",
+      llm_preset: "プリセットプロバイダー",
+      llm_user: "マイプロバイダー",
+    },
     usage: {
       agent_search: "検索モデル",
       agent_search_description:
@@ -29,7 +35,7 @@ export const ja_jp_app = {
       agent_batch_translation_description:
         "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
       agent_media_description:
-        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。</emphasis>",
+        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。",
       follow: "メインモデルに従う",
     },
     selection: {
@@ -77,7 +83,7 @@ export const ja_jp_app = {
     select_folder: "フォルダーを選択",
   },
   feedback: {
-    name_required: "名前を入力してください。",
+    name_required: "名前を入力してください",
     invalid_file_name: "ファイル名に使用できない文字が含まれています …",
     activate_link: "リンクを処理できませんでした …",
     load_failed: "読み込みに失敗しました …",
@@ -335,7 +341,6 @@ export const ja_jp_app = {
     provider: "プロバイダー",
     api_type: "API タイプ",
     api_url: "API アドレス",
-    model_name: "モデル名",
     model_id: "モデルID",
     test_instruction: "テスト指示：",
     request_messages: "タスクの指示：",

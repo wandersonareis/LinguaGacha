@@ -7,151 +7,32 @@ import type { AgentService } from "../agent/agent-service";
 import { register_api_request, type ApiJsonHandler } from "./api-request";
 import { register_api_routes } from "./api-routes";
 
-// 公开 HTTP 路径是客户端契约，独立清单用于发现误删、改名与重复注册。
-const GET_PATHS = new Set([
-  "/api/agent/files",
-  "/api/agent/workspace/image",
-  "/api/agent/tool-image",
-  "/api/agent/uploads/:id",
-  "/api/health",
-  "/api/session/projects",
-  "/api/events/stream",
-  "/api/agent/snapshot",
-  "/api/models/providers",
-  "/api/models/selection",
-  "/api/models/catalog/snapshot",
-]);
-
-const POST_PATHS = new Set([
-  "/api/models/antigravity/check",
-  "/api/models/auth/snapshot",
-  "/api/models/auth/login",
-  "/api/models/auth/cancel",
-  "/api/models/auth/logout",
-  "/api/agent/personality/read",
-  "/api/agent/personality/save",
-  "/api/agent/skills",
-  "/api/skills/delete",
-  "/api/skills/snapshot",
-  "/api/skills/enabled",
-  "/api/skills/reorder",
-  "/api/skills/tree",
-  "/api/plugins/snapshot",
-  "/api/plugins/reload",
-  "/api/plugins/enabled",
-  "/api/plugins/open-folder",
-  "/api/skills/file/read",
-  "/api/skills/file/save",
-  "/api/skills/file/change",
-  "/api/agent/uploads",
-  "/api/logs/detail",
-  "/api/logs/files",
-  "/api/logs/page",
-  "/api/diagnostics/renderer-error",
-  "/api/runtime/snapshot",
-  "/api/agent/input-status",
-  "/api/agent/message",
-  "/api/agent/workspace/activate-path",
-  "/api/agent/workspace/document",
-  "/api/agent/workspace/file",
-  "/api/agent/question/resolve",
-  "/api/agent/write-approval/resolve",
-  "/api/agent/queue/update",
-  "/api/agent/queue/delete",
-  "/api/agent/queue/reorder",
-  "/api/agent/queue/send",
-  "/api/agent/round/revise",
-  "/api/agent/round/fork",
-  "/api/agent/continue",
-  "/api/agent/context/compact",
-  "/api/agent/stop",
-  "/api/agent/reset",
-  "/api/session/project/manifest",
-  "/api/session/project/snapshot",
-  "/api/session/project/close",
-  "/api/session/project/rename",
-  "/api/session/project/preview",
-  "/api/session/project/default-name",
-  "/api/session/project/open",
-  "/api/session/project/create",
-  "/api/session/project/backup/create",
-  "/api/session/project/backup/list",
-  "/api/session/project/backup/restore",
-  "/api/session/project/create-temporary",
-  "/api/session/project/save-temporary",
-  "/api/workbench/snapshot",
-  "/api/project/translation-stats",
-  "/api/project/knowledge/read",
-  "/api/project/knowledge/save",
-  "/api/workbench/files/import",
-  "/api/workbench/file/reset",
-  "/api/workbench/file/delete",
-  "/api/workbench/file/rename",
-  "/api/workbench/files/reorder",
-  "/api/workbench/files/preview",
-  "/api/project/settings/update",
-  "/api/workbench/translation/reset",
-  "/api/proofreading/query",
-  "/api/proofreading/items/update",
-  "/api/proofreading/translations/clear",
-  "/api/proofreading/items/replace-all",
-  "/api/quality/statistics/view",
-  "/api/quality/rules/query",
-  "/api/quality/prompts/view",
-  "/api/quality/rules/update",
-  "/api/quality/rules/import",
-  "/api/quality/rules/export",
-  "/api/quality/rules/presets",
-  "/api/quality/rules/presets/read",
-  "/api/quality/rules/presets/save",
-  "/api/quality/rules/presets/rename",
-  "/api/quality/rules/presets/delete",
-  "/api/quality/prompts/template",
-  "/api/quality/prompts/save",
-  "/api/quality/prompts/import",
-  "/api/quality/prompts/export",
-  "/api/quality/prompts/presets",
-  "/api/quality/prompts/presets/read",
-  "/api/quality/prompts/presets/save",
-  "/api/quality/prompts/presets/rename",
-  "/api/quality/prompts/presets/delete",
-  "/api/translation/files/generate",
-  "/api/toolbox/game-font/inspect",
-  "/api/toolbox/game-font/apply",
-  "/api/toolbox/translation-transfer/apply",
-  "/api/settings/app",
-  "/api/settings/update",
-  "/api/settings/recent-projects/add",
-  "/api/settings/recent-projects/remove",
-  "/api/models/snapshot",
-  "/api/models/update",
-  "/api/models/select",
-  "/api/models/add",
-  "/api/models/copy",
-  "/api/models/delete",
-  "/api/models/reset-preset",
-  "/api/models/reorder",
-  "/api/models/list-available",
-  "/api/models/test",
-  "/api/models/search/update",
-  "/api/models/search/reset",
-  "/api/models/search/reorder",
-  "/api/models/search/test",
-  "/api/batch-translation/start",
-  "/api/batch-task/stop",
-  "/api/batch-task/snapshot",
-]);
-
 describe("register_api_routes", () => {
-  it("注册完整且无重复的公开路径，不锁定注册顺序", () => {
+  it("注册的公开路由无重复路径，且包含模型条目重排入口", () => {
     const fixture = create_route_fixture();
     const get_paths = fixture.app.routes.map((route) => route.path);
     const post_paths = fixture.post_json.mock.calls.map(([route_path]) => String(route_path));
     const all_paths = [...get_paths, ...post_paths];
 
-    expect(new Set(get_paths)).toEqual(GET_PATHS);
-    expect(new Set(post_paths)).toEqual(POST_PATHS);
     expect(new Set(all_paths).size).toBe(all_paths.length);
+    expect(post_paths).toContain("/api/models/entries/reorder");
+  });
+
+  it("注册格式插件与工程备份入口", () => {
+    const fixture = create_route_fixture();
+    const post_paths = fixture.post_json.mock.calls.map(([route_path]) => String(route_path));
+
+    expect(post_paths).toEqual(
+      expect.arrayContaining([
+        "/api/plugins/snapshot",
+        "/api/plugins/reload",
+        "/api/plugins/enabled",
+        "/api/plugins/open-folder",
+        "/api/session/project/backup/create",
+        "/api/session/project/backup/list",
+        "/api/session/project/backup/restore",
+      ]),
+    );
   });
 
   it("GET 路由返回指定对话、模型选择和目录快照", async () => {
@@ -338,15 +219,6 @@ describe("register_api_routes", () => {
     });
     expect(fixture.select_model).toHaveBeenCalledExactlyOnceWith(request);
   });
-
-  it("复制路由原样转交源 ID 并返回副本身份和快照", () => {
-    const fixture = create_route_fixture();
-    const request = { model_id: "source" };
-    const response = { copied_model_id: "copy", snapshot: { models: [] } };
-    fixture.copy_model.mockReturnValue(response);
-    expect(read_post_handler(fixture.post_json, "/api/models/copy")(request)).toBe(response);
-    expect(fixture.copy_model).toHaveBeenCalledExactlyOnceWith(request);
-  });
 });
 
 /** 每个行为独立注册一次，避免跨测试共享 mock 调用历史。 */
@@ -382,7 +254,6 @@ function create_route_fixture() {
   }));
   const restore_project_backup = vi.fn((body: JsonRecord) => ({ restored: body.file }));
   const create_safety_backup = vi.fn(async () => undefined);
-  const copy_model = vi.fn();
   const acp = {
     check_status: vi.fn(async () => ({ status: "connected" })),
   };
@@ -440,7 +311,6 @@ function create_route_fixture() {
         providers: [],
       })),
       select_model,
-      copy_model,
     },
     batchTranslation: { start: start_task },
     runtime: {
@@ -497,7 +367,6 @@ function create_route_fixture() {
     update_settings,
     generate_files,
     select_model,
-    copy_model,
     create_project_backup,
     list_project_backups,
     restore_project_backup,

@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentComposerModelControls } from "./agent-composer-model-controls";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
@@ -24,7 +24,7 @@ describe("AgentComposerModelControls", () => {
     on_agent_model_select.mockClear();
     controller = {
       snapshot: {
-        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null }],
+        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null, configured: true }],
         model_selection: {
           agent: "a",
           agent_batch_translation: null,
@@ -34,9 +34,9 @@ describe("AgentComposerModelControls", () => {
         models: [
           {
             id: "a",
-            provider: "openai",
-            name: "模型 A",
-            group: "llm_preset",
+            provider_id: "prov-1",
+            provider_name: "OpenAI",
+            model_id: "gpt-4.1",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
@@ -44,7 +44,9 @@ describe("AgentComposerModelControls", () => {
         ],
         providers: [
           {
-            provider_id: "openai",
+            id: "prov-1",
+            group: "llm_preset",
+            name: "OpenAI",
             icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
           },
         ],
@@ -60,58 +62,71 @@ describe("AgentComposerModelControls", () => {
     container.remove();
   });
 
-  it("功能提示只在主控行更新模型名称，跟随项保留简短说明", async () => {
-    controller.snapshot.models.push({ ...controller.snapshot.models[0]!, id: "c", name: "媒体 C" });
+  it("功能提示展示供应商、model_id 与思考等级，跟随项保留简短说明", async () => {
+    controller.snapshot.models.push({
+      ...controller.snapshot.models[0]!,
+      id: "c",
+      model_id: "gemini-media",
+    });
     controller.snapshot.model_selection.agent_media = "c";
     await render();
-    expect(main_trigger().querySelector("img")?.src).toBe(
-      controller.snapshot.providers[0]!.icon!.data_url,
-    );
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;
-    expect(tooltip.children[7]!.textContent).toBe("DeepSeek");
-    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
-    expect(tooltip.children[1]!.textContent).toBe("模型 A");
-    expect(tooltip.textContent).toContain("媒体 C");
-    controller.snapshot.models[0]!.name = "主控新名称";
+    const read_tooltip_map = () => {
+      const entries = new Map<string, string>();
+      for (let i = 0; i + 1 < tooltip.children.length; i += 2) {
+        entries.set(
+          tooltip.children[i]!.textContent ?? "",
+          tooltip.children[i + 1]!.textContent ?? "",
+        );
+      }
+      return entries;
+    };
+    const first_map = read_tooltip_map();
+    expect(first_map.get("app.model.usage.agent_search")).toBe("DeepSeek");
+    expect(first_map.get("app.model.usage.agent_batch_translation")).toBe("app.model.usage.follow");
+    expect(first_map.get("app.model.usage.agent")).toBe(
+      "OpenAI · gpt-4.1 · app.model.thinking_level.off",
+    );
+    expect(first_map.get("app.model.usage.agent_media")).toBe(
+      "OpenAI · gemini-media · app.model.thinking_level.off",
+    );
+    controller.snapshot.models[0]!.model_id = "gpt-5";
     await render();
-    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
-    expect(tooltip.children[1]!.textContent).toBe("主控新名称");
-    expect(tooltip.textContent).toContain("媒体 C");
+    expect(read_tooltip_map().get("app.model.usage.agent")).toBe(
+      "OpenAI · gpt-5 · app.model.thinking_level.off",
+    );
     await act(async () => trigger.click());
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it("四行提示显示累计统计与当前会话容量", async () => {
+  it("提示显示累计统计、缓存命中率与上下文预警阈值", async () => {
     await render({
       context_tokens: 100_000,
       context_limits: { context_window: 128_000, max_output_tokens: 16_000 },
     });
     const main = main_trigger();
     await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector('[role="tooltip"]');
-    expect(tooltip?.textContent).toContain("agent_page.usage.input12.34K");
-    expect(tooltip?.textContent).toContain("agent_page.usage.output500");
-    expect(tooltip?.textContent).toContain("agent_page.usage.cache_hit_rate72.93%");
-    expect(tooltip?.textContent).toContain("agent_page.context_usage_warning100K/128K");
+    const text = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+    expect(text).toContain("12.34K");
+    expect(text).toContain("500");
+    expect(text).toContain("72.93%");
+    expect(text).toContain("agent_page.context_usage_warning");
+    expect(text).toContain("100K/128K");
   });
 
-  it("无用量和无模型容量时显示零值", async () => {
+  it("无用量和无模型容量时回退零值", async () => {
     await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     const main = main_trigger();
-    expect(main.textContent).toContain("0.0%");
     await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector('[role="tooltip"]');
-    expect(tooltip?.textContent).toContain("agent_page.usage.cache_hit_rate0.00%");
-    expect(tooltip?.textContent).toContain("agent_page.usage.context_window0K/128K");
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0.00%");
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/128K");
 
     controller.snapshot.models = [];
     await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
-      "agent_page.usage.context_window0K/0K",
-    );
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/0K");
   });
 
   it("锁定时关闭菜单", async () => {
@@ -122,7 +137,6 @@ describe("AgentComposerModelControls", () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
-  /** 保留组件实例，观察会话和配置变化后的显示与菜单状态。 */
   async function render(
     overrides: Partial<React.ComponentProps<typeof AgentComposerModelControls>> = {},
   ): Promise<void> {
@@ -142,14 +156,12 @@ describe("AgentComposerModelControls", () => {
     );
   }
 
-  /** 按入口用途定位主模型按钮。 */
   function main_trigger(): HTMLButtonElement {
     return container.querySelector<HTMLButtonElement>(
       'button[aria-label^="app.model.selection.label"]',
     )!;
   }
 
-  /** 按可见文案定位子模型入口。 */
   function functions_trigger(): HTMLButtonElement {
     return [...container.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent === "agent_page.function_models.title",

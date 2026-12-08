@@ -1,4 +1,4 @@
-import { zh_cn_model_page } from "../zh-CN/model-page";
+import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_model_page = {
@@ -6,13 +6,13 @@ export const pt_br_model_page = {
     configure: "Clique para configurar",
     checking: "Verificando …",
     setup_instruction:
-      "Primeiro instale a Antigravity CLI e entre na sua conta, depois reinicie o aplicativo …\nO aplicativo chama diretamente a Antigravity CLI local por ACP …\nO Google permite oficialmente esse uso, que está em plena conformidade com os Termos de Serviço do Google. Se estiver com receio, não use. Se for usar, fique tranquilo …!",
+      "Primeiro instale a Antigravity CLI e faça login …\nDepois reinicie o LinguaGacha para ativar o provedor Antigravity …",
   },
   auth: {
     open_login_page: "Abrir página de login",
     copy_link: "Copiar link",
     copied: "Copiado",
-    success: "Clique para entrar …",
+    success: "Conectado",
     login: "Clique para entrar",
     logout: "Sair",
   },
@@ -26,40 +26,51 @@ export const pt_br_model_page = {
   },
   action: {
     open_download_page: "Abrir página de download",
-    reset: "Redefinir modelo",
-    delete: "Excluir modelo",
+    settings: "Configurações",
+    reset: "Redefinir",
+    delete: "Excluir",
+    delete_model: "Excluir modelo",
     copy: "Duplicar",
-    basic_settings: "Configurações básicas",
+    edit: "Editar",
+    add_manual: "Entrada manual",
+    add_from_list: "Selecionar da lista",
+    concurrency_limit: "Limites de concorrência",
     advanced_settings: "Configurações avançadas",
-    input: "Entrada",
-    fetch: "Buscar",
     test: "Testar",
+    test_model: "Testar modelo",
   },
   dialog: {
     selector: {
       search_placeholder: "Filtrar …",
       empty: "Sem dados válidos …",
+      added: "Adicionado",
     },
   },
   confirm: {
     logout: { description: "Confirma a saída da conta …?" },
     delete: {
+      description: "Confirma a exclusão do provedor …?",
+    },
+    delete_model: {
       description: "Confirma a exclusão do modelo …?",
     },
     reset: {
-      description: "Confirma a redefinição do modelo …?",
+      description: "Confirma a redefinição do provedor …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "Configure primeiro a chave de API deste provedor de pesquisa.",
     protocol_changed_check_api_url:
       "Protocolo alterado. Verifique se a URL da API precisa ser atualizada …",
-    delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
+    delete_last_provider: "Mantenha pelo menos um provedor …",
+    delete_last_model: "Mantenha pelo menos um modelo …",
     agent_limits_adjusted: "Configurações inválidas foram ajustadas para valores válidos …",
-    api_key_invalid: "Insira uma chave de API em uma única linha.",
-    model_id_required: "Insira um ID de modelo.",
-    integer_range_invalid: "Insira um número inteiro entre {MIN} e {MAX}.",
-    decimal_range_invalid: "Insira um número entre {MIN} e {MAX}.",
+    api_url_required: "Insira uma URL da API",
+    api_key_invalid: "Insira uma chave de API em uma única linha",
+    model_id_required: "Insira um ID de modelo",
+    model_id_duplicated: "ID de modelo duplicado",
+    integer_range_invalid: "Insira um número inteiro entre {MIN} e {MAX}",
+    decimal_range_invalid: "Insira um número entre {MIN} e {MAX}",
     json_format_error: "Erro no formato JSON. Insira um objeto JSON válido …",
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
@@ -67,7 +78,11 @@ export const pt_br_model_page = {
     docs: { title: "Documentação oficial" },
     protocol: {
       title: "Protocolo da API",
-      description: "Protocolo de requisição usado nesta configuração de modelo",
+      description: "Protocolo de requisição usado por este provedor",
+    },
+    models: {
+      title: "Modelos",
+      auto: "Auto",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -81,22 +96,23 @@ export const pt_br_model_page = {
       default: "Manter padrão",
     },
     context_window: {
-      title: "Janela de contexto",
-      description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
+      title: "Janela de contexto do modelo",
+      description:
+        "Atributo do modelo; use com cautela, valores inválidos podem causar erros, em tokens, 0 = Automático",
     },
     max_output_tokens: {
-      title: "Comprimento máximo de saída",
-      description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
+      title: "Comprimento máximo de saída do modelo",
+      description:
+        "Atributo do modelo; use com cautela, valores inválidos podem causar erros, em tokens, 0 = Automático",
     },
     name: {
       title: "Nome de exibição",
-      description: "Identifica esta configuração de modelo no aplicativo",
+      description: "Usado para identificação no aplicativo",
       placeholder: "Digite um nome de exibição …",
     },
     api_url: {
       title: "URL da API",
-      description:
-        "Verifique a URL abaixo com atenção para evitar erros, como a falta ou excesso de /v1",
+      description: "URL de requisição {URL}",
       placeholder: "Digite a URL da API …",
     },
     api_key: {
@@ -106,7 +122,7 @@ export const pt_br_model_page = {
     },
     model_id: {
       title: "Identificador do modelo",
-      description: "Identificador do modelo atual: {MODEL}",
+      description: "Identificador de modelo remoto enviado ao provedor",
       placeholder: "Digite o identificador do modelo …",
     },
     thinking: {
@@ -115,20 +131,21 @@ export const pt_br_model_page = {
         "Configura o comportamento de raciocínio do modelo, afetando o tempo e consumo de tokens",
     },
     input_token_limit: {
-      title: "Limite de tokens de entrada",
-      description: "Número máximo de tokens permitidos para a entrada de cada tarefa",
+      title: "Tamanho do bloco de tradução em lote",
+      description: "Controla o tamanho do texto original enviado em cada tarefa, em tokens",
     },
     output_token_limit: {
-      title: "Limite de tokens de saída",
-      description: "Número máximo de tokens permitidos para a saída de cada tarefa, 0 = Automático",
+      title: "Limite de saída de requisições em lote",
+      description:
+        "Impede que saídas infinitas travem filas de requisições e tradução em lote, em tokens, 0 = Automático",
     },
     rpm_limit: {
       title: "Limite de requisições por minuto (RPM)",
-      description: "Limita quantas requisições este modelo pode enviar por minuto, 0 = Automático",
+      description: "Limita requisições por minuto deste modelo, 0 = Automático",
     },
     concurrency_limit: {
       title: "Limite de tarefas simultâneas",
-      description: "Limita quantas tarefas este modelo pode executar em paralelo, 0 = Automático",
+      description: "Limita tarefas simultâneas deste modelo, 0 = Automático",
     },
     top_p: {
       title: "top_p",

@@ -19,10 +19,12 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
+    antigravity_risk_notice:
+      "Die App ruft die lokale Antigravity CLI direkt über das ACP-Protokoll auf …\nDie Umsetzung folgt vollständig den Google-Nutzungsbedingungen, ohne Reverse Engineering oder Injection …\nAngesichts möglicher Fehlalarme kann LinguaGacha jedoch keine absolute Sicherheit garantieren …\nWenn du Bedenken hast, lass es weg. Wenn du es nutzt, mach dir keinen Kopf …!",
     group: {
-      search: "Meine Suche",
-      llm_preset: "Voreingestellte Modelle",
-      llm_user: "Meine Modelle",
+      search: "Suchanbieter",
+      llm_preset: "Voreingestellte Anbieter",
+      llm_user: "Meine Anbieter",
     },
     usage: {
       agent_search: "Suchmodell",
@@ -35,7 +37,7 @@ export const de_de_app = {
       agent_batch_translation_description:
         "Modell für Stapelübersetzungen. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
       agent_media_description:
-        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\n<emphasis>Nur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.</emphasis>",
+        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\nNur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.",
       follow: "Hauptmodell folgen",
     },
     selection: {
@@ -83,7 +85,7 @@ export const de_de_app = {
     select_folder: "Ordner auswählen",
   },
   feedback: {
-    name_required: "Gib einen Namen ein.",
+    name_required: "Gib einen Namen ein",
     invalid_file_name: "Der Dateiname enthält unzulässige Zeichen …",
     activate_link: "Der Link konnte nicht verarbeitet werden …",
     load_failed: "Laden fehlgeschlagen …",
@@ -348,7 +350,6 @@ export const de_de_app = {
     provider: "Anbieter",
     api_type: "API-Typ",
     api_url: "API-URL",
-    model_name: "Modellname",
     model_id: "Modell-ID",
     test_instruction: "Testanweisungen:",
     request_messages: "Aufgabenanweisungen:",

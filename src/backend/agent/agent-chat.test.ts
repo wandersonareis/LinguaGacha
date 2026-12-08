@@ -52,10 +52,6 @@ async function create_chat(
     storage: options.storage ?? new MemoryStorage(),
     cwd: process.cwd(),
     models,
-    seed: [
-      { role: "user", content: "种子输入" },
-      { role: "assistant", content: "种子回答" },
-    ],
     tools: options.tools ?? [],
     systemPrompt: options.systemPrompt ?? (() => "测试系统指令"),
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
@@ -374,28 +370,9 @@ it("工具执行结束后等待 SDK 提交，日志不能提前结算", async ()
   }
 });
 
-it("种子进入模型历史，公开时间线从真实输入开始", async () => {
-  const { chat, provider } = await create_chat();
-  const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
-  provider.setResponses([respond]);
-  await talk(chat, "正文");
-  const messages = respond.mock.calls[0]![0].messages.filter(
-    (message) => message.role !== "system",
-  );
-  expect(messages).toMatchObject([
-    { role: "user", content: "种子输入" },
-    { role: "assistant", content: [{ type: "text", text: "种子回答" }] },
-    { role: "user", content: [{ type: "text", text: "正文" }] },
-  ]);
-  expect(chat.entries).toMatchObject([
-    { kind: "user_message", text: "正文" },
-    { kind: "assistant_message", parts: [{ kind: "text", text: "完成" }] },
-  ]);
-});
-
 it("排队输入与历史一并提交，受理失败时保留占用的草稿", async () => {
   const { chat, provider } = await create_chat();
-  const message = { text: "排队输入", attachments: [] };
+  const message = { text: "排队输入" };
   const queued = await chat.change_queue((queue) => queue.begin_send(queue.enqueue(message).id));
   const before = chat.queue.read_snapshot(false);
   const execution = chat.begin_execution({ owner: "agent" });
@@ -525,7 +502,6 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
     readBatch: (callback) => store.read_batch(callback),
     cwd: process.cwd(),
     models,
-    seed: [],
     tools,
     systemPrompt: () => "",
     workspacePrompt: "",
@@ -547,12 +523,7 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
 async function talk(chat: AgentChat, text: string) {
   const execution = chat.begin_execution({ owner: "agent" });
   execution.phase = "running";
-  const input = await chat.submit(
-    { text, attachments: [] },
-    { text, images: [] },
-    execution,
-    "round",
-  );
+  const input = await chat.submit({ text }, { text, images: [] }, execution, "round");
   await chat.run(input, execution);
   await chat.finish_round(
     execution,
@@ -574,7 +545,7 @@ it("既有身份重开恢复历史，无模型时可修订助手，后续请求�
   await talk(first.chat, "问题");
   const assistant = first.chat.entries.find((entry) => entry.kind === "assistant_message")!;
   await first.chat.revise_assistant(assistant, "修订回答");
-  await first.chat.change_queue((queue) => queue.enqueue({ text: "待发送", attachments: [] }));
+  await first.chat.change_queue((queue) => queue.enqueue({ text: "待发送" }));
   const expected = structuredClone(first.chat.entries);
   const usage = structuredClone(first.chat.usage);
   await first.close();
@@ -793,7 +764,25 @@ it("遗留工具任务只执行 SDK 取消收尾，恢复后保留公开工具�
     init: async (tx, id) => {
       const state = await tx.doc(AgentChatDoc, "session1", null);
       state.activeConversationId = id;
-      state.seeded = true;
+      state.queue = {
+        paused: true,
+        items: [
+          {
+            id: "attachment-only",
+            text: "",
+            attachments: [{ kind: "file" }],
+            status: "queued",
+            createdAt: 1,
+          },
+          {
+            id: "with-text",
+            text: "仍可发送",
+            attachments: [{ kind: "file" }],
+            status: "queued",
+            createdAt: 2,
+          },
+        ],
+      };
       state.commands.unsubmitted = {
         kind: "send",
         request: {},
@@ -802,7 +791,7 @@ it("遗留工具任务只执行 SDK 取消收尾，恢复后保留公开工具�
       const start = await tx.appendEntry(id, { kind: "test.start" });
       state.inputs.request = {
         roundId: "round",
-        message: { text: "执行工具", attachments: [] },
+        message: { text: "执行工具" },
         delivery: "round",
       };
       state.rounds.round = {
@@ -826,6 +815,11 @@ it("遗留工具任务只执行 SDK 取消收尾，恢复后保留公开工具�
     false,
   );
   expect(restored.chat.state.commands.unsubmitted?.status).toBe("cancelled");
+  expect(restored.chat.queue.read_snapshot(true)).toEqual({
+    paused: true,
+    canSendNow: true,
+    items: [{ id: "with-text", text: "仍可发送", status: "queued", createdAt: 2 }],
+  });
   expect(restored.provider.state.callCount).toBe(0);
   expect(restored.chat.entries).toContainEqual(
     expect.objectContaining({ kind: "tool_call", status: "stopped", output: expect.any(Array) }),
@@ -867,7 +861,7 @@ it("完整轮次分叉保留前缀，清空后续意图并拒绝旧分支目标"
   await chat.change((state) => {
     state.doing = "旧任务";
   });
-  await chat.change_queue((queue) => queue.enqueue({ text: "旧队列", attachments: [] }));
+  await chat.change_queue((queue) => queue.enqueue({ text: "旧队列" }));
   await chat.fork_round(prefix[0]!.id);
   expect(chat.entries).toEqual(prefix);
   expect(chat.state.doing).toBeNull();
@@ -898,7 +892,7 @@ it("压缩后修订早期输入在受理时切换历史与旧意图，并采用�
     };
     state.doing = "旧任务";
   });
-  await chat.change_queue((queue) => queue.enqueue({ text: "旧队列", attachments: [] }));
+  await chat.change_queue((queue) => queue.enqueue({ text: "旧队列" }));
   const replacement = fauxProvider({
     models: [{ id: "replacement", reasoning: true, contextWindow: 256_000 }],
   });
@@ -912,7 +906,7 @@ it("压缩后修订早期输入在受理时切换历史与旧意图，并采用�
   const execution = chat.begin_execution({ owner: "agent" }, "revision");
   execution.phase = "running";
   const accepted = await chat.submit(
-    { text: "新问", attachments: [] },
+    { text: "新问" },
     { text: "新问", images: [] },
     execution,
     "round",
@@ -958,7 +952,7 @@ it.each(["rollback", "accepted"] as const)(
       };
       state.doing = "旧任务";
     });
-    await first.chat.change_queue((queue) => queue.enqueue({ text: "旧队列", attachments: [] }));
+    await first.chat.change_queue((queue) => queue.enqueue({ text: "旧队列" }));
     const conversation = await first.chat.fork_user_revision(
       original[0]!,
       first.provider.getModel(),
@@ -966,7 +960,7 @@ it.each(["rollback", "accepted"] as const)(
     );
     const execution = first.chat.begin_execution({ owner: "agent" }, "revision");
     const input = first.chat.submit(
-      { text: "新问", attachments: [] },
+      { text: "新问" },
       { text: "新问", images: [] },
       execution,
       "round",

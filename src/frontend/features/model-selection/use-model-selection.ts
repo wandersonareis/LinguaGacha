@@ -3,6 +3,10 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 
 import { normalize_model_selection, type LlmSelectionTarget } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
+import {
+  has_antigravity_in_selection,
+  sync_antigravity_slot_selected,
+} from "@frontend/app/state/model-auth-store";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -20,6 +24,7 @@ export type ModelSelectionController = {
   select_model: (change: ModelSelectionChange) => Promise<void>;
 };
 
+// 首次选模快照返回前的空占位状态。
 const EMPTY_SNAPSHOT: ModelSelectionSnapshot = {
   model_selection: normalize_model_selection({}),
   models: [],
@@ -41,6 +46,7 @@ export function useModelSelection(): ModelSelectionController {
     push_error_toast(t("app.feedback.load_failed"), error),
   );
 
+  // 运行态空闲切换或目录修订更新时刷新快照；先等待在途写入结束，并用 read_id 屏蔽迟到回包。
   useEffect(() => {
     const id = ++read_id.current;
     async function refresh() {
@@ -48,7 +54,12 @@ export function useModelSelection(): ModelSelectionController {
       if (id !== read_id.current) return;
       try {
         const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
-        if (id === read_id.current) set_snapshot(next);
+        if (id === read_id.current) {
+          sync_antigravity_slot_selected(
+            has_antigravity_in_selection(next.model_selection, next.models),
+          );
+          set_snapshot(next);
+        }
       } catch (error) {
         if (id === read_id.current) report_load_error(error);
       } finally {
@@ -61,21 +72,28 @@ export function useModelSelection(): ModelSelectionController {
     };
   }, [runtime_idle, catalog_revision]);
 
+  /** 提交模型或思考等级变更；在途互斥锁防止同帧重复提交，并递增 read_id 废止更早查询。 */
   const select_model = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
       if (saving.current) return;
       const level = "thinking_level" in change ? change.thinking_level : undefined;
-      const model = snapshot.models.find((item) => item.id === change.model_id);
+      const model = snapshot.models.find((item) => item.id === change.entry_id);
+      // 目标选择与思考等级均未变化时跳过无意义写盘。
       if (
-        snapshot.model_selection[change.target] === change.model_id &&
+        snapshot.model_selection[change.target] === change.entry_id &&
         (level === undefined || model?.thinking_level === level)
       )
         return;
 
-      ++read_id.current;
+      ++read_id.current; // 阻止较早发起的刷新请求在写入后回写旧快照。
       set_updating(true);
       saving.current = api_fetch<ModelSelectionSnapshot>("/api/models/select", change)
-        .then(set_snapshot)
+        .then((next) => {
+          sync_antigravity_slot_selected(
+            has_antigravity_in_selection(next.model_selection, next.models),
+          );
+          set_snapshot(next);
+        })
         .catch((error: unknown) => {
           push_error_toast(t("app.feedback.save_failed"), error);
         });

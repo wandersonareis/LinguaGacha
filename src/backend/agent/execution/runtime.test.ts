@@ -19,15 +19,10 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-execution-deadline-"));
   const bin = path.join(root.path, "bin");
   await mkdir(bin, { recursive: true });
-  await writeFile(
-    path.join(bin, process.platform === "win32" ? "aria2c.exe" : "aria2c"),
-    "fixture",
-  );
   const workspace = path.join(root.path, "workspace");
   const execution = new AgentExecutionRuntime({
     binDirectory: bin,
     agentRuntimeDirectory: path.join(root.path, "runtime"),
-    agentNodeSeedDirectory: path.join(root.path, "seed"),
     agentNpmCliDirectory: path.join(root.path, "npm"),
     fontsDirectory: path.join(root.path, "fonts"),
     executablePath: process.execPath,

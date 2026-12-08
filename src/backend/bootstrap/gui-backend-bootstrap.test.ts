@@ -5,7 +5,6 @@ import { read_json_record } from "../../domain/json";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
-import { normalize_model_config } from "../../domain/model";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -959,26 +958,31 @@ describe("GuiBackendBootstrap 集成", () => {
     const bootstrap = new GuiBackendBootstrap(create_options(app_root));
     try {
       const started = await bootstrap.start();
+      const provider_id = "shutdown-provider";
       const model_id = "shutdown-fixture";
       started.backendServices.app.settings.save_setting({
-        models: [
-          normalize_model_config(
-            {
-              id: model_id,
-              protocol: "openai-completions",
-              api_url: "https://example.test/v1",
-              api_key: "test-key",
-              model_id: "test-model",
-            },
-            model_id,
-          ),
+        providers: [
+          {
+            id: provider_id,
+            provider: "custom",
+            name: "Shutdown Test",
+            protocol: "openai-completions",
+            api_url: "https://example.test/v1",
+            api_key: "test-key",
+            models: [
+              {
+                id: model_id,
+                model_id: "test-model",
+              },
+            ],
+          },
         ],
       });
       const pending = Promise.allSettled([
-        fetch(`${started.apiBaseUrl}/api/models/test`, {
+        fetch(`${started.apiBaseUrl}/api/models/entries/test`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model_id }),
+          body: JSON.stringify({ provider_id, id: model_id }),
         }),
       ]);
       await ready;
@@ -1187,7 +1191,6 @@ function create_options(app_root: string) {
     paths.get_agent_system_prompt_path(),
     "Test system prompt.\n{{agent_personality}}",
   );
-  fs.writeFileSync(paths.get_agent_chat_seed_path(), "[]");
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   return {
     appRoot: app_root,
@@ -1198,7 +1201,6 @@ function create_options(app_root: string) {
       fontsDirectory: path.join(app_root, "fonts"),
       binDirectory: path.join(app_root, "bin"),
       backendParsersDirectory: path.join(app_root, "backend-parsers"),
-      agentNodeSeedDirectory: path.join(app_root, "agent-node-seed"),
       agentNpmCliDirectory: path.join(app_root, "agent-npm-cli"),
       agentRuntimeDirectory: path.join(app_root, "agent-runtime"),
     },

@@ -18,10 +18,12 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
+    antigravity_risk_notice:
+      "O aplicativo chama diretamente a Antigravity CLI local pelo protocolo ACP …\nImplementado em plena conformidade com os Termos de Serviço do Google, sem engenharia reversa ou injeção …\nNo entanto, considerando possíveis falsos positivos, o LinguaGacha não pode garantir que isso seja totalmente seguro …\nSe estiver com receio, não use. Se for usar, fique tranquilo …!",
     group: {
-      search: "Minha pesquisa",
-      llm_preset: "Modelos predefinidos",
-      llm_user: "Meus modelos",
+      search: "Provedores de pesquisa",
+      llm_preset: "Provedores predefinidos",
+      llm_user: "Meus provedores",
     },
     usage: {
       agent_search: "Modelo de pesquisa",
@@ -34,7 +36,7 @@ export const pt_br_app = {
       agent_batch_translation_description:
         "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
       agent_media_description:
-        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Poucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.</emphasis>",
+        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\nPoucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.",
       follow: "Seguir modelo principal",
     },
     selection: {
@@ -82,7 +84,7 @@ export const pt_br_app = {
     select_folder: "Selecionar pasta",
   },
   feedback: {
-    name_required: "Insira um nome.",
+    name_required: "Insira um nome",
     invalid_file_name: "O nome do arquivo contém caracteres inválidos …",
     activate_link: "Falha ao processar o link …",
     load_failed: "Falha ao carregar …",
@@ -337,7 +339,6 @@ export const pt_br_app = {
     provider: "Provedor",
     api_type: "Tipo de API",
     api_url: "URL da API",
-    model_name: "Nome do modelo",
     model_id: "ID do modelo",
     test_instruction: "Instruções do teste:",
     request_messages: "Instruções da tarefa:",

@@ -16,7 +16,9 @@ export const zh_cn_app = {
   },
   model: {
     catalog_updated: "模型数据库已更新",
-    group: { search: "我的搜索", llm_preset: "预设模型", llm_user: "我的模型" },
+    antigravity_risk_notice:
+      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n完全遵循 Google ToS 实现，没有任何的逆向或者注入行为 …\n但是考虑到误判等情况，LinguaGacha 无法保证这一定是安全的 …\n怕别用，用别怕 …!",
+    group: { search: "搜索供应商", llm_preset: "预设供应商", llm_user: "我的供应商" },
     usage: {
       agent_search: "搜索模型",
       agent_search_description: "搜索网络信息时使用的模型，由主控模型判断使用时机",
@@ -26,7 +28,7 @@ export const zh_cn_app = {
       agent_description: "任务流程的主控模型",
       agent_batch_translation_description: "批量翻译时使用的模型，由主控模型判断使用时机",
       agent_media_description:
-        "音视频识别时使用的模型，由主控模型判断使用时机\n<emphasis>请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite</emphasis>",
+        "音视频识别时使用的模型，由主控模型判断使用时机\n请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite",
       follow: "跟随主控模型",
     },
     selection: {
@@ -73,7 +75,7 @@ export const zh_cn_app = {
     select_folder: "选择文件夹",
   },
   feedback: {
-    name_required: "名称不能为空。",
+    name_required: "名称不能为空",
     invalid_file_name: "文件名中包含非法的字符 …",
     activate_link: "处理链接失败 …",
     load_failed: "加载失败 …",
@@ -319,7 +321,6 @@ export const zh_cn_app = {
     provider: "供应商",
     api_type: "接口类型",
     api_url: "接口地址",
-    model_name: "模型名称",
     model_id: "模型标识",
     test_instruction: "测试指令：",
     request_messages: "任务指令：",

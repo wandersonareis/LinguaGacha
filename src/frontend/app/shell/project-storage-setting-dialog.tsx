@@ -17,7 +17,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@frontend/shadcn/select";
+} from "@frontend/widgets/select";
 import "@frontend/app/shell/project-storage-dialog.css";
 
 type StorageMode = "inherit" | TranslationSaveMode;

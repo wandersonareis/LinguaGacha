@@ -11,7 +11,7 @@ import type { JSX, ReactNode } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { AgentInputQueueSnapshot, AgentQueuedInput } from "@shared/agent";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 
 type AgentInputQueueProps = {
   queue: AgentInputQueueSnapshot;
@@ -97,8 +97,6 @@ function AgentInputQueueItem(props: {
       </li>
     );
   }
-  const attachment_count = props.item.attachments.length;
-  const preview = props.item.text || t("agent_page.queue.no_message_text");
   return (
     <li ref={sortable.ref} className="agent-input-queue__item">
       <Tooltip disabled={sortable.isDragSource}>
@@ -123,12 +121,7 @@ function AgentInputQueueItem(props: {
           <p>{drag_label}</p>
         </TooltipContent>
       </Tooltip>
-      <span className="agent-input-queue__preview">{preview}</span>
-      {attachment_count > 0 ? (
-        <span className="agent-input-queue__attachments">
-          {t("agent_page.queue.attachments", { count: attachment_count.toString() })}
-        </span>
-      ) : null}
+      <span className="agent-input-queue__preview">{props.item.text}</span>
       <div className="agent-input-queue__actions">
         <QueueIconAction
           label={t(sending ? "agent_page.queue.sending" : "agent_page.queue.send_now")}

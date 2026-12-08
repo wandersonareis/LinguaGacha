@@ -5,7 +5,6 @@ export const en_us_agent_page = {
     save_as: "Save as",
   },
   link: {
-    open: "Open link",
     copy: "Copy link",
     copy_selection: "Copy selected text",
     jump_to_anchor: "Jump to anchor",
@@ -82,9 +81,7 @@ export const en_us_agent_page = {
     no_matches: "No matching items …",
   },
   annotation: {
-    title: "Annotation",
     add: "Add annotation",
-    edit: "Edit annotation",
     selected_text: "Text",
     user_comment: "Annotation",
     comment_placeholder: "Comment on the selected text …",
@@ -164,8 +161,6 @@ export const en_us_agent_page = {
     queue: "Editing queued message",
   },
   queue: {
-    no_message_text: "No message text",
-    attachments: "{count} attachments",
     send_now: "Send now",
     sending: "Sending",
     delete: "Delete message",
@@ -189,12 +184,13 @@ export const en_us_agent_page = {
     output: "Output",
   },
   round: {
+    no_message_text: "No message text",
     running: "Processing for {duration}",
     success: "Completed · {duration}",
     error: "Failed · {duration}",
     stopped: "Stopped · {duration}",
   },
-  upload: { uploading: "Uploading", failed: "Upload failed" },
+  upload: { failed: "Upload failed", image_limit: "A message can include up to {count} images" },
   file_saved: "File saved",
   error: {
     invalid_file_path: "Invalid file path …",
@@ -219,5 +215,37 @@ export const en_us_agent_page = {
       "Your little star ✨ means a lot to LinguaGacha …!\nIf it felt handy, please light up a Star on the GitHub project page …!",
     never_remind: "Don't remind again",
     open_github: "Go to GitHub",
+  },
+  mascot: {
+    celebrate: {
+      a: "Mission accomplished!",
+      b: "All done, Aibō~",
+      c: "Hmph, piece of cake!",
+      d: "You can always count on me!",
+    },
+    happy: {
+      a: "Mmm… one more pat is fine",
+      b: "What is it, Aibō~",
+      c: "Hehe~",
+    },
+    pout: {
+      a: "Hey, stop poking me!",
+      b: "I-I'm not blushing!",
+      c: "Poke me again and I'll ignore you, hmph!",
+    },
+    dizzy: {
+      a: "Ugh… everything's spinning…",
+      b: "Aibō, that was way too high!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 Set up a search model so I can look things up online for you~",
+        b: "💡 Give me a search model and I'll nail character names and lore way more accurately!",
+      },
+      media_model: {
+        a: "💡 Set Gemini or similar as the media model for even better audio & video results~",
+        b: "💡 Set the media model to Gemini and I'll recognize audio & video way more accurately!",
+      },
+    },
   },
 } as const;

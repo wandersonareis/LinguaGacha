@@ -17,7 +17,9 @@ export const ko_kr_app = {
   },
   model: {
     catalog_updated: "모델 데이터베이스가 업데이트되었습니다",
-    group: { search: "내 검색", llm_preset: "기본 모델", llm_user: "내 모델" },
+    antigravity_risk_notice:
+      "앱은 ACP 프로토콜을 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nGoogle 서비스 약관을 완전히 준수하여 구현되었으며 리버스 엔지니어링이나 인젝션은 전혀 없습니다 …\n다만 오탐 등의 가능성을 고려하면 LinguaGacha가 반드시 안전하다고 보장할 수는 없습니다 …\n걱정되면 쓰지 마세요. 쓰기로 했다면 걱정 마세요 …!",
+    group: { search: "검색 공급자", llm_preset: "프리셋 공급자", llm_user: "내 공급자" },
     usage: {
       agent_search: "검색 모델",
       agent_search_description:
@@ -29,7 +31,7 @@ export const ko_kr_app = {
       agent_batch_translation_description:
         "일괄 번역에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.",
       agent_media_description:
-        "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n<emphasis>대부분의 모델은 오디오 및 비디오 입력을 지원하지 않으므로 gemini와 doubao-seed-lite를 권장합니다.</emphasis>",
+        "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n대부분의 모델은 오디오 및 비디오 입력을 지원하지 않으므로 gemini와 doubao-seed-lite를 권장합니다.",
       follow: "주 모델 따르기",
     },
     selection: {
@@ -76,7 +78,7 @@ export const ko_kr_app = {
     select_folder: "폴더 선택",
   },
   feedback: {
-    name_required: "이름을 입력하세요.",
+    name_required: "이름을 입력하세요",
     invalid_file_name: "파일 이름에 사용할 수 없는 문자가 포함되어 있습니다 …",
     activate_link: "링크를 처리하지 못했습니다 …",
     load_failed: "불러오기 실패 …",
@@ -326,7 +328,6 @@ export const ko_kr_app = {
     provider: "공급자",
     api_type: "API 유형",
     api_url: "API 주소",
-    model_name: "모델 이름",
     model_id: "모델 ID",
     test_instruction: "테스트 지침:",
     request_messages: "작업 지침:",

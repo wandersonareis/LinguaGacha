@@ -65,7 +65,6 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
             project_path: projectId + ".lg",
             revision: current_task_revision,
           },
-          agent_snapshot: { ...agent_snapshot, chatId: projectId + "-chat" },
           project: {
             projectId,
             path: projectId + ".lg",
@@ -151,7 +150,7 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
     expect(task.revision).toBe(1);
     await act(async () => stream.onopen());
     expect(agent.get_chat_id()).toBe("second-recovered");
-    expect(desktop.api_get).toHaveBeenCalledWith("/api/agent/snapshot?revision=1&projectId=second");
+    expect(desktop.api_get).toHaveBeenCalledWith("/api/agent/snapshot?projectId=second");
 
     const change = {
       projectId: "second",
@@ -299,22 +298,9 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
     expect(auth_instance).toBe("startup-check");
     const [first, second] = state.open_projects;
     const draft = second!.agentChat.get_input().draft;
-    const file = {
-      kind: "file" as const,
-      uploadId: "completed",
-      name: "proof.txt",
-      path: "uploads/proof.txt",
-      size: 5,
-      imageMimeType: null,
-    };
+    const text = '草稿 @upload_file("uploads/proof.txt")';
     second!.select_route("files");
-    draft.write({
-      text: "草稿",
-      attachments: [
-        file,
-        { kind: "upload", id: "pending", name: "in-progress.txt", size: 3, status: "uploading" },
-      ],
-    });
+    draft.write(text);
 
     let rename!: Promise<void>;
     let refresh!: ReturnType<typeof state.refresh_projects>;
@@ -346,10 +332,7 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
     expect(state.active_project).toBe(first);
     const renamed = state.open_projects[1]!;
     expect(renamed.get_active_route()).toBe("files");
-    expect(renamed.agentChat.get_input().draft.read()).toEqual({
-      text: "草稿",
-      attachments: [file],
-    });
+    expect(renamed.agentChat.get_input().draft.read()).toEqual({ text, pending_uploads: 0 });
     expect(second!.agentChat.get_controls().transport).toBe("disconnected");
     expect(state.settings_snapshot.recent_projects[0]?.path).toBe("second-renamed.lg");
 

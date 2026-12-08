@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 700,
   "group": "llm_user",
+  "auth": "key",
   "protocol": "mistral-conversations",
   "urls": {
     "mistral-conversations": "https://api.mistral.ai"

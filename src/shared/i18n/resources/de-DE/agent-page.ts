@@ -5,7 +5,6 @@ export const de_de_agent_page = {
     save_as: "Speichern unter",
   },
   link: {
-    open: "Link öffnen",
     copy: "Link kopieren",
     copy_selection: "Ausgewählten Text kopieren",
     jump_to_anchor: "Zum Anker springen",
@@ -84,9 +83,7 @@ export const de_de_agent_page = {
     no_matches: "Keine passenden Einträge …",
   },
   annotation: {
-    title: "Anmerkung",
     add: "Anmerkung hinzufügen",
-    edit: "Anmerkung bearbeiten",
     selected_text: "Text",
     user_comment: "Anmerkung",
     comment_placeholder: "Ausgewählten Text kommentieren …",
@@ -166,8 +163,6 @@ export const de_de_agent_page = {
     queue: "Vorgemerkte Nachricht wird bearbeitet",
   },
   queue: {
-    no_message_text: "Kein Nachrichtentext",
-    attachments: "{count} Anhänge",
     send_now: "Jetzt senden",
     sending: "Wird gesendet",
     delete: "Nachricht löschen",
@@ -191,14 +186,15 @@ export const de_de_agent_page = {
     output: "Ausgabe",
   },
   round: {
+    no_message_text: "Kein Nachrichtentext",
     running: "Wird seit {duration} verarbeitet",
     success: "Abgeschlossen · {duration}",
     error: "Fehlgeschlagen · {duration}",
     stopped: "Gestoppt · {duration}",
   },
   upload: {
-    uploading: "Wird hochgeladen",
     failed: "Upload fehlgeschlagen",
+    image_limit: "Pro Nachricht können bis zu {count} Bilder gesendet werden",
   },
   file_saved: "Datei gespeichert",
   error: {
@@ -225,5 +221,37 @@ export const de_de_agent_page = {
       "Dein kleiner Stern ✨ bedeutet LinguaGacha sehr viel …!\nWenn es hilfreich war, gib dem Projekt doch einen Star auf GitHub …!",
     never_remind: "Nicht mehr erinnern",
     open_github: "Zu GitHub",
+  },
+  mascot: {
+    celebrate: {
+      a: "Geschafft!",
+      b: "Alles fertig, Aibō~",
+      c: "Hmpf, ein Kinderspiel!",
+      d: "Auf mich ist eben Verlass!",
+    },
+    happy: {
+      a: "Mmm… noch einmal streicheln ist okay",
+      b: "Was ist denn, Aibō~",
+      c: "Hehe~",
+    },
+    pout: {
+      a: "Hey, hör auf zu pieksen!",
+      b: "I-ich werde gar nicht rot!",
+      c: "Noch einmal und ich schmolle, hmpf!",
+    },
+    dizzy: {
+      a: "Uff… mir ist ganz schwindelig…",
+      b: "Aibō, das war viel zu hoch!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 Mit einem Suchmodell kann ich online nachschlagen und dir noch besser helfen~",
+        b: "💡 Wenn du mir ein Suchmodell gibst, treffe ich Namen und Hintergründe noch genauer!",
+      },
+      media_model: {
+        a: "💡 Leg Gemini o. Ä. als Medienmodell fest, dann werden Audio und Video noch besser~",
+        b: "💡 Wenn du das Medienmodell auf Gemini stellst, erkenne ich Audio und Video noch genauer!",
+      },
+    },
   },
 } as const;

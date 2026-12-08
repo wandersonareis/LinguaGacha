@@ -194,8 +194,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 样式资产遵循单一事实源与分层消费：
 
 - 全局 token 与明暗主题唯一定义于 [`src/frontend/index.css`](src/frontend/index.css)。
-- 基础控件原语由 [`src/frontend/shadcn/`](src/frontend/shadcn/) 承接。
-- 产品入口与可复用生产组件由 [`src/frontend/widgets/`](src/frontend/widgets/) 承接（例如业务按钮统一经 `AppButton` 入口）。
+- 基础控件与可复用生产组件统一由 [`src/frontend/widgets/`](src/frontend/widgets/) 承接（例如全站按钮统一由 [`AppButton`](src/frontend/widgets/app-button.tsx) 提供）。
 - [`src/frontend/app/shell/`](src/frontend/app/shell/)、`src/frontend/features/` 与 `src/frontend/pages/` 只消费全局 token，在各自所有权内组合布局与状态。
 
 **Key Characteristics:**
@@ -353,7 +352,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 | **独立浮层** | `6px` (`--radius-xl`) | 模态弹窗、批注与候选浮层、Tooltip 预览面板与用户消息气泡主角 |
 | **工作区壳层** | `8px` | 工作区容器左上角转角 |
 | **胶囊与圆形** | `999px` (`--ui-radius-pill`) | 信息胶囊、状态灯、圆形发送/跟随按钮、头像与滚动条滑块 |
-| **直角** | `0px` | 侧栏导航行、表格及导航的 `3px` 竖向选择轨 |
+| **直角** | `0px` | 侧栏导航行与全站 `3px` 竖向选择轨 |
 
 - **边界绘制**：所有分割线与轮廓默认 `1px`。卡片通过 `::after` 伪元素内嵌描边，防止内容裁切及 `hover` 变色引起布局抖动。
 - **单侧气泡**：对话流中仅用户输入使用 `6px / 6px / 4px / 6px` 紧凑气泡（右对齐、最大宽 `75%`）；助手回答保持无外框的开放文本流。
@@ -362,7 +361,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 **The Small Radius Rule.** 工作面基础控件统一使用 `4px` 语义圆角，且源码须消费 `--ui-radius-*` token 而非硬编码 `4px / 8px / 999px` 字面量。
 
-**The Selection Rail Rule.** 选择轨只标记当前项。默认使用暖橙，模型菜单沿用对应的用途色，让用户在子菜单中仍能辨认正在切换的用途。静态引用与提示框的左边线最多 `1px`。
+**The Selection Rail Rule.** 全站单选菜单与下拉选择器统一使用左侧 `3px` 直角选择轨标记当前项，不常驻底色、不加粗，不使用勾选图标。选择轨默认使用暖橙主题色；具有独立用途语义时（如模型槽位菜单及其各级子菜单），沿用对应用途色以保持层级辨识。静态引用与提示框的左边线最多 `1px`。
 
 **The One-Sided Bubble Rule.** 仅用户消息使用紧凑气泡；助手回答、思考与工具过程按结构化内容展开，禁止做成左右对称的社交聊天气泡。
 
@@ -370,16 +369,16 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Buttons & Inline Actions
 
-按钮手感紧凑、利落，业务代码统一通过 [`AppButton`](src/frontend/widgets/app-button.tsx) 消费，不直接导入底层 [`src/frontend/shadcn/button.tsx`](src/frontend/shadcn/button.tsx)。
+按钮手感紧凑、利落，全站统一由 [`AppButton`](src/frontend/widgets/app-button.tsx) 提供。
 
 | 变体 / 规格 | 表面与文字 | 关键细节 |
 |---|---|---|
 | `default` (Primary) | `primary` 底 + `primary-foreground` 文 | 仅用于主操作；悬停为 `primary` 90% 透明度 |
 | `secondary` | `secondary` 底 + `secondary-foreground` 文 | 悬停混入 5% 前景色 |
 | `outline` | 浅色 `background` + `border`；暗色 `input` 30% 底 | 悬停切至 `muted`（暗色 `input` 50% 底） |
-| `ghost` / `link` | 透明底；`link` 使用 `primary` 文 | `ghost` 悬停显现 `muted`；`link` 悬停下划线 |
+| `ghost` | 透明底 | 悬停显现 `muted` |
 | `destructive` | `failure` 10% 浅底 + `failure` 文 + `failure` 30% 边 | 暗色底面升至 20%，不做高饱和满铺警报按钮 |
-| 尺寸词表 | `xs` (`24px`)、`sm` (`28px`)、`default` (`32px`)、`lg` (`36px`)、`toolbar` (`36px`) | 默认 `13px` 字号、`10px` 水平内边距；`toolbar` 用 `12px` 字号与 `8px` 水平内边距 |
+| 尺寸词表 | `xs` (`24px`)、`sm` (`28px`)、`default` (`32px`)、`toolbar` (`36px`) | 默认 `13px` 字号、`10px` 水平内边距；`toolbar` 用 `12px` 字号与 `8px` 水平内边距 |
 
 - **交互反馈**：预留 `1px` 透明边框，`focus-visible` 切为 `ring` 边框；非弹出型按钮 `active` 轻微下压 `1px`。
 - **紧凑行内按钮** (`.inline-action-button`)：`24 × 24px` 仅图标入口，常态透明无边框，悬停或展开菜单时浮出 `0.5px` 细描边与 `8%` 前景自适应底色。
@@ -403,7 +402,8 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Inputs, Select & Segmented Controls
 
-- **单行输入与选择框**：`Input` 与 `SelectTrigger` 统一高 `32px`（紧凑 `sm` 为 `28px`）、`4px` 圆角、`--ui-font-size-13` 字号、`popover` 承载面、`1px` `input` 边框。`focus-visible` 边框切为 `ring`；只读与禁用态切为 `muted` 50% 浅底；无效态使用 `destructive` 边框与 5% 红底。
+- **单行输入与选择框**：`Input` 与 `SelectTrigger` 统一高 `32px`（紧凑 `sm` 为 `28px`）、`4px` 圆角、`--ui-font-size-13` 字号、`popover` 承载面、`1px` `input` 边框。`focus-visible` 边框切为 `ring`；只读与禁用态使用不透明沉降面（`--ui-control-disabled-surface`）与静音文字（`--ui-control-disabled-foreground`），保留实心 `1px` 边框而非整块降透明度；无效态使用 `destructive` 边框与 5% 红底。
+- **菜单与下拉选项**：`Select`、下拉菜单 (`AppDropdownMenu`) 与右键菜单 (`AppContextMenu`) 中的单选项左内边距为 `12px` 以承接选择轨，尾部仅在含子菜单箭头或快捷键时预留空间。
 - **局部分段标签** (`Tabs`)：容器高 `32px`、`muted` 底、`4px` 内边距；激活项高 `24px`、最小宽 `64px`、`popover` 面配极轻阴影。仅用于同一任务对象的局部视图切换（如工具输入与输出）。
 - **单选分段开关** (`SegmentedToggle`)：选项高 `28px`、最小宽 `64px`、共享外框仅首尾 `4px` 圆角，选中项使用 `primary` 暖橙填充与 `primary-foreground` 文字。
 

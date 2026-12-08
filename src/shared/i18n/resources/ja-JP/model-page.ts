@@ -1,17 +1,18 @@
 import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
+
 export const ja_jp_model_page = {
   antigravity: {
     configure: "クリックして設定",
     checking: "確認中 …",
     setup_instruction:
-      "Antigravity CLI をインストールしてログインし、アプリを再起動してください …\nアプリは ACP 経由でローカルの Antigravity CLI を直接呼び出します …\nこれは Google が公式に認めている使い方で、Google の利用規約に完全に準拠しています。心配なら使わず、使うなら心配せずに …!",
+      "まず Antigravity CLI をインストールしてログインしてください …\nその後 LinguaGacha を再起動して Antigravity プロバイダーを有効化してください …",
   },
   auth: {
     open_login_page: "ログインページを開く",
     copy_link: "リンクをコピー",
     copied: "コピーしました",
-    success: "クリックしてログイン …",
+    success: "ログインしました",
     login: "クリックしてログイン",
     logout: "ログアウト",
   },
@@ -23,40 +24,51 @@ export const ja_jp_model_page = {
   },
   action: {
     open_download_page: "ダウンロードページを開く",
-    reset: "モデルをリセット",
-    delete: "モデルを削除",
+    settings: "設定",
+    reset: "リセット",
+    delete: "削除",
+    delete_model: "モデルを削除",
     copy: "複製",
-    basic_settings: "基本設定",
+    edit: "編集",
+    add_manual: "手動入力",
+    add_from_list: "一覧から選択",
+    concurrency_limit: "並列制限",
     advanced_settings: "詳細設定",
-    input: "入力",
-    fetch: "取得",
     test: "テスト",
+    test_model: "モデルをテスト",
   },
   dialog: {
     selector: {
       search_placeholder: "絞り込み …",
       empty: "有効なデータがありません …",
+      added: "追加済み",
     },
   },
   confirm: {
     logout: { description: "ログアウトしますか …?" },
     delete: {
+      description: "プロバイダーを削除しますか …?",
+    },
+    delete_model: {
       description: "モデルを削除しますか …?",
     },
     reset: {
-      description: "モデルをリセットしますか …?",
+      description: "プロバイダーをリセットしますか …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "先にこの検索プロバイダーの API キーを設定してください。",
     protocol_changed_check_api_url:
       "プロトコルを切り替えました。API URL の変更が必要か確認してください …",
-    delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
+    delete_last_provider: "少なくとも 1 つのプロバイダーが必要です …",
+    delete_last_model: "少なくとも 1 つのモデルが必要です …",
     agent_limits_adjusted: "設定値が無効なため、利用できる値に自動調整しました …",
-    api_key_invalid: "API キーを 1 行で入力してください。",
-    model_id_required: "モデル ID を入力してください。",
-    integer_range_invalid: "{MIN} から {MAX} までの整数を入力してください。",
-    decimal_range_invalid: "{MIN} から {MAX} までの数値を入力してください。",
+    api_url_required: "API アドレスを入力してください",
+    api_key_invalid: "API キーを 1 行で入力してください",
+    model_id_required: "モデル ID を入力してください",
+    model_id_duplicated: "モデル ID が重複しています",
+    integer_range_invalid: "{MIN} から {MAX} までの整数を入力してください",
+    decimal_range_invalid: "{MIN} から {MAX} までの数値を入力してください",
     json_format_error: "JSON の形式が無効です。有効な JSON オブジェクトを入力してください …",
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
@@ -64,7 +76,11 @@ export const ja_jp_model_page = {
     docs: { title: "公式ドキュメント" },
     protocol: {
       title: "API プロトコル",
-      description: "このモデル設定で使用するリクエストプロトコル",
+      description: "このプロバイダーで使用するリクエストプロトコル",
+    },
+    models: {
+      title: "モデル一覧",
+      auto: "自動",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -77,21 +93,23 @@ export const ja_jp_model_page = {
       default: "既定のまま",
     },
     context_window: {
-      title: "コンテキストウィンドウ",
-      description: "AGENT タスクにのみ適用。0 = 自動",
+      title: "モデルのコンテキストウィンドウ",
+      description:
+        "モデル固有の属性です。誤設定はエラーになるため慎重に設定してください（単位：Token、0 = 自動）",
     },
     max_output_tokens: {
-      title: "最大出力長",
-      description: "AGENT タスクにのみ適用。0 = 自動",
+      title: "モデルの最大出力長",
+      description:
+        "モデル固有の属性です。誤設定はエラーになるため慎重に設定してください（単位：Token、0 = 自動）",
     },
     name: {
       title: "表示名",
-      description: "アプリ内でこのモデル設定を見分けるための名前です",
+      description: "アプリ内での識別に使用します",
       placeholder: "表示名を入力 …",
     },
     api_url: {
       title: "API アドレス",
-      description: "下の URL が正しいか、/v1 の不足や余分な追加などがないか、よく確認してください",
+      description: "実際のリクエスト {URL}",
       placeholder: "API アドレスを入力 …",
     },
     api_key: {
@@ -101,7 +119,7 @@ export const ja_jp_model_page = {
     },
     model_id: {
       title: "モデル ID",
-      description: "現在のモデル ID は {MODEL} です",
+      description: "プロバイダーへ送信するリモートモデル ID",
       placeholder: "モデル ID を入力 …",
     },
     thinking: {
@@ -109,20 +127,21 @@ export const ja_jp_model_page = {
       description: "モデルの思考動作を設定します。思考時間と消費量に影響します",
     },
     input_token_limit: {
-      title: "入力 Token 上限",
-      description: "各タスクの入力テキストの最大 Token 数",
+      title: "一括翻訳タスクのチャンクサイズ",
+      description: "各タスクで送信する原文の長さを制御します（単位：Token）",
     },
     output_token_limit: {
-      title: "出力 Token 上限",
-      description: "各タスクの出力テキストの最大 Token 数。0 = 自動",
+      title: "一括リクエストタスクの出力上限",
+      description:
+        "モデル劣化による無限出力での一括リクエスト・翻訳キュー詰まりを防ぎます（単位：Token、0 = 自動）",
     },
     rpm_limit: {
       title: "1 分あたりのリクエスト上限（RPM）",
-      description: "このモデルに対する 1 分あたりのリクエスト数を制限します。0 = 自動",
+      description: "1 分あたりのリクエスト数を制限します。0 = 自動",
     },
     concurrency_limit: {
       title: "同時タスク数の上限",
-      description: "このモデルで同時に実行するタスク数を制限します。0 = 自動",
+      description: "同時実行するタスク数を制限します。0 = 自動",
     },
     top_p: {
       title: "top_p",

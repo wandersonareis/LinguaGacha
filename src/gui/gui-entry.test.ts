@@ -279,7 +279,6 @@ describe("run_gui_entry", () => {
         fontsDirectory: path.join(process.cwd(), "public/fonts"),
         binDirectory: path.join(process.cwd(), "build/dev/resources/bin"),
         backendParsersDirectory: path.join(process.cwd(), "build/dev/resources/backend-parsers"),
-        agentNodeSeedDirectory: path.join(process.cwd(), "build/dev/resources/agent-node-seed"),
         agentNpmCliDirectory: path.join(process.cwd(), "build/dev/resources/agent-npm-cli"),
         agentRuntimeDirectory: path.join(process.cwd(), "build/dev/resources/agent-runtime"),
       },
@@ -290,12 +289,6 @@ describe("run_gui_entry", () => {
         updateRootDir: "E:/userdata/berserker",
         runtime: {
           fetch: expect.any(Function),
-          resolveProxy: expect.any(Function),
-          aria2ExecutablePath: path.join(
-            process.cwd(),
-            "build/dev/resources/bin",
-            process.platform === "win32" ? "aria2c.exe" : "aria2c",
-          ),
         },
       },
     ]);

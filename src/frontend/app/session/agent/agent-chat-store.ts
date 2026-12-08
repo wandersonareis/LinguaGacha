@@ -2,11 +2,7 @@ import { AgentTimelineStore } from "./agent-timeline-store";
 export type { AgentTimelineSlice } from "./agent-timeline-store";
 import { AppError } from "@shared/error";
 import { AgentInputDraft } from "./agent-input-draft";
-import {
-  agent_message_request,
-  AGENT_CHAT_EVENT_TOPIC,
-  normalize_agent_message_input,
-} from "@shared/agent";
+import { AGENT_CHAT_EVENT_TOPIC, normalize_agent_message_input } from "@shared/agent";
 import type {
   AgentCommandAck,
   AgentInputCommandKind,
@@ -724,9 +720,8 @@ export class AgentChatStore {
           this.input_history,
           message.text,
         );
-      if (
-        JSON.stringify(normalize_agent_message_input(this.draft.read())) === JSON.stringify(message)
-      ) {
+      const draft = this.draft.read();
+      if (draft.pending_uploads === 0 && draft.text.trim() === message.text) {
         this.draft.clear();
         this.input = this.create_input_state(this.input.revision + 1);
         this.emit("input");
@@ -769,7 +764,7 @@ export class AgentChatStore {
 
   /** 普通发送与建项交接共用受理入口和可重试的命令身份。 */
   private submit_message(message: AgentMessageInput): Promise<AgentCommandAck> {
-    return this.submit_input("send", "/api/agent/message", agent_message_request(message), message);
+    return this.submit_input("send", "/api/agent/message", message, message);
   }
 
   /** 规范替换内容，队列事实由后端事件更新。 */
@@ -782,7 +777,7 @@ export class AgentChatStore {
     await this.execute_command("queue_update", () =>
       this.api.post<AgentCommandAck>("/api/agent/queue/update", {
         id,
-        message: agent_message_request(normalized),
+        message: normalized,
       }),
     );
   };
@@ -832,7 +827,7 @@ export class AgentChatStore {
     await this.execute_command("revise", () =>
       this.submit_input("revise", "/api/agent/round/revise", {
         entryId: entry_id,
-        message: agent_message_request(normalized),
+        message: normalized,
       }),
     );
   };
@@ -856,7 +851,7 @@ export class AgentChatStore {
       this.submit_input(
         "continue",
         "/api/agent/continue",
-        normalized === undefined ? {} : { message: agent_message_request(normalized) },
+        normalized === undefined ? {} : { message: normalized },
         normalized ?? null,
       ),
     );

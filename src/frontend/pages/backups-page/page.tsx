@@ -19,8 +19,8 @@ import type {
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { Badge } from "@frontend/shadcn/badge";
-import { Spinner } from "@frontend/shadcn/spinner";
+import { Badge } from "@frontend/widgets/badge/badge";
+import { Spinner } from "@frontend/widgets/spinner";
 import "@frontend/pages/backups-page/backups-page.css";
 
 const REASON_KEYS = {

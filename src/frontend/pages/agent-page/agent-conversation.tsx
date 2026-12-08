@@ -14,13 +14,13 @@ import type { AgentApprovalMode } from "@domain/setting";
 import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
-import { resolve_raster_image_extension } from "@shared/image-formats";
 import {
   type JSX,
   type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -62,17 +62,18 @@ import { AppButton } from "@frontend/widgets/app-button";
 import { get_shortcut_aria_keys } from "@frontend/widgets/interactions/keyboard-shortcuts";
 import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 import { useActionShortcut } from "@frontend/widgets/interactions/use-action-shortcut";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import {
+  useAgentChatActions,
   useAgentControls,
   useAgentEntry,
   useAgentInput,
   useAgentQueue,
-  useAgentChatActions,
   useAgentRefreshSkills,
   useAgentSkills,
   useAgentTimeline,
 } from "@frontend/app/session/agent/agent-chat-context";
+import { useProjectSessionUiState } from "@frontend/app/session/project-session-ui-state-context";
 import { AgentDecision } from "./agent-decision";
 import { AgentLanguageControl } from "./agent-language-control";
 import { AgentComposer, type AgentComposerHandle } from "./agent-composer";
@@ -80,11 +81,18 @@ import { AgentInlineEditor, type AgentInlineEditTarget } from "./agent-inline-ed
 import { AgentInputQueue } from "./agent-input-queue";
 import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
-import { AgentStarPrompt } from "./agent-star-prompt";
+import { AgentMascot } from "./mascot/agent-mascot";
+import type { MascotTipContext } from "./mascot/lingua-mascot-state";
 import { AgentRoundNavigator } from "./agent-round-navigator";
+import { AgentReferenceLabel } from "./agent-mention-token";
 import { AgentTimeline } from "./agent-timeline";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
+import {
+  useAgentTimelineWindow,
+  type AgentConversationReadingPosition,
+  type AgentConversationReadingState,
+} from "./agent-timeline-window";
 import "./agent-page.css";
 
 /** 空会话任务入口按配置顺序展示，预置指令不依赖已加载技能。 */
@@ -114,8 +122,6 @@ const AGENT_TASK_SUGGESTIONS = [
 type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
   | { kind: "select_model"; change: ModelSelectionInput };
-
-const AGENT_ROUND_JUMP_TOP_OFFSET_PX = 24; // 与消息流顶内边距齐平，跳转后保留呼吸距
 
 /** 审批偏好属于应用设置，空态与已打开工程共用同一条写入链路。 */
 function useAgentApprovalMode() {
@@ -237,24 +243,22 @@ function useAgentInputRequest(
   }, [agent_input_request, clear_agent_input_request, composer_ref, enabled]);
 }
 
-/** 转正目录取自正文中的本机绝对路径和已上传附件来源。 */
+/** 转正目录取自本机引用和内联上传引用记录的来源。 */
 function collect_effective_anchor_paths(
   message: AgentMessageInput,
   draft: AgentInputDraft,
 ): string[] {
-  const paths_in_text = find_agent_reference_ranges(message.text).flatMap(({ reference }) =>
-    reference.kind === "file" && local_path_to_file_url(reference.path) !== null
-      ? [reference.path]
-      : [],
-  );
-  return normalize_source_paths([
-    ...paths_in_text,
-    ...message.attachments.flatMap((attachment) => {
-      if (attachment.kind !== "file") return [];
-      const source_path = draft.read_source_path(attachment.uploadId);
-      return source_path === null ? [] : [source_path];
+  return normalize_source_paths(
+    find_agent_reference_ranges(message.text).flatMap(({ reference }) => {
+      if (reference.kind === "file" && local_path_to_file_url(reference.path) !== null)
+        return [reference.path];
+      if (reference.kind === "image" || reference.kind === "upload") {
+        const source = draft.read_source_path(reference.path);
+        if (source !== null) return [source];
+      }
+      return [];
     }),
-  ]);
+  );
 }
 
 /** 系统拖放提供本机文件名，只有单个工程文件需要在分流前读取路径。 */
@@ -304,7 +308,10 @@ function AgentEmptySuggestions({
             <span className="agent-page__suggestion-label">
               {t(suggestionKey)}{" "}
               <span className="agent-mention-token">
-                <span>{format_agent_reference({ kind: "skill", name: skillName })}</span>
+                <AgentReferenceLabel
+                  reference={{ kind: "skill", name: skillName }}
+                  label={skillName}
+                />
               </span>
             </span>
           </button>
@@ -315,9 +322,22 @@ function AgentEmptySuggestions({
 }
 
 /** 会话事实由跨路由 Chat Store 提供，页面组合交互入口并持有原位编辑状态。 */
-export function AgentConversation({ active = true }: { active?: boolean }): JSX.Element {
+export function AgentConversation({
+  active = true,
+  chat_id = "",
+}: {
+  active?: boolean;
+  chat_id?: string;
+}): JSX.Element {
   const { t } = useI18n();
+  const { navigate_to_route } = useAppNavigation();
   const { active_project } = useDesktopState();
+  const { get_page_ui_state, set_page_ui_state } = useProjectSessionUiState();
+  const [initial_reading] = useState<AgentConversationReadingState | null>(() => {
+    if (!chat_id) return null;
+    const saved = get_page_ui_state<AgentConversationReadingState>("agent-conversation");
+    return saved?.chat_id === chat_id ? saved : null;
+  });
 
   const timeline = useAgentTimeline();
   const controls = useAgentControls();
@@ -330,6 +350,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const model_selection = useModelSelection();
   const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
+  const queue_row_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
@@ -338,10 +359,11 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     following: follow_latest,
     follow_content: follow_conversation_content,
     scroll_to_end: scroll_conversation_to_end,
+    sync_scroll_top: sync_conversation_scroll_top,
     activate: activate_conversation_follow,
     deactivate: deactivate_conversation_follow,
     handle_scroll: handle_conversation_scroll,
-  } = useAgentFollowLatest(true);
+  } = useAgentFollowLatest(initial_reading?.follow_latest ?? true);
   const [follow_reset_revision, set_follow_reset_revision] = useState(0);
   const [fork_round_id, set_fork_round_id] = useState<string | null>(null); // 弹窗绑定轮次身份，提交时由后端重新校验
   const [pending_thinking_off_action, set_pending_thinking_off_action] =
@@ -366,45 +388,45 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     return () => window.removeEventListener("focus", on_focus);
   }, [active, refresh_skills]);
 
+  const persist_reading = useCallback(
+    (reading: AgentConversationReadingPosition): void => {
+      if (!chat_id) return;
+      set_page_ui_state<AgentConversationReadingState>("agent-conversation", {
+        ...reading,
+        chat_id,
+      });
+    },
+    [chat_id, set_page_ui_state],
+  );
+
+  const timeline_window = useAgentTimelineWindow({
+    active,
+    initial_reading,
+    round_ids: timeline.roundIds,
+    round_entry_counts: timeline.roundEntryCounts,
+    conversation_ref,
+    activate_follow: activate_conversation_follow,
+    deactivate_follow: deactivate_conversation_follow,
+    sync_scroll_top: sync_conversation_scroll_top,
+    on_reading_change: persist_reading,
+  });
+
   /** 页面级快捷键与按钮共享同一条跟随切换入口。 */
   const toggle_follow_latest = useCallback((): void => {
     if (follow_latest) {
       deactivate_conversation_follow();
+      timeline_window.pin_current_position();
       return;
     }
     set_follow_reset_revision((revision) => revision + 1);
+    timeline_window.reset_to_latest();
     activate_conversation_follow(conversation_ref.current);
-  }, [activate_conversation_follow, deactivate_conversation_follow, follow_latest]);
-
-  /** 跳转到指定回合前先退出跟随态，避免流式尺寸变化把视口拉回底部。 */
-  const jump_to_round = useCallback(
-    (round_id: string): void => {
-      const conversation = conversation_ref.current;
-      if (conversation === null) return;
-      deactivate_conversation_follow();
-      const target = [...conversation.querySelectorAll<HTMLElement>("[data-agent-round-id]")].find(
-        (element) => element.dataset.agentRoundId === round_id,
-      );
-      if (target === undefined) return;
-      const top = Math.max(
-        0,
-        target.getBoundingClientRect().top -
-          conversation.getBoundingClientRect().top +
-          conversation.scrollTop -
-          AGENT_ROUND_JUMP_TOP_OFFSET_PX,
-      );
-      const reduced_motion =
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (typeof conversation.scrollTo === "function") {
-        conversation.scrollTo({ top, behavior: reduced_motion ? "auto" : "smooth" });
-      } else {
-        conversation.scrollTop = top;
-      }
-    },
-    [deactivate_conversation_follow],
-  );
+  }, [
+    activate_conversation_follow,
+    deactivate_conversation_follow,
+    follow_latest,
+    timeline_window,
+  ]);
 
   useActionShortcut({
     action: "follow_latest",
@@ -432,6 +454,11 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const edit_entry = useAgentEntry(
     active_inline_edit?.kind === "entry" ? active_inline_edit.entryId : null,
   );
+  const latest_round = useAgentEntry(timeline.latestRoundId);
+  const completed_round_id =
+    latest_round?.kind === "user_message" && latest_round.status === "success"
+      ? latest_round.id
+      : null; // 仅统计成功结束的最新轮次，排除停止与失败
   // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
   useEffect(() => {
     if (active_inline_edit === null) return;
@@ -469,8 +496,18 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   );
 
   const selected_agent_model = read_selected_model(model_selection, "agent");
-  // 公开时间线出现条目才表示用户已经开始当前对话。隐藏会话种子不参与 UI 判断。
-  const conversation_started = timeline.entryIds.length > 0;
+  const selected_search_model = model_selection.snapshot.search_models.find(
+    (item) => item.id === model_selection.snapshot.model_selection.agent_search,
+  );
+  const search_model_unconfigured =
+    !model_selection.loading && selected_search_model?.configured === false; // 快照就绪后检测当前搜索模型是否仍为默认占位密钥
+  const media_model_unconfigured =
+    !model_selection.loading && model_selection.snapshot.model_selection.agent_media === null; // 快照就绪后检测音视频模型是否仍跟随主控模型
+  const tip_context = useMemo<MascotTipContext>(
+    () => ({ search_model: search_model_unconfigured, media_model: media_model_unconfigured }),
+    [search_model_unconfigured, media_model_unconfigured],
+  ); // 聚合桌宠小 Tip 适用条件并稳定引用，避免无关重渲染触发 effect
+  const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
   const show_empty_project_placeholder =
     active_project?.snapshot.temporary === true &&
     active_project.snapshot.file_count === 0 &&
@@ -492,9 +529,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           if (saved === null) return false;
           await saved.agentChat.send_after_ready(message);
         } else if (can_continue_queue) {
-          await agent_actions.continue(
-            message.text === "" && message.attachments.length === 0 ? undefined : message,
-          );
+          await agent_actions.continue(message.text === "" ? undefined : message);
         } else {
           await agent_actions.send(message);
         }
@@ -520,10 +555,10 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     void send_message(message);
   };
 
-  /** 已有对话关闭思考前保存选择。返回 true 通知入口让出模态焦点。 */
+  /** 已有对话切到关闭思考前先挂起确认，否则直接保存选择；返回 true 时通知触发入口关闭自身以让出焦点。 */
   const change_agent_model_selection = (change: ModelSelectionInput): boolean => {
     const next_model = model_selection.snapshot.models.find(
-      (model) => model.id === change.model_id,
+      (model) => model.id === change.entry_id,
     );
     const next_level = change.thinking_level ?? next_model?.thinking_level;
     if (
@@ -580,7 +615,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
               role: "user",
               message: {
                 text: entry.text,
-                attachments: structuredClone(entry.attachments),
               },
             }
           : {
@@ -592,7 +626,6 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
                   .filter((part) => part.kind === "text")
                   .map((part) => part.text)
                   .join(""),
-                attachments: [],
               },
             },
       );
@@ -661,7 +694,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     set_active_inline_edit({
       kind: "queue",
       itemId: item.id,
-      message: { text: item.text, attachments: structuredClone(item.attachments) },
+      message: { text: item.text },
     });
   };
 
@@ -769,12 +802,12 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
       set_dropped_project(project);
       return;
     }
+    // 未命名空白对话拖入本机素材时直接预填翻译指令。
     const can_prefill_translation =
       active_project?.snapshot.temporary === true &&
       !conversation_started &&
-      input.draft.read().text.trim() === "" &&
-      files.length > 0 &&
-      files.every((file) => resolve_raster_image_extension(file.name) === null);
+      input.draft.is_empty() &&
+      files.length > 0;
     if (can_prefill_translation) {
       const source_paths = normalize_source_paths(read_file_paths(files).paths);
       if (source_paths.length === files.length) {
@@ -805,7 +838,10 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         aria-label={t("agent_page.title")}
         data-following={follow_latest || undefined}
         onScroll={(event) => {
-          if (active) handle_conversation_scroll(event.currentTarget);
+          if (active) {
+            const following_now = handle_conversation_scroll(event.currentTarget);
+            timeline_window.handle_scroll(event.currentTarget, following_now);
+          }
         }}
       >
         <div ref={conversation_content_ref} className="agent-page__conversation-content">
@@ -824,7 +860,9 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
             />
           ) : (
             <AgentTimeline
+              skills={skills}
               active={active}
+              visible_round_ids={timeline_window.visible_round_ids}
               compact_available={compactable === true}
               on_compact={compact_context}
               follow_reset_revision={follow_reset_revision}
@@ -849,7 +887,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         <AgentRoundNavigator
           active={active}
           conversation_ref={conversation_ref}
-          on_jump={jump_to_round}
+          on_jump={timeline_window.jump_to_round}
         />
       ) : null}
 
@@ -862,7 +900,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           >
             <AgentTaskStatus doing={controls.doing} running={is_running} />
             {has_input_queue ? (
-              <div className="agent-page__status-queue-row">
+              <div ref={queue_row_ref} className="agent-page__status-queue-row">
                 <AgentInputQueue
                   queue={inputQueue}
                   disabled={
@@ -896,14 +934,26 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
                 />
               </div>
             ) : null}
-            {/* 恢复快照可能直接换到新的导出轮次，按轮次重新挂载提醒。 */}
-            {controls.exportedRoundId !== null ? (
-              <AgentStarPrompt key={controls.exportedRoundId} />
-            ) : null}
             {follow_latest_control}
           </div>
 
           <div className="agent-page__operation-zone">
+            <AgentMascot
+              active={active}
+              agent_running={is_running || compacting}
+              chat_running={controls.state === "running"}
+              attention={pending_decision !== null}
+              has_error={
+                controls.transport === "restore_failed" || controls.transport === "disconnected"
+              }
+              has_queue={has_input_queue && pending_decision === null}
+              restoring={agent_restoring}
+              tip_context={tip_context}
+              queue_ref={queue_row_ref}
+              completed_round_id={completed_round_id}
+              exported_round_id={controls.exportedRoundId}
+              on_open_model_settings={() => navigate_to_route("model")}
+            />
             <div
               ref={input_transition.decision_ref}
               className="agent-page__decision-slot"

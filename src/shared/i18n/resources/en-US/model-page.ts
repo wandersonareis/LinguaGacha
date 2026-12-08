@@ -1,4 +1,4 @@
-import { zh_cn_model_page } from "../zh-CN/model-page";
+import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_model_page = {
@@ -6,13 +6,13 @@ export const en_us_model_page = {
     configure: "Click to configure",
     checking: "Checking …",
     setup_instruction:
-      "Install Antigravity CLI and sign in first, then restart the app …\nThe app calls the local Antigravity CLI directly through ACP …\nGoogle officially allows this use, and it fully complies with Google’s Terms of Service. If you’re worried, skip it. If you use it, relax …!",
+      "Install Antigravity CLI and sign in first …\nThen restart LinguaGacha to activate the Antigravity provider …",
   },
   auth: {
     open_login_page: "Open sign-in page",
     copy_link: "Copy link",
     copied: "Copied",
-    success: "Click to sign in …",
+    success: "Signed in",
     login: "Click to sign in",
     logout: "Sign out",
   },
@@ -26,40 +26,51 @@ export const en_us_model_page = {
   },
   action: {
     open_download_page: "Open download page",
-    reset: "Reset model",
-    delete: "Delete model",
+    settings: "Settings",
+    reset: "Reset",
+    delete: "Delete",
+    delete_model: "Delete model",
     copy: "Duplicate",
-    basic_settings: "Basic settings",
+    edit: "Edit",
+    add_manual: "Manual input",
+    add_from_list: "Select from list",
+    concurrency_limit: "Concurrency limits",
     advanced_settings: "Advanced settings",
-    input: "Input",
-    fetch: "Fetch",
     test: "Test",
+    test_model: "Test model",
   },
   dialog: {
     selector: {
       search_placeholder: "Filter …",
       empty: "No valid data …",
+      added: "Added",
     },
   },
   confirm: {
     logout: { description: "Confirm signing out …?" },
     delete: {
+      description: "Confirm deleting the provider …?",
+    },
+    delete_model: {
       description: "Confirm deleting the model …?",
     },
     reset: {
-      description: "Confirm resetting the model …?",
+      description: "Confirm resetting the provider …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "Set an API key for this search provider first.",
     protocol_changed_check_api_url:
       "Protocol changed. Check whether the API URL needs to be updated …",
-    delete_last_one: "Keep at least one model in My models",
+    delete_last_provider: "Keep at least one provider …",
+    delete_last_model: "Keep at least one model …",
     agent_limits_adjusted: "Invalid settings were adjusted to a valid configuration …",
-    api_key_invalid: "Enter an API key on a single line.",
-    model_id_required: "Enter a model ID.",
-    integer_range_invalid: "Enter an integer from {MIN} to {MAX}.",
-    decimal_range_invalid: "Enter a number from {MIN} to {MAX}.",
+    api_url_required: "Enter an API URL",
+    api_key_invalid: "Enter an API key on a single line",
+    model_id_required: "Enter a model ID",
+    model_id_duplicated: "Duplicate model ID",
+    integer_range_invalid: "Enter an integer from {MIN} to {MAX}",
+    decimal_range_invalid: "Enter a number from {MIN} to {MAX}",
     json_format_error: "JSON format error. Please enter a valid JSON object …",
     test_failed: "Failed to test the model. Please try again later …",
   },
@@ -67,7 +78,11 @@ export const en_us_model_page = {
     docs: { title: "Official documentation" },
     protocol: {
       title: "API protocol",
-      description: "Request protocol used by this model configuration",
+      description: "Request protocol used by this provider",
+    },
+    models: {
+      title: "Models",
+      auto: "Auto",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -80,21 +95,23 @@ export const en_us_model_page = {
       default: "Keep default",
     },
     context_window: {
-      title: "Context window",
-      description: "Only applies to AGENT tasks; 0 = automatic",
+      title: "Model context window",
+      description:
+        "Intrinsic model property. Set carefully; invalid values may cause errors, in tokens, 0 = Automatic",
     },
     max_output_tokens: {
-      title: "Maximum output length",
-      description: "Only applies to AGENT tasks; 0 = automatic",
+      title: "Model maximum output length",
+      description:
+        "Intrinsic model property. Set carefully; invalid values may cause errors, in tokens, 0 = Automatic",
     },
     name: {
       title: "Display name",
-      description: "Identifies this model configuration in the app",
+      description: "Used for in-app identification",
       placeholder: "Enter a display name …",
     },
     api_url: {
       title: "API URL",
-      description: "Check the URL below carefully for errors, such as a missing or extra /v1",
+      description: "Request URL {URL}",
       placeholder: "Please enter API URL …",
     },
     api_key: {
@@ -104,7 +121,7 @@ export const en_us_model_page = {
     },
     model_id: {
       title: "Model identifier",
-      description: "Current model identifier: {MODEL}",
+      description: "Remote model identifier sent to the provider",
       placeholder: "Please enter model identifier …",
     },
     thinking: {
@@ -112,20 +129,21 @@ export const en_us_model_page = {
       description: "Configure the model's thinking behavior, which affects time and usage",
     },
     input_token_limit: {
-      title: "Input token limit",
-      description: "Maximum number of tokens allowed for each task input",
+      title: "Batch translation chunk size",
+      description: "Controls the source text length sent in each task, in tokens",
     },
     output_token_limit: {
-      title: "Output token limit",
-      description: "Maximum number of tokens allowed for each task output, 0 = Automatic",
+      title: "Batch request output limit",
+      description:
+        "Prevents runaway output from blocking batch request and translation queues, in tokens, 0 = Automatic",
     },
     rpm_limit: {
       title: "Requests per minute limit (RPM)",
-      description: "Limits how many requests this model can send per minute, 0 = Automatic",
+      description: "Limits requests per minute for this model, 0 = Automatic",
     },
     concurrency_limit: {
       title: "Concurrent task limit",
-      description: "Limits how many tasks this model can run concurrently, 0 = Automatic",
+      description: "Limits concurrent tasks for this model, 0 = Automatic",
     },
     top_p: {
       title: "top_p",

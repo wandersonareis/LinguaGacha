@@ -1,6 +1,5 @@
-import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
-import { read_model_connection, get_model_access } from "../../domain/model";
+import { read_model_connection, type ModelAuthMode } from "../../domain/model";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { BatchTaskRequestRecovery, BatchTaskRequestState } from "../../domain/batch-task";
 import { AppError, log_error_from_message, type LogError } from "../../shared/error";
@@ -8,6 +7,8 @@ import type { LLMRequestFacts } from "../llm/llm-types";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_provider_error } from "../network/provider-error";
 import {
+  ACP_AUTO_CONCURRENCY_INITIAL,
+  ACP_AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_INITIAL,
   AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_MIN,
@@ -15,35 +16,37 @@ import {
   resolve_request_limits,
 } from "./request-rate";
 
-const COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const;
-const HTTP_TOO_MANY_REQUESTS = 429;
+const COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const; // 连续故障的阶梯冷却时长
+const HTTP_TOO_MANY_REQUESTS = 429; // HTTP 限流状态码
 /** 连续没有取得 HTTP 响应的逻辑请求达到该次数后终止，任一响应会清零。 */
 const RETRY_LIMIT = 10;
-type RequestLimits = ReturnType<typeof resolve_request_limits>;
+type RequestLimits = ReturnType<typeof resolve_request_limits>; // 解析后的单桶并发与 RPM 限额
 type RequestUsage = Pick<
   Required<LLMRequestFacts>,
   "input_tokens" | "reasoning_tokens" | "output_tokens" | "usage_complete"
->;
+>; // 单次逻辑请求累计的 token 用量
 
 type RequestChannel = {
   failures: number; // 一波在途故障只记一次，单次探测失败才推进。
-  state: "ready" | "draining" | "cooling" | "probing";
-  available_at: number;
+  state: "ready" | "draining" | "cooling" | "probing"; // 通道恢复状态机
+  available_at: number; // 冷却结束允许恢复探测的时间戳
 };
 
+/** 批次打开配额会话时的基础运行参数。 */
 interface RunOptions {
-  model: JsonValue;
-  timeout_ms: number;
-  on_state: (state: BatchTaskRequestState) => void;
-  on_failure: (error: LogError) => void;
+  model: JsonValue; // 目标模型配置快照
+  timeout_ms: number; // 单次请求超时毫秒数
+  on_state: (state: BatchTaskRequestState) => void; // 在途数与冷却状态回调
+  on_failure: (error: LogError) => void; // 故障日志上报回调
   timeout_error?: () => LogError;
   retry_exhausted_message?: (attempts: number) => string;
 }
 
+/** 含派发器与条目失败判定的完整会话选项。 */
 interface SessionOptions<Input, Result extends LLMRequestFacts> extends RunOptions {
-  dispatch: (input: Input, signal: AbortSignal) => Promise<Result>;
-  is_item_failure?: (result: Result) => boolean;
-  on_attempt?: (result: Result) => void;
+  dispatch: (input: Input, signal: AbortSignal) => Promise<Result>; // 实际执行单条请求
+  is_item_failure?: (result: Result) => boolean; // 区分业务解析失败与网络成功
+  on_attempt?: (result: Result) => void; // 每次尝试完成后的观测钩子
 }
 
 export interface RequestPoolSession<Input, Result extends LLMRequestFacts> {
@@ -55,37 +58,40 @@ export interface RequestPoolSession<Input, Result extends LLMRequestFacts> {
   close(): void;
 }
 
+/** 单个活跃批次在配额桶内的运行态与待派发队列。 */
 type RequestRun = {
-  limits: RequestLimits;
-  controller: AbortController;
-  timeout_ms: number;
-  in_flight: number;
-  queue: PendingRequest[];
-  on_state: RunOptions["on_state"];
-  on_failure: RunOptions["on_failure"];
+  limits: RequestLimits; // 本批声明的并发与 RPM 上限
+  controller: AbortController; // 关闭或释放会话时取消本批所有在途请求
+  timeout_ms: number; // 本批请求超时毫秒数
+  in_flight: number; // 本批当前在途请求数
+  queue: PendingRequest[]; // 本批等待配额的 FIFO 队列
+  on_state: RunOptions["on_state"]; // 状态回调
+  on_failure: RunOptions["on_failure"]; // 失败回调
   timeout_error?: RunOptions["timeout_error"];
   retry_exhausted_message?: RunOptions["retry_exhausted_message"];
-  state?: BatchTaskRequestState;
+  state?: BatchTaskRequestState; // 最近一次对外发布的去重状态
 };
 
+/** 排队等待配额的单条逻辑请求。 */
 type PendingRequest = {
-  signal: AbortSignal;
-  abort: () => void;
-  reject: (error: unknown) => void;
-  usage: RequestUsage;
+  signal: AbortSignal; // 调用方取消信号
+  abort: () => void; // 响应取消的清理回调
+  reject: (error: unknown) => void; // 拒绝调用方 Promise
+  usage: RequestUsage; // 跨重试累计的 token 用量
   failures: number; // 连续没有取得 HTTP 响应的次数，任一响应会清零。
   attempt: () => Promise<{
     result: LLMRequestFacts;
     item_failure: boolean;
     resolve: (usage: RequestUsage, cancelled?: boolean) => void;
-  }>;
+  }>; // 发起一次底层请求尝试
 };
 
 /** 批量翻译与通用请求共享远端配额，派发仍沿用各批次的执行配置。 */
 export class BatchRequestPool {
+  /** 注入供应商目录以归并远端接入点配额桶。 */
   constructor(private readonly providers: ModelProviderCatalogReader) {}
-  private readonly buckets = new Map<string, RequestBucket>();
-  private disposed = false;
+  private readonly buckets = new Map<string, RequestBucket>(); // 接入点指纹 -> 共享配额桶
+  private disposed = false; // 退出标记，阻止释放后新开会话
 
   /** 每个批次打开一个会话，配置只在此处归并到远端配额。 */
   public open_session<Input, Result extends LLMRequestFacts>(
@@ -93,25 +99,25 @@ export class BatchRequestPool {
   ): RequestPoolSession<Input, Result> {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
-    const limits = resolve_request_limits(model["threshold"]);
-    const access = get_model_access(model);
-    // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
+    const rule = this.providers.resolve(model["provider"]);
+    const configured = read_model_connection(model, rule);
+    const auth = configured.auth;
+    const limits = resolve_request_limits(model["threshold"], auth);
+    // ACP 的所有型号共用本机账户；HTTP 按远端根地址、模型与凭据在进程内私有 Map 分桶。
     let bucket_key = "antigravity-acp";
-    if (access !== "antigravity") {
-      const rule = this.providers.resolve(model["provider"]);
-      const configured = read_model_connection(model, rule);
+    if (auth !== "agyacp") {
       const endpoint = resolve_model_endpoint(
         configured.api_url,
         configured.protocol,
         configured.model_id,
-        rule.urls[configured.protocol],
+        auth,
       );
-      const fingerprint = access === "chatgpt" ? "oauth" : hash("sha256", configured.api_key);
+      const fingerprint = auth === "siwc" ? "siwc" : configured.api_key;
       bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint]);
     }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
-      bucket = new RequestBucket(limits, access);
+      bucket = new RequestBucket(limits, auth);
       this.buckets.set(bucket_key, bucket);
     }
     return bucket.open_session(options, limits);
@@ -127,20 +133,20 @@ export class BatchRequestPool {
 
 /** 并发、速率和冷却状态由同一配额桶协调。 */
 class RequestBucket {
-  private readonly runs = new Set<RequestRun>();
+  private readonly runs = new Set<RequestRun>(); // 当前挂载到本桶的所有活跃批次
   private readonly waiting = new Set<RequestRun>(); // 有积压的批次按加入顺序轮转。
-  private readonly channel: RequestChannel = { state: "ready", failures: 0, available_at: 0 };
-  private readonly rate: RequestRate;
-  private in_flight = 0;
-  private concurrency_limit: number;
+  private readonly channel: RequestChannel = { state: "ready", failures: 0, available_at: 0 }; // 桶级故障冷却状态
+  private readonly rate: RequestRate; // 令牌桶限速器
+  private in_flight = 0; // 本桶总在途请求数
+  private concurrency_limit: number; // 当前生效的并发上限
   private concurrency_version = 0; // 旧额度下派发的回执不参与新一轮升降档。
-  private recovery_retry_count = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private recovery_retry_count = 0; // 当前故障周期累计探测重试次数
+  private timer: ReturnType<typeof setTimeout> | undefined; // 限速或冷却唤醒定时器
 
   /** 速率时钟跨批次保留，同一桶独占并发升降档。 */
   constructor(
     private limits: RequestLimits,
-    private readonly access: ReturnType<typeof get_model_access>,
+    private readonly auth: ModelAuthMode,
   ) {
     this.concurrency_limit = limits.concurrency_limit;
     this.rate = new RequestRate({ rps_limit: this.concurrency_limit, rpm_limit: limits.rpm_limit });
@@ -233,9 +239,11 @@ class RequestBucket {
       if (!limits.auto_concurrency) concurrency = Math.min(concurrency, limits.concurrency_limit);
       if (limits.rpm_limit) rpm = Math.min(rpm, limits.rpm_limit);
     }
+    const auto_initial =
+      this.auth === "agyacp" ? ACP_AUTO_CONCURRENCY_INITIAL : AUTO_CONCURRENCY_INITIAL; // ACP 采用更温和的冷启动并发
     const next = {
       auto_concurrency: concurrency === Infinity,
-      concurrency_limit: concurrency === Infinity ? AUTO_CONCURRENCY_INITIAL : concurrency,
+      concurrency_limit: concurrency === Infinity ? auto_initial : concurrency,
       rpm_limit: rpm === Infinity ? 0 : rpm,
     };
     const concurrency_limit =
@@ -392,7 +400,8 @@ class RequestBucket {
             ? pending.failures + 1
             : 0;
         const retry_exhausted = pending.failures >= RETRY_LIMIT;
-        const exhausted = this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length;
+        // 仅账户制模式（`siwc`/`agyacp`）在耗尽全部冷却阶梯后触发熔断，避免持续消耗共享账号配额。
+        const exhausted = this.auth !== "key" && channel.failures >= COOLDOWN_STEPS_MS.length;
         if (result.retryable === false || retry_exhausted || exhausted) {
           if (exhausted) {
             channel.state = "cooling";
@@ -464,7 +473,8 @@ class RequestBucket {
   private adjust_concurrency(version: number, success: boolean): void {
     if (!this.limits.auto_concurrency || version !== this.concurrency_version) return;
     if (success) {
-      this.concurrency_limit = Math.min(AUTO_CONCURRENCY_MAX, this.concurrency_limit + 1);
+      const auto_max = this.auth === "agyacp" ? ACP_AUTO_CONCURRENCY_MAX : AUTO_CONCURRENCY_MAX; // ACP 账号制通道独立封顶，防爬坡过高
+      this.concurrency_limit = Math.min(auto_max, this.concurrency_limit + 1);
     } else {
       this.concurrency_limit = Math.max(
         AUTO_CONCURRENCY_MIN,

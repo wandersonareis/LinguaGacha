@@ -21,7 +21,7 @@
 |数据库、迁移与 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
 |翻译与计算|[批量翻译](../src/backend/batch-translation/)、[计算线程](../src/backend/worker/)|
 |模型与请求|[LLM](../src/backend/llm/)、[网络](../src/backend/network/)|
-|旧资产迁移与 PDF 打印|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[XLSX 和 TRANS 转换](../src/backend/migration/project/legacy-xlsx-trans-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
+|旧资产迁移与 PDF 打印|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[旧条目资产转换](../src/backend/migration/project/legacy-item-assets-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
 
 ### Agent 与前端
 
@@ -56,12 +56,11 @@
 |macOS CLI 帮助|主程序运行 `LinguaGacha --cli translate --help`|
 |Linux CLI 帮助|`./LinguaGacha.AppImage --cli translate --help`|
 
-- `npm run dev` 按输入变化准备静态依赖与宿主平台工具，每次重新打包工作区代码。首次构建可能下载依赖、uv 归档与 aria2 平台包。
-- 开发准备与发行构建要求系统 `tar` 位于 `PATH` 中。
+- `npm run dev` 按输入变化准备静态依赖与宿主平台工具，每次重新打包工作区代码。首次构建可能下载依赖与 uv 归档。
 - 开发与发行产物使用独立目录，支持调试期间构建发行包。构建期间修改共享源码仍可能影响发行输入。
 - 需要强制重新准备时，删除开发缓存 `build/dev/resources/.development-cache` 或 `build/dev/resources/`。
 - 资源构建按输出目录互斥。`npm run build` 始终重新准备资源，发行构建不复用开发缓存。
-- `npm run build` 包含 TypeScript 检查和静态资源生成，`afterPack` 再按实际目标部署原生工具。开发与发行的原生工具准备均需要 Go 工具链。
+- `npm run build` 包含 TypeScript 检查和静态资源生成，`afterPack` 再按实际目标部署原生工具与解析器平台绑定。开发与发行的原生工具准备均需要 Go 工具链。
 - CLI 命令按实际安装位置定位可执行文件，参数和资源扩展名以帮助为准。
 - CLI 输出字段与退出码见上表对应实现和测试。
 - Windows 更新日志位于安装目录的 `log/update.log`，每次运行覆盖旧日志，可与应用日志一起收集。
@@ -236,7 +235,7 @@ npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`�
 - Godot 字体工具按换字体与拷回译文的两种先后顺序验收，启动后核对资产字体控件与未指定字体的控件都取得所选字体。
 - Ren’Py 准备变化使用 `input/renpy_01` 至 `input/renpy_04` 的独立副本与隔离存档，通过 `prepare_game_source` 验证准备和重复准备。记录版本与启动日志，保留 6.x 启动证据。核对 `renpy_03` 场景笔记的原字节和 `renpy_04` 业务对象加载。验收探针只加入副本，每个样本独立记录失败归因。
 - Ren’Py 字体与译文变化通过对应格式和字体测试验证产物、覆盖顺序、重导入排除。涉及引擎执行语义时，在对应版本的隔离游戏中核对文本、字体、语言切换和断行。
-- Ren’Py 引擎兼容性由真实游戏验收，另查 `lock.txt` 与只读目录中的生成资源首次编译。文本保护变化运行 `renpy-boundaries.test.ts`、`text-preserve-rules.test.ts` 和 `renpy-rpy/` 格式测试。
+- Ren’Py 引擎兼容性由真实游戏验收，另查 `lock.txt` 与只读目录中的生成资源首次编译。文本保护变化运行 `renpy-boundaries.test.ts` 与 `text-preserve-rules.test.ts`。
 - TyranoScript 解析变化用游戏自带 `kag.parser.js` 对照扫描结果。通过产品入口验证导入、导出和拷回重导入。准备覆盖散装与 `app.asar` 两种布局。启动后核对正文、选项、姓名框和字体工具覆盖的文字控件。
 - 协议测试与游戏启动分别验收。Windows 启动须确认所选入口读取外部数据和明文素材。
 
@@ -266,16 +265,16 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 构建、Vite、electron-builder、`afterPack` 或发布资产变化时，运行 `npm run build`。
 
 - 统一资源入口：`node buildtools/resources/build.mjs [输出根目录] [--development]`。发行资源默认生成到 `build/resources/`。`--development` 默认生成到 `build/dev/resources/`。自定义输出放在仓库外。
-- 开发和仓库外集成测试使用 `--development` 准备宿主原生工具。发行构建由 `afterPack` 部署目标架构的工具。
+- 开发和仓库外集成测试使用 `--development` 准备宿主原生工具与解析器平台绑定。发行构建由 `afterPack` 部署目标架构的原生工具与解析器平台绑定。
 - 资源规则和构建边界通过上述资源入口与 `npm run build` 验证，并检查下列产物与消费入口。
 
 按影响范围检查产物：
 
 - 使用 `npm exec -- asar list <app.asar 路径>` 检查应用入口、前端资源及文件范围。用户数据、项目源码和原始应用依赖树应排除。
 - Electron 语言资源与 `LOCALES` 一致。
-- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-node-seed/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
+- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
 - `bin/` 直接平铺目标平台工具；`backend-parsers/` 只含 Backend/CLI 动态解析器；`agent-runtime/` 只含一次 Vite 构建生成的入口、平铺共享 chunk 与公开 `@lg/*`。
-- `agent-node-seed/` 只包含用户第三方依赖模板，排除 `@lg/*`；`agent-npm-cli/` 完整复制锁定版本的 npm。`app.asar` 不含 `builtin/` 和字体。
+- `agent-npm-cli/` 部署锁定版本 npm 的运行时文件；用户 Node 工程首次使用时直接初始化。`app.asar` 不含 `builtin/` 和字体。
 - `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
 - Windows 启动器和更新器完成对应 Go module 的测试与构建。
 
@@ -325,8 +324,6 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 - 默认代理与连接关闭：`npm test -- src/native/local-proxy.test.ts`。
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
-- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、可搬移种子及目标架构的辅助程序。
-- 升级随包工具时更新各平台的归档摘要。uv 使用官方 GitHub Release 的 SHA-256，aria2 使用平台包的 npm `dist.integrity`。
-- uv 部署通过资源构建与上述 uv 集成测试验证。发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
-- aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，`PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过 `bin/aria2c[.exe] --version`，版本应与 `bundledTools.aria2` 一致。
+- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
+- 升级 `uv` 时同步更新各平台官方 GitHub Release 的 SHA-256 摘要，部署通过资源构建与上述 uv 集成测试验证；发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致，Windows 发行验收运行上述工作区集成测试。
 - macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。

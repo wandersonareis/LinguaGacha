@@ -1,8 +1,4 @@
-import {
-  get_model_access,
-  is_google_protocol,
-  type EffectiveModelRequest,
-} from "../../domain/model";
+import { is_google_protocol, type EffectiveModelRequest } from "../../domain/model";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
@@ -15,13 +11,15 @@ import {
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_model_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
-import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
+import { normalize_model_agent_config } from "../../domain/model-agent";
 import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
 import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
+
+/** 构造 OneShot LLMClient 所需的依赖注入项。 */
 interface LLMClientOptions {
   providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
@@ -56,6 +54,7 @@ const CONTENT_REFUSAL_REASONS: Readonly<
 
 /** Backend 进程内 OneShot LLM 入口，拥有总时限、取消和结果归一。 */
 export class LLMClient implements LLMClientPort {
+  /** 注入供应商目录、能力目录与可选认证/ACP 服务。 */
   public constructor(private readonly options: LLMClientOptions) {}
 
   /** 只汇总本次推理的 HTTP 事实，供批量调度器判断供应商冷却。 */
@@ -66,6 +65,7 @@ export class LLMClient implements LLMClientPort {
   ): Promise<LLMRequestResult> {
     const base_fetch = globalThis.fetch;
     let http_response: HttpResponseInfo | undefined;
+    // 拦截底层 HTTP 响应以记录状态码与 Retry-After，不改变响应流本身。
     const request_fetch: typeof fetch = async (input, init) => {
       const response = await base_fetch(input, init);
       http_response = read_http_response(response);
@@ -110,7 +110,7 @@ export class LLMClient implements LLMClientPort {
           protocol: snapshot.protocol,
           api_url: snapshot.endpoint.base_url,
           model_id: snapshot.model_id,
-          agent: DEFAULT_MODEL_AGENT_CONFIG,
+          agent: normalize_model_agent_config(read_json_record(body.model)["agent"]).config, // 供 Anthropic 自动输出上限读取用户配置的模型最大输出
         },
         this.options.catalog.read(),
         this.options.providers,
@@ -129,6 +129,7 @@ export class LLMClient implements LLMClientPort {
           prompt_blocked ||= is_google_prompt_block(event);
         };
       }
+      // Pi SDK 会吞掉 onPayload 抛出的异常，外层提前捕获 AppError 以保留确定性非重试诊断。
       let payload_error: AppError | null = null;
       const on_payload = request.options.onPayload;
       request.options.onPayload = async (payload, model) => {
@@ -139,8 +140,7 @@ export class LLMClient implements LLMClientPort {
           throw error;
         }
       };
-      const observation =
-        get_model_access(snapshot) === "chatgpt" ? observe_chatgpt_request(request_fetch) : null;
+      const observation = snapshot.auth === "siwc" ? observe_chatgpt_request(request_fetch) : null;
       if (observation !== null) {
         if (this.options.auth === undefined) throw new AppError("model.auth_required");
         const auth = await this.options.auth.resolve(
@@ -172,6 +172,7 @@ export class LLMClient implements LLMClientPort {
     } catch (error) {
       if (deadline.signal.aborted) return empty_llm_result({ timeout: true });
       if (signal.aborted) return empty_llm_result({ cancelled: true });
+      // 透传 429 冷却事实，并将非供应商错误或显式不可重试错误标为 retryable=false。
       return empty_llm_result({
         request_error: build_llm_error(error, snapshot, body),
         ...(error instanceof AppError && error.diagnostic_context["status"] === 429
@@ -194,6 +195,7 @@ export class LLMClient implements LLMClientPort {
   }
 }
 
+/** 从单次 HTTP 响应中提取的状态与重试等待信息。 */
 type HttpResponseInfo = Pick<
   LLMRequestResult,
   "http_status" | "http_received_at" | "retry_after_ms"

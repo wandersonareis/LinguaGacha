@@ -17,7 +17,9 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    group: { search: "My search", llm_preset: "Preset models", llm_user: "My models" },
+    antigravity_risk_notice:
+      "The app calls the local Antigravity CLI directly through ACP …\nIt fully complies with Google’s Terms of Service, with no reverse engineering or injection …\nHowever, given the possibility of false positives, LinguaGacha cannot guarantee it is completely safe …\nIf you’re worried, skip it. If you use it, relax …!",
+    group: { search: "Search providers", llm_preset: "Preset providers", llm_user: "My providers" },
     usage: {
       agent_search: "Search model",
       agent_search_description:
@@ -29,7 +31,7 @@ export const en_us_app = {
       agent_batch_translation_description:
         "Model used for batch translation. The main model decides when to use it.",
       agent_media_description:
-        "Model used for audio and video. The main model decides when to use it.\n<emphasis>Most models don't support audio or video input, so try gemini or doubao-seed-lite.</emphasis>",
+        "Model used for audio and video. The main model decides when to use it.\nMost models don't support audio or video input, so try gemini or doubao-seed-lite.",
       follow: "Follow main model",
     },
     selection: {
@@ -76,7 +78,7 @@ export const en_us_app = {
     select_folder: "Select folder",
   },
   feedback: {
-    name_required: "Enter a name.",
+    name_required: "Enter a name",
     invalid_file_name: "The file name contains invalid characters …",
     activate_link: "Failed to process the link …",
     load_failed: "Load failed …",
@@ -330,7 +332,6 @@ export const en_us_app = {
     provider: "Provider",
     api_type: "API type",
     api_url: "API URL",
-    model_name: "Model name",
     model_id: "Model ID",
     test_instruction: "Test instructions:",
     request_messages: "Task instructions:",

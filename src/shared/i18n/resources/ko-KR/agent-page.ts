@@ -7,7 +7,6 @@ export const ko_kr_agent_page = {
     save_as: "다른 이름으로 저장",
   },
   link: {
-    open: "링크 열기",
     copy: "링크 복사",
     copy_selection: "선택한 텍스트 복사",
     jump_to_anchor: "앵커로 이동",
@@ -84,9 +83,7 @@ export const ko_kr_agent_page = {
     no_matches: "일치하는 항목이 없습니다 …",
   },
   annotation: {
-    title: "주석",
     add: "주석 추가",
-    edit: "주석 수정",
     selected_text: "텍스트",
     user_comment: "주석",
     comment_placeholder: "선택한 텍스트에 대한 의견을 입력하세요 …",
@@ -153,7 +150,7 @@ export const ko_kr_agent_page = {
     stop: "중지",
     applying: "프로젝트 변경 사항을 적용 중입니다. 완료될 때까지 중지할 수 없습니다",
     add_file: "파일 추가",
-    common_instructions: "자주 쓰는 명령",
+    common_instructions: "명령",
     continue: "계속",
     edit: "수정",
     copy: "복사",
@@ -166,8 +163,6 @@ export const ko_kr_agent_page = {
     queue: "대기 중인 메시지 수정 중",
   },
   queue: {
-    no_message_text: "메시지 본문 없음",
-    attachments: "첨부 파일 {count}개",
     send_now: "지금 전송",
     sending: "전송 중",
     delete: "메시지 삭제",
@@ -190,12 +185,16 @@ export const ko_kr_agent_page = {
     output: "출력",
   },
   round: {
+    no_message_text: "메시지 본문 없음",
     running: "처리 중 {duration}",
     success: "완료 · {duration}",
     error: "실패 · {duration}",
     stopped: "중지됨 · {duration}",
   },
-  upload: { uploading: "업로드 중", failed: "업로드 실패" },
+  upload: {
+    failed: "업로드 실패",
+    image_limit: "메시지당 이미지는 최대 {count}장까지 보낼 수 있습니다",
+  },
   file_saved: "파일을 저장했습니다",
   error: {
     invalid_file_path: "유효하지 않은 파일 경로 …",
@@ -220,5 +219,37 @@ export const ko_kr_agent_page = {
       "여러분의 작은 별 ✨ 은 LinguaGacha 에게 아주 소중해요 …!\n쓸만하다고 느끼셨다면 GitHub 프로젝트 페이지에서 Star 를 눌러주세요 …!",
     never_remind: "다시 보지 않기",
     open_github: "GitHub로 이동",
+  },
+  mascot: {
+    celebrate: {
+      a: "대성공이야!",
+      b: "끝났어, Aibō~",
+      c: "흥, 식은 죽 먹기지!",
+      d: "나한테 맡기길 잘했지!",
+    },
+    happy: {
+      a: "으음… 한 번만 더 쓰다듬어도 돼",
+      b: "왜 그래, Aibō~",
+      c: "헤헤~",
+    },
+    pout: {
+      a: "그만 좀 찔러!",
+      b: "따, 딱히 부끄러운 거 아니거든!",
+      c: "또 찌르면 진짜 삐질 거야!",
+    },
+    dizzy: {
+      a: "으으… 어지러워…",
+      b: "Aibō, 너무 높은 데서 놨잖아!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 검색 모델을 설정하면 웹 검색으로 더 똑똑하게 도울 수 있어~",
+        b: "💡 검색 모델만 붙여 주면 고유명사랑 배경 설정도 훨씬 정확하게 찾아줄게!",
+      },
+      media_model: {
+        a: "💡 Gemini 등을 미디어 모델로 설정하면 영상·음성 번역이 훨씬 더 좋아져~",
+        b: "💡 미디어 모델을 Gemini로 설정해 주면 영상·음성 인식도 훨씬 정확하게 해줄게!",
+      },
+    },
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

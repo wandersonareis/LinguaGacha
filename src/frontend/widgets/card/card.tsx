@@ -1,0 +1,81 @@
+import * as React from "react";
+import { mergeProps } from "@base-ui/react/merge-props";
+import { useRender } from "@base-ui/react/use-render";
+
+import { cn } from "@frontend/widgets/classnames";
+import "./card.css";
+
+type CardVariant = "default" | "table" | "toolbar" | "group";
+
+/** 统一容器表面，通过 `render` 保留消费方的元素语义。 */
+function Card({
+  className,
+  variant = "default",
+  render,
+  ...props
+}: useRender.ComponentProps<"section"> & { variant?: CardVariant }) {
+  // 根据公开事件和语义属性选择可交互卡片的边框与焦点反馈。
+  const is_interactive =
+    props.onClick !== undefined ||
+    props.onKeyDown !== undefined ||
+    props.onKeyUp !== undefined ||
+    props.role === "button" ||
+    props.role === "link" ||
+    (props.tabIndex !== undefined && props.tabIndex >= 0);
+
+  return useRender({
+    defaultTagName: "section",
+    props: mergeProps<"section">(
+      {
+        "data-slot": "card",
+        "data-variant": variant,
+        "data-interactive": is_interactive ? "true" : undefined,
+        className: cn("rounded-[var(--ui-radius-card)] text-card-foreground", className),
+      } as React.ComponentProps<"section">,
+      props,
+    ),
+    render,
+  });
+}
+
+/** 头部与正文共享变体间距，相邻正文省略顶部内边距。 */
+function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div data-slot="card-header" className={cn("flex min-w-0 flex-col", className)} {...props} />
+  );
+}
+
+/** 卡片标题沿用工作区标题的字号与字距。 */
+function CardTitle({ className, ...props }: React.ComponentProps<"h3">) {
+  return (
+    <h3
+      data-slot="card-title"
+      className={cn(
+        "min-w-0 text-[length:var(--ui-font-size-14)] leading-[1.25] tracking-[-0.018em] font-medium text-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** 说明文字使用次级层级，并允许在窄容器内收缩。 */
+function CardDescription({ className, ...props }: React.ComponentProps<"p">) {
+  return (
+    <p
+      data-slot="card-description"
+      className={cn(
+        "min-w-0 text-[length:var(--ui-font-size-12)] leading-[1.4] text-muted-foreground",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** 正文间距由容器变体与相邻头部共同决定。 */
+function CardContent({ className, ...props }: React.ComponentProps<"div">) {
+  return <div data-slot="card-content" className={cn("min-w-0", className)} {...props} />;
+}
+
+export { Card, CardContent, CardDescription, CardHeader, CardTitle };

@@ -6,7 +6,7 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import "@frontend/pages/plugins-page/plugins-page.css";
 
 type Plugin = Readonly<{

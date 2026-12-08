@@ -1,45 +1,51 @@
-import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
-import { NO_KEY_REQUIRED, CHATGPT_BASE_URL, read_model_connection } from "../../domain/model";
+import { read_json_record, type JsonValue } from "../../domain/json";
+import {
+  CHATGPT_BASE_URL,
+  NO_KEY_REQUIRED,
+  type ModelAuthMode,
+  type ModelProtocol,
+} from "../../domain/model";
 import type { AvailableModel } from "../../shared/model-catalog";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import * as AppErrors from "../../shared/error";
-import { build_request_headers, read_model_request_snapshot } from "./llm-request";
 
 // 模型列表探测沿用浏览器 UA，减少部分服务商对 Node 默认 UA 的拒绝概率。
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
-const MODEL_LIST_TIMEOUT_MS = 15_000;
-const GOOGLE_MODEL_LIST_MAX_PAGES = 100;
-const GOOGLE_MODEL_LIST_PAGE_SIZE = 1000;
+const MODEL_LIST_TIMEOUT_MS = 15_000; // 单次列表探测超时上限
+const GOOGLE_MODEL_LIST_MAX_PAGES = 100; // 防止异常分页令牌导致死循环
+const GOOGLE_MODEL_LIST_PAGE_SIZE = 1000; // Google REST 模型列表单页容量上限
 
-/**
- * 按已解析的根地址查询远端列表；Vertex 候选由 ModelService 提供。
- */
+/** 拉取远端模型列表仅需供应商连接配置，不依赖任何单模型参数。 */
+export type ProviderModelListConnection = Readonly<{
+  auth: ModelAuthMode;
+  protocol: ModelProtocol;
+  api_key: string;
+}>;
+
+/** 按已解析的根地址查询远端列表；Vertex 与 ACP 候选由 ModelService 提供。 */
 export async function list_available_models(
-  model: JsonRecord,
+  connection: ProviderModelListConnection,
   base_url: string,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
 ): Promise<AvailableModel[]> {
   try {
-    const { provider, protocol, api_key } = read_model_connection(model);
-    if (provider === "chatgpt") {
+    const headers: Record<string, string> = { "User-Agent": BROWSER_USER_AGENT };
+    if (connection.auth === "siwc") {
       if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
-      const snapshot = read_model_request_snapshot(model, {
-        user_agent: BROWSER_USER_AGENT,
-        session_id: "model-list",
-      });
       const credential = await auth.resolve(auth.bind());
       const data = read_json_record(
         await fetch_json(
           `${CHATGPT_BASE_URL}/models`,
           {
-            ...snapshot.headers,
+            ...headers,
             authorization: `Bearer ${credential.apiKey}`,
           },
-          { redirect: "error" },
+          { redirect: "error" }, // 拒绝重定向，防止 OAuth Bearer token 随跳转泄露
         ),
       );
+      // 仅保留服务端标记为 list 的可见模型，保持服务端排序与显示名。
       const entries = Array.isArray(data["models"]) ? data["models"] : [];
       return entries.flatMap((value) => {
         const item = read_json_record(value);
@@ -54,20 +60,15 @@ export async function list_available_models(
           : [];
       });
     }
-    const request = read_json_record(model["request"]);
-    const headers = build_request_headers(
-      { user_agent: BROWSER_USER_AGENT },
-      request["extra_headers_custom_enable"] === true
-        ? read_json_record(request["extra_headers"])
-        : {},
-    );
-    const key = api_key || NO_KEY_REQUIRED;
+    const key = connection.api_key.trim() || NO_KEY_REQUIRED;
     let models: string[];
-    if (protocol === "google-generative-ai") {
+    if (connection.protocol === "google-generative-ai") {
       models = await fetch_google_available_models(base_url, { "x-goog-api-key": key, ...headers });
     } else {
-      const anthropic = protocol === "anthropic-messages";
-      const path = anthropic || protocol === "mistral-conversations" ? "/v1/models" : "/models";
+      // Anthropic 与 Mistral 需走 /v1/models；Anthropic 额外要求协议版本头与 x-api-key。
+      const anthropic = connection.protocol === "anthropic-messages";
+      const path =
+        anthropic || connection.protocol === "mistral-conversations" ? "/v1/models" : "/models";
       const auth_headers: Record<string, string> = anthropic
         ? { "anthropic-version": "2023-06-01", "x-api-key": key, ...headers }
         : { authorization: `Bearer ${key}`, ...headers };
@@ -91,12 +92,13 @@ async function fetch_google_available_models(
   headers: Record<string, string>,
 ): Promise<string[]> {
   const models: string[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<string>(); // 记录已访问分页令牌，阻断循环分页
   let page_token: string | undefined;
   do {
     const url = new URL(`${base_url}/models`);
     url.searchParams.set("pageSize", String(GOOGLE_MODEL_LIST_PAGE_SIZE));
     if (page_token !== undefined) {
+      // 令牌重复或超过页数上限时中止，避免异常接口死循环。
       if (seen.has(page_token) || seen.size >= GOOGLE_MODEL_LIST_MAX_PAGES - 1)
         throw new Error("Invalid Google model list pagination");
       seen.add(page_token);
@@ -111,9 +113,7 @@ async function fetch_google_available_models(
   return models;
 }
 
-/**
- * fetch 只负责 HTTP，并把非成功状态收窄为安全公开详情；列表字段解释留在调用点。
- */
+/** fetch 只负责 HTTP，并把非成功状态收窄为安全公开详情；列表字段解释留在调用点。 */
 async function fetch_json(
   url: string,
   headers: Record<string, string>,
@@ -131,9 +131,7 @@ async function fetch_json(
   return (await response.json()) as JsonValue;
 }
 
-/**
- * 读取 HTTP 模型列表数组结构，坏项直接跳过。
- */
+/** 读取 HTTP 模型列表数组结构，坏项直接跳过。 */
 function read_response_model_ids(data: JsonValue, array_key: string, id_key: string): string[] {
   const record = read_json_record(data);
   const items = record[array_key];

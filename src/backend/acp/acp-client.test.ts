@@ -38,7 +38,7 @@ function request(stream: PassThrough) {
 it("CLI 回退到原生工具时拒绝授权，仅为产品桥接工具选择单次许可", () => {
   const { stdin, stdout } = connect();
   const outcomes = [];
-  for (const name of ["write_file", "mcp_lg-bridge_workspace"]) {
+  for (const name of ["write_file", "mcp_linguagacha_workspace"]) {
     stdout.write(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -221,6 +221,23 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
     expect(reply.context_used).toBe(expected);
   }
   expect(observed).toHaveBeenCalledWith("m", { window });
+
+  const probing = client.probe_models(
+    "session",
+    [{ id: "m" }, { id: "orch" }],
+    new AbortController().signal,
+  );
+  const probe_rpc = request(stdin);
+  expect(probe_rpc).toMatchObject({
+    method: "session/set_config_option",
+    params: { sessionId: "session", configId: "model", value: "orch" },
+  });
+  send(stdout, {
+    id: probe_rpc.id,
+    result: { configOptions: [{ id: "model", currentValue: "orch" }] },
+  });
+  await probing;
+  expect(observed).toHaveBeenCalledWith("orch", { levels: ["DEFAULT"] });
 
   const closing = client.close_session("session");
   const close_rpc = request(stdin);

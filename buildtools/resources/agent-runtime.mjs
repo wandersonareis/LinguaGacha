@@ -7,7 +7,13 @@ import { build } from "vite";
 const AGENT_SDK_PACKAGES = [
   { name: "@lg/generic", entries: { index: "src/backend/agent/generic/index.ts" } },
   { name: "@lg/project", entries: { index: "src/backend/agent/project/index.ts" } },
-  { name: "@lg/utils", entries: { "literal-matcher": "src/shared/text/literal-matcher.ts" } },
+  {
+    name: "@lg/utils",
+    entries: {
+      "literal-matcher": "src/shared/text/literal-matcher.ts",
+      downloader: "src/native/downloader.ts",
+    },
+  },
   { name: "@lg/uv", entries: { index: "src/backend/agent/uv/index.ts" } },
   { name: "@lg/npm", entries: { index: "src/backend/agent/npm/index.ts" } },
   { name: "@lg/image", entries: { index: "src/backend/agent/image/index.ts" } },
@@ -17,7 +23,7 @@ const AGENT_SDK_PACKAGES = [
 ];
 
 /** Agent 代码目录由一次 Vite 构建完整拥有，每次都整体重建。 */
-export async function build_agent_runtime({ root, output }) {
+export async function build_agent_runtime({ root, output, minify }) {
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   await writeFile(
@@ -60,7 +66,7 @@ export async function build_agent_runtime({ root, output }) {
       target: "node26",
       outDir: output,
       emptyOutDir: false,
-      minify: false,
+      minify,
       lib: {
         entry: Object.fromEntries(
           Object.entries(entries).map(([name, file]) => [name, path.join(root, file)]),
