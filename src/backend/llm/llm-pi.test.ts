@@ -247,6 +247,82 @@ describe("pi-ai 请求适配", () => {
     },
   );
 
+  it.each([
+    ["自动补会话头", false, "test-session"],
+    ["尊重显式会话头", true, "manual-session"],
+  ] as const)("自定义供应商指向 OpenCode 时%s", async (_label, custom_headers, expected) => {
+    const original_fetch = globalThis.fetch;
+    const process_fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = process_fetch;
+    try {
+      const snapshot = read_snapshot(
+        create_model({
+          provider: "custom",
+          protocol: "openai-completions",
+          api_url: "https://opencode.ai/inference/go/v1",
+          model_id: "deepseek-v4.1-flash",
+          request: {
+            extra_headers_custom_enable: custom_headers,
+            extra_headers: { "x-opencode-session": "manual-session" },
+            extra_body_custom_enable: false,
+          },
+        }),
+      );
+      const request = create_pi_request(
+        snapshot,
+        [{ role: "user", content: "ping" }],
+        new AbortController().signal,
+      );
+
+      await request.stream(request.model, request.context, request.options).result();
+
+      expect(process_fetch).toHaveBeenCalledOnce();
+      const headers = new Request(...process_fetch.mock.calls[0]!).headers;
+      expect(headers.get("x-opencode-session")).toBe(expected);
+    } finally {
+      globalThis.fetch = original_fetch;
+    }
+  });
+
+  it("非 OpenCode 地址不补会话头", async () => {
+    const original_fetch = globalThis.fetch;
+    const process_fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = process_fetch;
+    try {
+      const snapshot = read_snapshot(
+        create_model({
+          provider: "custom",
+          api_url: "https://relay.example/v1",
+          model_id: "deepseek-v4.1-flash",
+        }),
+      );
+      const request = create_pi_request(
+        snapshot,
+        [{ role: "user", content: "ping" }],
+        new AbortController().signal,
+      );
+
+      await request.stream(request.model, request.context, request.options).result();
+
+      const headers = new Request(...process_fetch.mock.calls[0]!).headers;
+      expect(headers.has("x-opencode-session")).toBe(false);
+    } finally {
+      globalThis.fetch = original_fetch;
+    }
+  });
+
   it("在协议转换前拒绝空业务提示词", () => {
     const snapshot = read_snapshot(create_model({ protocol: "openai-responses" }));
 

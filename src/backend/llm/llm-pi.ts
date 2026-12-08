@@ -4,6 +4,7 @@ import {
   normalizeContext,
   type Model as PiModel,
   type ModelThinkingLevel as PiModelThinkingLevel,
+  type ProviderHeaders,
   type ProviderStreams,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
@@ -217,6 +218,9 @@ const PI_ADAPTERS = {
   "mistral-conversations": { provider: "mistral", load: mistralConversationsApi },
 } as const;
 
+const OPENCODE_HOST = "opencode.ai";
+const OPENCODE_SESSION_HEADER = "x-opencode-session";
+
 function resolve_pi_transport(
   snapshot: ModelRequestSnapshot,
 ): ProviderStreams & { api: ModelProtocol; provider: string } {
@@ -224,8 +228,39 @@ function resolve_pi_transport(
   if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];
   const id = snapshot.provider_id_pi;
-  const { stream, streamSimple } = resolve_pi_provider_streams(id, api) ?? adapter.load();
-  return { api, provider: id || adapter.provider, stream, streamSimple };
+  const streams = resolve_pi_provider_streams(id, api) ?? adapter.load();
+  // 自定义供应商也可能指向 OpenCode：网关按 hostname 要求会话头，不能只依赖 SDK 的原生供应商包装。
+  const transport =
+    URL.parse(snapshot.endpoint.base_url)?.hostname === OPENCODE_HOST
+      ? with_opencode_session_header(streams)
+      : streams;
+  return { api, provider: id || adapter.provider, ...transport };
+}
+
+/** 在最终派发前补会话路由头；调用方显式提供的请求头优先。 */
+function with_opencode_session_header(streams: ProviderStreams): ProviderStreams {
+  const add_session = <T extends { sessionId?: string; headers?: ProviderHeaders }>(
+    options: T | undefined,
+  ): T | undefined => {
+    const session_id = options?.sessionId;
+    if (!session_id || has_header(options?.headers, OPENCODE_SESSION_HEADER)) return options;
+    return {
+      ...options,
+      headers: { ...options?.headers, [OPENCODE_SESSION_HEADER]: session_id },
+    };
+  };
+  return {
+    ...streams,
+    stream: (model, context, options) => streams.stream(model, context, add_session(options)),
+    streamSimple: (model, context, options) =>
+      streams.streamSimple(model, context, add_session(options)),
+  };
+}
+
+/** 请求头名大小写不敏感，保持与 Pi 的合并语义一致。 */
+function has_header(headers: ProviderHeaders | undefined, name: string): boolean {
+  const expected = name.toLowerCase();
+  return Object.keys(headers ?? {}).some((key) => key.toLowerCase() === expected);
 }
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */

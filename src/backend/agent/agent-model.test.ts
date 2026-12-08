@@ -487,6 +487,41 @@ describe("Agent 模型注册", () => {
     expect(headers.get("user-agent")).toBe(TEST_USER_AGENT);
   });
 
+  it("自定义供应商指向 OpenCode 接入点时 Agent 仍发送会话身份", async () => {
+    const { openAICompletionsApi } = await vi.importActual<
+      typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
+    >("@earendil-works/pi-ai/api/openai-completions.lazy");
+    api_mocks.streamSimple.mockImplementationOnce(openAICompletionsApi().streamSimple);
+    const runtime = createModels();
+    const resolved = register_agent_model(
+      runtime,
+      build_config("openai-completions", {
+        provider: "custom",
+        api_url: "https://opencode.ai/inference/go/v1",
+      }),
+      TEST_REQUEST_IDENTITY,
+      catalog,
+      providers,
+    );
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    await runtime
+      .streamSimple(
+        resolved.model,
+        { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
+        { fetch, maxRetries: 0, sessionId: "agent-session" },
+      )
+      .result();
+    expect(fetch).toHaveBeenCalledOnce();
+    const headers = new Request(...fetch.mock.calls[0]!).headers;
+    expect(headers.get("x-opencode-session")).toBe("agent-session");
+  });
+
   it("Agent 注册时保留目录的显式关闭映射", () => {
     const runtime = createModels();
     const entry: PiCatalogModel = {
