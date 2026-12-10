@@ -50,18 +50,21 @@ export function BackupsPage(): JSX.Element {
     [locale],
   );
 
-  const reload = useCallback(async () => {
-    set_status("loading");
-    try {
-      set_list(await api_fetch<ProjectBackupListResponse>("/api/session/project/backup/list", {}));
-      set_status("ready");
-    } catch {
-      set_status("error");
-    }
+  const reload = useCallback((): void => {
+    // 状态在请求回调里落定；加载态取自初值与重试事件，effect 内不同步 setState。
+    void api_fetch<ProjectBackupListResponse>("/api/session/project/backup/list", {}).then(
+      (next) => {
+        set_list(next);
+        set_status("ready");
+      },
+      () => {
+        set_status("error");
+      },
+    );
   }, [api_fetch]);
 
   useEffect(() => {
-    void reload();
+    reload();
   }, [reload]);
 
   /** 手动备份返回最新列表，避免再发一次读取请求。 */
@@ -139,7 +142,15 @@ export function BackupsPage(): JSX.Element {
       </header>
 
       {status === "loading" && <AppContentState status="loading" />}
-      {status === "error" && <AppContentState status="error" on_retry={() => void reload()} />}
+      {status === "error" && (
+        <AppContentState
+          status="error"
+          on_retry={() => {
+            set_status("loading");
+            reload();
+          }}
+        />
+      )}
 
       {status === "ready" && list !== null && (
         <>

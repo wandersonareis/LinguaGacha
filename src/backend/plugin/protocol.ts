@@ -9,6 +9,12 @@ import { AppError } from "../../shared/error";
 /** 插件宿主协议版本；两端在执行任何插件代码前先核对。 */
 export const PLUGIN_API_VERSION = 1;
 
+/** 错误码与消息只接受字符串，其余构件按协议默认值处理，避免对象落入默认字符串化。 */
+function read_error_text(record: JsonRecord, key: string, fallback: string): string {
+  const text = record[key];
+  return typeof text === "string" ? text : fallback;
+}
+
 export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 export const PLUGIN_FILE_TYPE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 export const PLUGIN_EXTENSION_PATTERN = /^\.[a-z0-9]+$/u;
@@ -182,8 +188,8 @@ export function read_plugin_host_signal(value: unknown): PluginHostSignal | null
       v: PLUGIN_API_VERSION,
       type: "fatal",
       error: {
-        code: String(value["error"]["code"] ?? "runtime.internal_invariant"),
-        message: String(value["error"]["message"] ?? ""),
+        code: read_error_text(value["error"], "code", "runtime.internal_invariant"),
+        message: read_error_text(value["error"], "message", ""),
       },
     };
   }
@@ -205,8 +211,8 @@ export function read_plugin_host_response(value: unknown): PluginHostResponse {
       id,
       ok: false,
       error: {
-        code: String(value["error"]["code"] ?? "request.validation_failed"),
-        message: String(value["error"]["message"] ?? ""),
+        code: read_error_text(value["error"], "code", "request.validation_failed"),
+        message: read_error_text(value["error"], "message", ""),
       },
     };
   }

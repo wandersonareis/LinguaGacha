@@ -238,9 +238,24 @@ export const pt_br_agent_page = {
       b: "N-não estou corando!",
       c: "Cutuca de novo que eu fico de mal!",
     },
+    bump: {
+      a: "Aia~",
+      b: "Opa, quase bati a cabeça!",
+      c: "Me joga mais devagar, Aibō~",
+    },
     dizzy: {
       a: "Ufa… tudo está girando…",
       b: "Aibō, isso foi alto demais!",
+    },
+    working: {
+      a: "Hmm… deixa eu pensar no melhor jeito~",
+      b: "Estou cuidando disso direitinho, só um instante~",
+      c: "Sem pressa, Aibō, deixa comigo~",
+    },
+    batch_working: {
+      a: "Traduzindo a todo vapor!",
+      b: "Um por um, avançando firme~",
+      c: "Humpf, um lote desses é moleza!",
     },
     tips: {
       search_model: {

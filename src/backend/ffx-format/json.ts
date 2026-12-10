@@ -67,7 +67,9 @@ function detect_json_format(data: JsonDocument): JsonFormat {
       continue;
     }
     if (rawVersion !== 2) {
-      throw new Error(`FFX JSON: versão de formato ${String(rawVersion)} não suportada (máximo 2)`);
+      throw new Error(
+        `FFX JSON: versão de formato ${typeof rawVersion === "number" ? rawVersion : JSON.stringify(rawVersion)} não suportada (máximo 2)`,
+      );
     }
     const entrySource = read_language(metadata["source_lang"]);
     const entryTarget = read_language(metadata["target_lang"]);

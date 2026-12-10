@@ -1,4 +1,9 @@
-import { read_json_record as record, read_json_integer, type JsonRecord } from "../../domain/json";
+import {
+  read_json_record as record,
+  read_json_integer,
+  read_json_string,
+  type JsonRecord,
+} from "../../domain/json";
 import { is_model_thinking_level, type ModelThinkingLevel } from "../../domain/model";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { LLMContent } from "../llm/llm-types";
@@ -20,8 +25,9 @@ export function normalize_acp_usage(usage: JsonRecord) {
   };
 }
 
-export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，线级工具前缀为 mcp_linguagacha_
+export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，供桥接服务与权限放行共用
 const ACP_AUTH_REQUIRED_CODE = -32000; // agy 未登录时的 JSON-RPC 错误码
+const ACP_NON_RETRYABLE_CODES = new Set([-32700, -32600, -32601, -32602]); // 确定性 JSON-RPC 协议或参数错误，重试无意义
 const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu; // 识别限流错误文案的匹配模式
 const RPC_TIMEOUT_MS = 60_000; // 普通 JSON-RPC 往返超时（毫秒）
 const CLOSE_GRACE_MS = 1500; // 关闭会话或取消生成后的等待宽限（毫秒）
@@ -31,19 +37,24 @@ const MAX_FRAME_BYTES = 32 * 1024 * 1024; // 单条 stdout JSON 帧字节上限
 const IDLE_MS = 600_000; // 限制在途 prompt 连续无更新的时长。
 const PLACEHOLDER_MODEL = /^MODEL_PLACEHOLDER_[A-Za-z0-9_]+$/u; // 过滤 agy 内部占位符模型 ID
 
+/** 发往 ACP session/prompt 的内容块，视频以嵌入式二进制资源承载。 */
+export type AcpPromptBlock =
+  | { type: "text"; text: string }
+  | { type: "image" | "audio"; mimeType: string; data: string }
+  | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
 type AcpChunk = { type: "text" | "thinking"; text: string }; // 单次流式增量文本或思考片段
 export type AcpPromptResult = { result: JsonRecord; context_used?: number }; // prompt 回执及可选上下文占用读数
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
   text.replace(/(^\/|(?<!\S)\/(?:plan|usage|logout)\b)/gu, (match) => "\u200b" + match);
-/** 用户正文按 ACP 文本块和图片块分别传输。 */
+/** 将用户输入映射为 ACP 内容块；具体格式与大小限制由对端校验。 */
 export function to_acp_prompt_blocks(
   content: string | readonly (LLMContent | TextContent | ImageContent)[],
-) {
+): AcpPromptBlock[] {
   if (typeof content === "string")
     return [{ type: "text", text: neutralize_slash_commands(content) }];
-  return content.map((part) => {
+  return content.map((part, index) => {
     if (part.type === "text") return { type: "text", text: neutralize_slash_commands(part.text) };
     if (part.type === "image")
       return {
@@ -51,10 +62,26 @@ export function to_acp_prompt_blocks(
         mimeType: "mime_type" in part ? part.mime_type : part.mimeType,
         data: part.data,
       };
-    throw create_provider_error("Antigravity supports text and image input only", undefined, {
-      retryable: false,
-    });
+    if (part.type === "audio") return { type: "audio", mimeType: part.mime_type, data: part.data };
+    return {
+      type: "resource",
+      resource: {
+        uri: `attachment://media-${index}`,
+        mimeType: part.mime_type,
+        blob: part.data,
+      },
+    };
   });
+}
+
+/** 仅放行本会话桥接的 MCP 工具，兼容旧版平铺工具名与新版 call_mcp_tool 分发。 */
+function is_bridge_tool_call(tool_call: JsonRecord): boolean {
+  const name = tool_call["name"];
+  if (typeof name !== "string") return false;
+  if (name.startsWith(`mcp_${ACP_MCP_BRIDGE_NAME}_`)) return true;
+  return (
+    name === "call_mcp_tool" && record(tool_call["rawInput"])["ServerName"] === ACP_MCP_BRIDGE_NAME
+  );
 }
 
 /** 从 session/update 载荷中提取正文或思考增量。 */
@@ -152,7 +179,7 @@ export function model_options(session: JsonRecord) {
     (item) => {
       const id = item["value"] ?? item["modelId"];
       return typeof id === "string" && !PLACEHOLDER_MODEL.test(id)
-        ? [{ id, name: String(item["name"] ?? id) }]
+        ? [{ id, name: read_json_string(item["name"], id) }]
         : [];
     },
   );
@@ -166,6 +193,8 @@ export type AcpCapabilityReader = {
 export class AcpClient {
   private append_supported = false; // 对端是否支持 _meta.antigravity.systemPrompt.append
   private list_supported = false; // 对端是否支持无副作用的 session/list 探活
+  private audio_supported = false; // 对端是否支持 ACP audio 内容块
+  private embedded_context_supported = false; // 对端是否支持 ACP resource 内联二进制资源块
   private readonly options = new Map<string, JsonRecord[]>(); // 各会话最新一次回执的 configOptions
   private readonly prompts = new Map<
     string,
@@ -182,7 +211,7 @@ export class AcpClient {
     if (!id) return;
     const thought = find_thought_option(options);
     const levels = records(thought?.["options"])
-      .map((o) => String(o["value"]).toUpperCase())
+      .map((o) => read_json_string(o["value"]).toUpperCase())
       .filter(is_model_thinking_level);
     this.observe(id, { levels: ["DEFAULT", ...levels] });
   }
@@ -315,13 +344,18 @@ export class AcpClient {
         return;
       if (id === undefined) return;
       if (method === "session/request_permission") {
-        const name = record(params["toolCall"])["name"];
-        const allow =
-          typeof name === "string" && name.startsWith("mcp_" + ACP_MCP_BRIDGE_NAME + "_")
-            ? records(params["options"]).find(
-                (o) => o["kind"] === "allow_once" || o["optionId"] === "allow",
-              )
-            : undefined;
+        const tool_call = record(params["toolCall"]);
+        const allow = is_bridge_tool_call(tool_call)
+          ? records(params["options"]).find(
+              (o) => o["kind"] === "allow_once" || o["optionId"] === "allow",
+            )
+          : undefined;
+        if (!allow)
+          this.report(
+            create_provider_error(
+              `ACP permission denied: ${read_json_string(tool_call["name"], "unknown")}`,
+            ),
+          );
         this.send({
           id,
           result: {
@@ -338,16 +372,21 @@ export class AcpClient {
     const reply = this.pending.get(id);
     if (msg["error"]) {
       const error = record(msg["error"]);
-      if (error["code"] === ACP_AUTH_REQUIRED_CODE) this.observe_auth("disconnected");
+      const code = error["code"];
+      if (code === ACP_AUTH_REQUIRED_CODE) this.observe_auth("disconnected");
+      const rate_limited = RATE_LIMIT.test(read_json_string(error["message"]));
       reply?.reject(
-        error["code"] === ACP_AUTH_REQUIRED_CODE
+        code === ACP_AUTH_REQUIRED_CODE
           ? new AppError("model.auth_required", {
               message:
                 'Antigravity CLI is not signed in. Run "agy" or "agy acp --login" to sign in.',
             })
           : create_provider_error(
               error,
-              RATE_LIMIT.test(String(error["message"])) ? 429 : undefined,
+              rate_limited ? 429 : undefined,
+              !rate_limited && typeof code === "number" && ACP_NON_RETRYABLE_CODES.has(code)
+                ? { retryable: false }
+                : undefined,
             ),
       );
     } else reply?.resolve(record(msg["result"]));
@@ -393,6 +432,9 @@ export class AcpClient {
     const capabilities = record(result["agentCapabilities"]);
     const meta = record(capabilities["_meta"]);
     this.append_supported = record(record(meta["antigravity"])["systemPrompt"])["append"] === true;
+    const prompt_capabilities = record(capabilities["promptCapabilities"]);
+    this.audio_supported = prompt_capabilities["audio"] === true;
+    this.embedded_context_supported = prompt_capabilities["embeddedContext"] === true;
     // ACP 以能力对象 `{}` 声明支持而非布尔值，非假即视为支持。
     const sessions = record(
       capabilities["sessionCapabilities"] ?? capabilities["session_capabilities"],
@@ -503,11 +545,20 @@ export class AcpClient {
   /** 收集本轮更新与回执，取消只作用于当前会话。 */
   async prompt(
     sessionId: string,
-    prompt: unknown[],
+    prompt: readonly AcpPromptBlock[],
     signal: AbortSignal,
     update: (chunk: AcpChunk) => void,
   ): Promise<AcpPromptResult> {
     signal.throwIfAborted();
+    // 旧版 agy 会静默忽略不支持的内容块，发包前按握手声明拦截以免模型空读。
+    if (!this.audio_supported && prompt.some((block) => block.type === "audio"))
+      throw create_provider_error("Update Antigravity CLI to support audio input", undefined, {
+        retryable: false,
+      });
+    if (!this.embedded_context_supported && prompt.some((block) => block.type === "resource"))
+      throw create_provider_error("Update Antigravity CLI to support video input", undefined, {
+        retryable: false,
+      });
     let notice_error: AppError | undefined;
     let context_used: number | undefined;
     const timeout = new AbortController();

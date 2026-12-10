@@ -37,14 +37,17 @@ export function PluginsPage(): JSX.Element {
   const [refreshing, set_refreshing] = useState(false);
   const [pending, set_pending] = useState<Plugin | null>(null);
 
-  const reload = useCallback(async () => {
-    set_status("loading");
-    try {
-      set_snapshot(await api_fetch<Snapshot>("/api/plugins/snapshot", {}));
-      set_status("ready");
-    } catch {
-      set_status("error");
-    }
+  const reload = useCallback((): void => {
+    // 状态在请求回调里落定；加载态取自初值与重试事件，effect 内不同步 setState。
+    void api_fetch<Snapshot>("/api/plugins/snapshot", {}).then(
+      (next) => {
+        set_snapshot(next);
+        set_status("ready");
+      },
+      () => {
+        set_status("error");
+      },
+    );
   }, []);
 
   /** 刷新要求后端重新扫描插件目录并重载入口，列表保留到新快照到达。 */
@@ -62,7 +65,7 @@ export function PluginsPage(): JSX.Element {
   }, [refreshing, t]);
 
   useEffect(() => {
-    void reload();
+    reload();
   }, [reload]);
 
   async function apply(plugin: Plugin, enabled: boolean): Promise<void> {
@@ -99,7 +102,13 @@ export function PluginsPage(): JSX.Element {
   if (status === "error" || snapshot === null)
     return (
       <div className="plugins-page page-shell page-shell--full">
-        <AppContentState status="error" on_retry={() => void reload()} />
+        <AppContentState
+          status="error"
+          on_retry={() => {
+            set_status("loading");
+            reload();
+          }}
+        />
       </div>
     );
 

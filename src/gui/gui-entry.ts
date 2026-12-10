@@ -7,13 +7,14 @@ import {
 } from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
+import { ProxyHttpClient } from "../native/proxy-http-client";
 import { app, BrowserWindow, crashReporter, session, shell } from "electron";
 import path from "node:path";
 
 import * as AppErrors from "../shared/error";
 import { create_pdf_host } from "../native/pdf-host";
 import { create_image_text_host } from "../native/image-text-host";
-import { prepare_agent_image } from "../native/agent-image-host";
+import { create_agent_image_host } from "../native/agent-image-host";
 import type { BackendRuntimeReady } from "../shared/backend-runtime";
 import { register_desktop_ipc_handlers } from "./shell/desktop-ipc-host";
 import { pick_save_path } from "./shell/path-dialog";
@@ -28,7 +29,7 @@ import { type LogWindowHost } from "./shell/log-window-host";
 import { install_main_fatal_error_handler } from "./shell/main-fatal-error-handler";
 import { try_show_native_error_dialog } from "./shell/native-error-dialog";
 import { create_renderer_process_diagnostics_registry } from "./shell/renderer-process-diagnostics";
-import { send_desktop_active_ping } from "./shell/desktop-active-ping";
+import { create_desktop_active_ping, type DesktopActivePing } from "./shell/desktop-active-ping";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
 import { default_native_fs } from "../native/native-fs";
@@ -46,7 +47,6 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     app.exit(0);
     return;
   }
-  const active_ping_controller = new AbortController(); // 退出时取消上报，不等待统计请求。
   let tray_host: DesktopTrayHost | null = null;
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
@@ -62,6 +62,8 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   let win: BrowserWindow | null = null; // 主窗口是桌面宿主的唯一工作台窗口，关闭后引用必须归零，避免 IPC 误用失效窗口
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
   let desktop_update_service: DesktopUpdateService | null = null; // 更新下载和启动副作用只在 main 的单一服务入口执行
+  let update_http_client: ProxyHttpClient | null = null; // 更新专用 HTTP/1.1 连接池，规避 Chromium HTTP/2 单连接多路复用限制
+  let active_ping: DesktopActivePing | null = null; // 活跃上报与窗口焦点生命周期绑定，退出时统一取消
   let shutdown_promise: Promise<void> | null = null; // 所有退出请求等待同一次清理与退出动作
 
   /**
@@ -88,6 +90,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       .catch((error: unknown) => console.warn("旧发行资源目录清理失败。", error));
   const pdf_host = create_pdf_host(app_resources);
   const image_text_host = create_image_text_host(app_resources);
+  const agent_image_host = create_agent_image_host();
   const backend_runtime = new BackendRuntimeClient({
     workerEntryUrl: options.backendRuntimeWorkerEntryUrl,
     appRoot: app_root,
@@ -95,7 +98,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     resources: app_resources,
     pdfHost: pdf_host,
     imageTextHost: image_text_host,
-    imageHost: prepare_agent_image,
+    imageHost: agent_image_host,
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     openDirectory: open_directory,
     pickSavePath: async (default_name) => {
@@ -189,11 +192,13 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         const failures: unknown[] = [];
         // 逐项等待，任一资源释放失败仍继续清理后续资源。
         for (const close of [
-          () => active_ping_controller.abort(),
+          () => active_ping?.dispose(),
           () => backend_runtime.stop(),
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
+          () => agent_image_host.dispose(),
           () => desktop_update_service?.dispose(),
+          () => update_http_client?.dispose(),
           () => tray_host?.dispose(),
         ]) {
           try {
@@ -255,18 +260,23 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   });
 
   // Electron ready 后才能启动 Backend 和创建窗口，保证 app API 与原生资源都已可用。
-  app.whenReady().then(async () => {
+  void app.whenReady().then(async () => {
     let backend_started = false; // 启动失败时，已就绪的后端负责记录诊断。
     try {
       await configure_app_proxy();
       const backend_start_result = await backend_runtime.start();
       backend_started = true;
+      const http_client = new ProxyHttpClient(
+        { resolveProxy: (url) => session.defaultSession.resolveProxy(url) },
+        { redirects: "request" },
+      );
+      update_http_client = http_client;
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
-        // 发布检查、镜像探测与更新包下载共用默认 Session 的网络栈与代理规则。
+        // 发布检查、镜像探测与更新包下载沿用默认 Session 代理规则，并用独立 HTTP/1.1 连接池支持多连接分块。
         runtime: {
-          fetch: (url, init) => session.defaultSession.fetch(url, init),
+          fetch: (url, init) => http_client.fetch(url, init),
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();
@@ -295,11 +305,15 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       app.on("activate", open);
       open();
       if (app.isPackaged) {
-        void send_desktop_active_ping({
+        active_ping = create_desktop_active_ping({
           version: backend_start_result.appVersion,
-          readLanguage: async () => language,
-          signal: active_ping_controller.signal,
+          readLanguage: () => backend_runtime.readAppLanguage(),
         });
+        // 仅在窗口获得焦点时检查跨日补报或冷却后有限补试，不设后台轮询。
+        app.on("browser-window-focus", () => {
+          void active_ping?.trigger();
+        });
+        void active_ping.trigger(language);
       }
     } catch (error) {
       try {

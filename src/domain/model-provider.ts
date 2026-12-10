@@ -1,4 +1,4 @@
-import type { JsonRecord } from "./json";
+import { read_json_string, type JsonRecord } from "./json";
 import type { ModelConfig } from "./model";
 
 export const MODEL_AUTH_MODES = ["key", "siwc", "agyacp"] as const; // 供应商支持的认证方式
@@ -19,6 +19,8 @@ export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
 export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri" | "audio_url"; // Responses 协议音频输入编码方式
   supports_reasoning_summary?: false; // 显式声明不支持推理摘要
+  user_agent?: string; // 供应商默认 User-Agent，用户自定义请求头仍优先覆盖
+  default_body?: Readonly<JsonRecord>; // 供应商默认请求体字段，用户自定义请求体仍优先覆盖
 }>;
 
 export const MODEL_GROUPS = ["llm_preset", "llm_user"] as const; // 保存和展示共用此顺序。
@@ -139,14 +141,14 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     // 非 `key` 供应商始终显式回显模板固定地址与占位密钥；`key` 供应商读取旧空串时按模板默认值回落。
     api_url:
       auth === "key"
-        ? String(record["api_url"] ?? "").trim() || rule?.urls[protocol] || ""
+        ? read_json_string(record["api_url"]).trim() || rule?.urls[protocol] || ""
         : (rule?.urls[protocol] ??
           (protocol === "antigravity-acp" ? NO_URL_REQUIRED : CHATGPT_BASE_URL)),
     api_key:
       auth === "key"
-        ? String(record["api_key"] ?? "").trim() || rule?.api_key || ""
+        ? read_json_string(record["api_key"]).trim() || rule?.api_key || ""
         : rule?.api_key || NO_KEY_REQUIRED,
-    model_id: String(record["model_id"] ?? ""),
+    model_id: read_json_string(record["model_id"]),
   };
 }
 
@@ -155,9 +157,19 @@ export function get_provider_display_name(rule: ProviderRule, locale: string): s
   return locale === "zh-CN" && rule.name_zh ? rule.name_zh : rule.name;
 }
 
-/** Sakura 供应商身份承载专用翻译语义，与传输协议无关。 */
-export function is_sakura_model(model: Readonly<{ provider?: unknown }>): boolean {
-  return model.provider === "sakura";
+export const DEDICATED_TRANSLATION_PROVIDERS = ["sakura", "hy-mt3", "index-translate"] as const; // 使用专用中文提示词与纯文本逐行协议的翻译模型供应商
+export type DedicatedTranslationProvider = (typeof DEDICATED_TRANSLATION_PROVIDERS)[number];
+
+/** 识别专用翻译模型供应商身份，与传输协议无关。 */
+export function resolve_dedicated_translation_provider(
+  model: Readonly<{ provider?: unknown }>,
+): DedicatedTranslationProvider | null {
+  return DEDICATED_TRANSLATION_PROVIDERS.find((provider) => provider === model.provider) ?? null;
+}
+
+/** 判断模型是否走专用翻译模型链路（纯文本逐行协议、跳过云端能力目录匹配）。 */
+export function is_dedicated_translation_model(model: Readonly<{ provider?: unknown }>): boolean {
+  return resolve_dedicated_translation_provider(model) !== null;
 }
 
 /** Google 两种传输共享请求字段和思考设置。 */

@@ -4,7 +4,7 @@
 <p align='center'>만화 게임 오디오·동영상 전자책 · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
 ## 🌍 README
-- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) ]
+- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 개요
 - [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), 번역에 특화된 차세대 `AGENT Harness`
@@ -80,9 +80,14 @@
 - 각 기능에 대한 더 자세한 설명은 [Wiki](https://github.com/neavo/LinguaGacha/wiki)에서 확인할 수 있습니다
 
 ## 📅 최근 업데이트
-- 20261207 v0.146.0
-  - 주문은 `Lingua 아가씨`입니까? [#1184](../../issues/1184)
-  - 수정 및 개선 [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.2
+  - 베트남어 인터페이스 추가 @kenrori
+  - `Hy-MT3` 및 `Bilibili-Index` 번역 모델 추가 [#1199](../../issues/1199)
+  - `오디오/비디오` 번역 흐름 최적화
+    - 처리 속도 대폭 향상 [#1194](../../issues/1194)
+    - 오디오 인식 언어를 `14`개로 확대 [#1196](../../issues/1196)
+  - `Antigravity`가 이미지 및 오디오/비디오를 올바르게 인식하지 못하던 문제 수정 [#1201](../../issues/1201)
+  - 수정 및 개선 [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ 자주 묻는 질문
 - `AGENT` 없이 번역할 수 있나요\

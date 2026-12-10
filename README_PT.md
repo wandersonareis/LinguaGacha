@@ -7,7 +7,7 @@
 &ensp;
 
 ## 🌍 README
-- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) ]
+- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 Visão Geral
 - [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), um `AGENT Harness` de nova geração especializado em tradução
@@ -83,9 +83,14 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261207 v0.146.0
-  - Is the Order a `Lingua-chan`? [#1184](../../issues/1184)
-  - Correções e melhorias [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.2
+  - Adicionada interface em vietnamita @kenrori
+  - Adicionados os modelos de tradução `Hy-MT3` e `Bilibili-Index` [#1199](../../issues/1199)
+  - Otimizado o fluxo de tradução de `Áudio/Vídeo`
+    - Velocidade de processamento significativamente melhorada [#1194](../../issues/1194)
+    - Idiomas de reconhecimento de áudio expandidos para `14` [#1196](../../issues/1196)
+  - Corrigido o problema em que o `Antigravity` não conseguia reconhecer corretamente imagens e áudio/vídeo [#1201](../../issues/1201)
+  - Correções e melhorias [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

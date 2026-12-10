@@ -1,6 +1,6 @@
 ---
 name: media
-description: 翻译、审校、分析、修改音视频文件（含 .media 文件）前必须加载
+description: 翻译、审校、分析、修改独立音视频、用户指定音视频或 .media 资产前必须加载
 ---
 
 本技能提供音视频的本地识别、画面文字识别、对白核对、字幕渲染与纯音频双语成片方法。技能包自包含模型下载、本地推理、FFmpeg 与成片脚本；应用提供工程快照、共享模型目录与资源租约以及 `@lg/media` 包契约校验。
@@ -22,47 +22,41 @@ description: 翻译、审校、分析、修改音视频文件（含 .media 文�
 
 # 来源调查
 
-准备依赖后，先用 `media.inspect(来源)` 确定分支，再按流信息处理：
+按 `project-operation` 确认适用范围，准备依赖后调用 `media.inspect(来源)` 检查流信息：
 
+- **适用范围**：处理独立音视频、已有 `.media` 资产，以及用户按 `project-operation` 明确指定的游戏音视频（不扫描游戏其余媒体）。
 - **文本字幕流**：存在时先向用户确认是否改为直接提取字幕（推荐优先直接提取，避免耗时本地识别）；确认后用 `media.ffmpeg(args)` 导出并按 `project-operation` 导入。
 - **多条音轨**：存在时列出各音轨的索引、语言与声道信息，请用户选择目标音轨；`track` 为 `inspect` 返回 `audio` 中从 `0` 开始的索引。
-- **原文语言**：有音轨时仅支持中、英、日、韩及 `ALL` 自动识别；其他语言会使 `prepare` 报错，直接告知用户不支持该语言的对白识别。
+- **原文语言**：有音轨时支持中、英、日、韩、阿、德、法、波、西、意、葡、越（12 语种）及 `ALL` 自动识别；其他语言会使 `prepare` 报错，直接告知用户不支持该语言的对白识别。
 
 # 导入准备
 
 ## 环境与设备
 
-常规入口统一从 `read_skill` 返回的 `base_url` 动态导入同包脚本：
-
-```js
-const media = await import(new URL('scripts/media.mjs', base_url).href);
-const recognize = await import(new URL('scripts/recognize.mjs', base_url).href);
-```
-
-按 `media.mjs` 提供的固定版本清单安装共享依赖（纯音频成片不需要识别模型）：
+常规入口统一从 `read_skill` 返回的 `base_url` 动态导入同包脚本（`scripts/media.mjs`、`scripts/recognize.mjs`）。任何阶段首次执行前，先在独立调用中核对共享依赖缺口；需要识别或检测时同步核对模型缺口（纯音频成片不需要识别模型）：
 
 ```js
 import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 
 const media = await import(new URL('scripts/media.mjs', base_url).href);
-await npm.run(['install', '--save-exact', ...media.NPM_DEPENDENCIES]);
-await uv.run(['add', ...media.PIP_DEPENDENCIES]);
-await media.prepare_models();
+console.log({
+  missingNpm: npm.missing(media.NPM_DEPENDENCIES),
+  missingPip: uv.missing(media.PIP_DEPENDENCIES),
+  missingModels: media.missing_models(), // 仅识别或检测时需要
+});
 ```
 
-- 忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准。
-- `media.missing_models()` 返回缺失模型的相对文件路径数组；`media.prepare_models()` 在共享 `models` 租约内下载、校验并支持断点续传。
-
-准备顺序：
-
-1. 在独立调用中按清单检查依赖（版本不符也算缺口）；需要识别或检测时同时调用 `media.missing_models()`。
-2. 用独立调用补齐缺口；首次准备识别模型前，先告知用户下载量约 550 MB，后续可复用。
-3. 调用 `media.inspect(来源)` 确定分支，按「来源调查」处理字幕流与音轨。
+1. **跳过或告知**：全部为空时直接进入后续步骤；存在缺口时先告知用户（首次准备识别模型说明下载量约 500 MB，后续可复用；仅依赖缺口说明将按清单更新共享依赖）。
+2. **按缺口补齐**：在独立调用中仅补齐存在缺口的项（忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准；`media.prepare_models()` 在共享 `models` 租约内下载、校验并支持断点续传）：
+   - npm：`await npm.run(['install', '--save-exact', ...missingNpm])`
+   - Python：`await uv.run(['add', ...missingPip])`
+   - 模型：`await media.prepare_models()`（仅识别或检测时需要）
+3. **流信息调查**：安装或升级依赖后，在**下一次** `workspace_run` 调用中再执行 `media.inspect(来源)`，按「来源调查」处理字幕流与音轨。
 
 ### 设备降级与重跑
 
-任务开始时令 `device = 'gpu'`。`prepare`、`scan`、`refine` 必须显式传入 `device`；技能脚本不自行切换设备，并在内部申请共享 `gpu` 租约（同一资源不可重入，调用方不要重复申请）：
+任务开始时令 `device = 'gpu'`，`prepare`、`scan`、`refine` 必须显式传入 `device`，对白识别始终在 CPU 运行且不占用 GPU 租约，视频画面检测与时间校准使用 GPU 并在内部申请共享 `gpu` 租约（不可重入，调用方不要重复申请）：
 
 - **租约排队**：多个工程并发使用 GPU 时会排队等待共享租约，期间可能较久无输出。排队等待或超时不属于脚本卡死，也不属于 `DeviceFailure`，不得因此降级。
 - **GPU 降级**：仅首次真实捕获 `media.DeviceFailure` 时执行降级：
@@ -82,7 +76,7 @@ await media.prepare_models();
 
 调用 `media.prepare(来源, 工作目录, { track, language, device })`，`language` 取 `project_meta.json` 的 `source_language`：
 
-- 本地 ASR 与画面检测并行执行，不请求付费模型；耗时数分钟（4K 或 CPU 模式显著更久），开始前告知用户。
+- 本地对白识别与画面检测并行执行，不请求付费模型，长视频或 4K 画面耗时数分钟，开始前告知用户。
 - 中断后用相同参数续跑，已完成分支自动复用。
 - 缺少 `items.json` 时自动将 `asr` 转为 `dialogue`；已有 `items.json` 原样保留（含空数组）。`asr` 为 `[]` 时如实告知用户，不编造条目。
 
@@ -113,7 +107,7 @@ await media.prepare_models();
 
 仅视频执行，纯音频跳过：
 
-1. 调用 `media.sheets(工作目录)` 生成图集，返回 `[{ file, ids }]`；按 `file` 分批用 `ws.emitImage` 查看（每次 `workspace_run` 最多 10 张），逐区间判断并按「识别时翻译」形成译文。
+1. 调用 `media.sheets(工作目录)` 生成图集，返回 `[{ file, ids }]`；按每批最多 10 张用 `await Promise.all(batch.map(({ file }) => ws.emitImage(file)))` 并发查看，逐区间判断并按「识别时翻译」形成译文。
 2. 写好 `screen` 后，调用 `media.refine(工作目录, 行号数组, { device })` 校准起止时间（窗口为原边界前后各 1 秒，明显偏离先改时间再校准），结果写回 `items.json`；`unresolved` 保留原时间，需结合原视频核对。
 
 判断范围涵盖标题、字幕卡、招牌、名片、文稿、新闻横幅，以及动态漫画的气泡、旁白、内心独白、拟声词和拟态词；竖排、倾斜、装饰字体与高瘦文字框同样判断：

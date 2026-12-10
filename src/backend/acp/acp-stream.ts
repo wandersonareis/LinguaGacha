@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { contentText } from "@earendil-works/pi-ai/utils/text";
-import { read_json_record } from "../../domain/json";
+import { read_json_record, read_json_string } from "../../domain/json";
 import { AppError } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import {
@@ -21,15 +21,17 @@ import {
   neutralize_slash_commands,
   normalize_acp_usage,
   to_acp_prompt_blocks,
+  type AcpPromptBlock,
   type AcpPromptResult,
 } from "./acp-client";
 import { open_mcp_bridge } from "./acp-mcp-bridge";
 
 const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果的会话。
-// agy 对单次 MCP tools/call 有 180s 硬编码超时，提前收束原 prompt 并在同暖会话延后投递结果。
+// agy 对单次 MCP tools/call 有 180s 硬超时，且回包图片超 ~20KB 会被 offload 踢出视觉上下文；
+// 两类场景统一提前收束原 prompt，并在同暖会话经 session/prompt 投递结果。
 const TOOL_HANDOFF_MS = 150_000;
 const TOOL_HANDOFF_ACK =
-  "[TOOL_PENDING] LinguaGacha is still running this tool and it may take several minutes. Do not call any more tools right now; end your turn immediately. The completed tool result will be delivered to you in the next message.";
+  "[TOOL_PENDING] Do not call any more tools right now; end your turn immediately. The completed tool result will be delivered to you in the next message.";
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
 const PROMPT_MAX_BYTES = 160 * 1024; // 实测 agy 1.5.21 在 191,582 字节处静默截断，保留封装余量。
@@ -60,17 +62,17 @@ function truncate_utf8(text: string, max_bytes: number, head_share: number) {
 }
 
 /** 从最新文本块向前分配预算。当前输入发生裁剪后，余量不再用于回放。 */
-function limit_current_input(blocks: ReturnType<typeof to_acp_prompt_blocks>) {
+function limit_current_input(blocks: AcpPromptBlock[]) {
   let remaining_bytes = PROMPT_MAX_BYTES;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i]!;
-    if (block.text === undefined) continue; // 图片作为独立的 ACP 块发送。
+    if (block.type !== "text") continue; // 媒体块独立发送，不挤占文本字节预算。
     const bytes = Buffer.byteLength(block.text);
     if (bytes > remaining_bytes) {
       const text = truncate_utf8(block.text, remaining_bytes, CURRENT_INPUT_HEAD_SHARE);
       return {
         blocks: [
-          ...blocks.slice(0, i).filter((earlier) => earlier.text === undefined),
+          ...blocks.slice(0, i).filter((earlier) => earlier.type !== "text"),
           ...(text ? [{ ...block, text }] : []),
           ...blocks.slice(i + 1),
         ],
@@ -122,16 +124,16 @@ function replay_message(message: ReplayMessage, tool_calls?: ReadonlyMap<string,
 function handoff_result_blocks(
   calls: readonly ToolCall[],
   trailing: readonly ReplayMessage[],
-): ReturnType<typeof to_acp_prompt_blocks> | undefined {
+): AcpPromptBlock[] | undefined {
   const by_id = new Map(calls.map((call) => [call.id, call]));
   const seen = new Set<string>();
-  const blocks: ReturnType<typeof to_acp_prompt_blocks> = [];
+  const blocks: AcpPromptBlock[] = [];
   for (const message of trailing) {
     if (message.role === "toolResult") {
       seen.add(message.toolCallId);
       const header = tool_result_header(message, by_id.get(message.toolCallId));
       const texts: string[] = [];
-      const images: ReturnType<typeof to_acp_prompt_blocks> = [];
+      const images: AcpPromptBlock[] = [];
       for (const part of message.content) {
         if (part.type === "image")
           images.push({ type: "image", mimeType: part.mimeType, data: part.data });
@@ -151,7 +153,7 @@ function handoff_result_blocks(
 }
 
 /** 冷启动先给当前请求留足字节，再装入摘要和连续的最近历史。 */
-function prompt_blocks(transcript: ReplayMessage[], offset: number) {
+function prompt_blocks(transcript: ReplayMessage[], offset: number): AcpPromptBlock[] {
   const messages = offset ? transcript.slice(offset) : transcript;
   // 暖会话的用户增量与单条摘要请求都走直发，冷态多轮历史需要回放。
   const direct = (offset > 0 || messages.length === 1) && messages.every((m) => m.role === "user");
@@ -166,6 +168,19 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
   if (direct || !messages.length) return current;
 
   const history = user ? messages.slice(0, -1) : messages;
+  // 冷回放只把旧历史转录为文本，尾部尚未被助手回复的 toolResult 图片仍作为真实图像块附在当前输入前。
+  const last_assistant = history.findLastIndex((message) => message.role === "assistant");
+  const trailing_images: AcpPromptBlock[] = history
+    .slice(last_assistant + 1)
+    .flatMap((message) =>
+      message.role === "toolResult"
+        ? message.content.flatMap((part) =>
+            part.type === "image"
+              ? [{ type: "image" as const, mimeType: part.mimeType, data: part.data }]
+              : [],
+          )
+        : [],
+    );
   const tool_calls = new Map<string, ToolCall>();
   for (const message of history) {
     if (message.role !== "assistant") continue;
@@ -182,7 +197,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     remaining_bytes -
     Buffer.byteLength([HISTORY_START, HISTORY_GAP, HISTORY_END].join("\n")) -
     Buffer.byteLength(instruction);
-  if (remaining <= 0) return current;
+  if (remaining <= 0) return [...trailing_images, ...current];
 
   const first = history[0];
   const summary =
@@ -211,7 +226,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     recent.push(text);
     remaining -= bytes;
   }
-  if (!summary && !recent.length && user) return current;
+  if (!summary && !recent.length && user) return [...trailing_images, ...current];
   const replay = [
     HISTORY_START,
     summary,
@@ -223,7 +238,8 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     .join("\n");
   return [
     { type: "text", text: replay },
-    ...(instruction ? [{ type: "text", text: instruction }] : []),
+    ...(instruction ? [{ type: "text" as const, text: instruction }] : []),
+    ...trailing_images,
     ...current,
   ];
 }
@@ -370,14 +386,21 @@ class Binding {
   get idle() {
     return !this.writer && !this.pending.size && !this.handoff;
   }
-  /** 当前绑定是否处于长工具收束后的延后投递态。 */
-  get handed_off() {
-    return this.handoff !== undefined;
-  }
-  /** 等待收束中的原 prompt 结算；若收束失败或会话已关闭则返回 false。 */
-  async wait_handoff(signal?: AbortSignal): Promise<boolean> {
+  /** 待回填的挂起工具含图片时先转由同会话 session/prompt 投递，再等待收束中的原 prompt 结算。 */
+  async wait_handoff(messages: ReplayMessage[], signal?: AbortSignal): Promise<boolean> {
     signal?.throwIfAborted();
     if (this.controller.signal.aborted) return false;
+    if (!this.handoff && !this.writer && this.pending.size) {
+      const has_image = messages
+        .slice(this.consumed)
+        .some(
+          (message) =>
+            message.role === "toolResult" &&
+            this.pending.get(message.toolCallId)?.sent === true &&
+            message.content.some((part) => part.type === "image"),
+        );
+      if (has_image) this.handoff_tools();
+    }
     const pending = this.handoff?.settled;
     if (!pending) return true;
     if (!signal) return await pending;
@@ -436,8 +459,9 @@ class Binding {
     this.handoff_timer = setTimeout(() => this.handoff_tools(), TOOL_HANDOFF_MS);
     this.handoff_timer.unref();
   }
-  /** 工具接近 agy 180s MCP 超时墙时返回短态回执，令原 prompt 正常结束并保留暖会话待续。 */
+  /** 收束原 prompt 并挂起转交，令长工具超时或含图工具结果经同暖会话下一条 session/prompt 投递。 */
   private handoff_tools() {
+    clearTimeout(this.tool_timer);
     clearTimeout(this.handoff_timer);
     this.handoff_timer = undefined;
     if (this.writer || !this.pending.size || this.controller.signal.aborted) return;
@@ -513,10 +537,8 @@ class Binding {
     for (const { id, entry, result } of resolved) {
       this.pending.delete(id);
       entry.reply.resolve({
-        content: result.content.map((part) =>
-          part.type === "image"
-            ? { type: "image", data: part.data, mimeType: part.mimeType }
-            : { type: "text", text: part.text },
+        content: result.content.flatMap((part) =>
+          part.type === "text" ? [{ type: "text", text: part.text }] : [],
         ),
         isError: result.isError,
       });
@@ -531,7 +553,7 @@ class Binding {
     offset: number,
     model: string,
     level: string,
-    override_blocks?: ReturnType<typeof to_acp_prompt_blocks>,
+    override_blocks?: AcpPromptBlock[],
   ) {
     await (this.setup ??= this.initialize());
     const client = this.lease!.client;
@@ -548,7 +570,7 @@ class Binding {
     this.prompt = prompt;
     const { result, context_used } = await prompt.response;
     this.prompt = undefined;
-    const reason = result["stopReason"];
+    const reason = read_json_string(result["stopReason"]);
     const current = this.writer;
     if (!current) {
       if (this.handoff && (reason === "end_turn" || reason === "stop" || reason === "max_tokens")) {
@@ -569,7 +591,7 @@ class Binding {
     }
     Object.assign(current.message.usage, { ...usage, totalTokens });
     if (reason !== "end_turn" && reason !== "stop" && reason !== "max_tokens")
-      throw create_provider_error("Antigravity stopped: " + String(reason));
+      throw create_provider_error("Antigravity stopped: " + (reason || "unknown"));
     this.consumed++;
     delete this.writer;
     this.detach();
@@ -592,7 +614,7 @@ class Binding {
     clearTimeout(this.tool_timer);
     clearTimeout(this.handoff_timer);
     this.handoff_timer = undefined;
-    let handoff_blocks: ReturnType<typeof to_acp_prompt_blocks> | undefined;
+    let handoff_blocks: AcpPromptBlock[] | undefined;
     if (!reset && this.handoff) {
       const { calls } = this.handoff;
       this.handoff = undefined;
@@ -716,11 +738,9 @@ export class AcpStreams {
             await binding.close();
             continue;
           }
-          if (binding && !replay && binding.handed_off) {
-            if (!(await binding.wait_handoff(options?.signal))) {
-              await binding.close();
-              continue;
-            }
+          if (binding && !replay && !(await binding.wait_handoff(messages, options?.signal))) {
+            await binding.close();
+            continue;
           }
           if (!binding) {
             binding = new Binding(

@@ -225,9 +225,12 @@ const OPENCODE_HOST = "opencode.ai";
 const OPENCODE_SESSION_HEADER = "x-opencode-session";
 
 /** 根据快照协议与上游供应商 ID 选择 Pi 流式传输适配器。 */
-function resolve_pi_transport(
-  snapshot: ModelRequestSnapshot,
-): ProviderStreams & { api: ModelProtocol; provider: string } {
+function resolve_pi_transport(snapshot: ModelRequestSnapshot): {
+  api: ModelProtocol;
+  provider: string;
+  stream: ProviderStreams["stream"];
+  streamSimple: ProviderStreams["streamSimple"];
+} {
   const api = snapshot.protocol;
   if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];

@@ -18,7 +18,7 @@ export { missing_models, prepare_models } from "./models.mjs";
 // 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `image/scripts/image.mjs` 中相同包的版本。
 export const NPM_DEPENDENCIES = [
   `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
-  "onnxruntime-node@1.30.0",
+  "onnxruntime-node@1.31.1",
 ];
 export const PIP_DEPENDENCIES = [
   "kaldi-native-fbank==1.23.3",
@@ -62,10 +62,10 @@ export async function save(file, value) {
   }
 }
 
-/** 按需安装本技能脚本自己的 npm 依赖。媒体计算依赖见技能「环境准备」。 */
+/** 按需安装或升级本技能脚本自己的 npm 依赖。媒体计算依赖见技能「环境与设备」。 */
 export async function install(name, range) {
-  if (!(await exists(path.join(npm.directory, "node_modules", name, "package.json"))))
-    await npm.run(["install", `${name}@${range}`]);
+  const missing = npm.missing([`${name}@${range}`]);
+  if (missing.length) await npm.run(["install", ...missing]);
 }
 
 /** 原文件身份。纳秒用字符串保存，避免 JSON 数字丢失精度。 */

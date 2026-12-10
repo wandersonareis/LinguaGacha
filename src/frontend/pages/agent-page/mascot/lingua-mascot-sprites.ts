@@ -4,10 +4,10 @@ export const MASCOT_GRID_SIZE = 28; // 逻辑像素画布边长（28×28）
 export const MASCOT_PIXEL_SIZE = 2; // 单个逻辑像素对应的 CSS 像素倍数
 export const MASCOT_CANVAS_CSS_SIZE = MASCOT_GRID_SIZE * MASCOT_PIXEL_SIZE; // 最终渲染尺寸 56×56px
 
-export type MascotTheme = "light" | "dark";
-export type SpriteLayer = Readonly<{ x: number; y: number; rows: readonly string[] }>;
+export type MascotTheme = "light" | "dark"; // 桌宠像素色板主题
+export type SpriteLayer = Readonly<{ x: number; y: number; rows: readonly string[] }>; // 单层像素矩阵与画布偏移
 
-type Palette = Readonly<Record<string, string>>;
+type Palette = Readonly<Record<string, string>>; // 色键到 CSS 颜色的映射表
 
 /**
  * 精简清爽的明暗双主题色板：
@@ -16,8 +16,8 @@ type Palette = Readonly<Record<string, string>>;
 export const MASCOT_PALETTES: Readonly<Record<MascotTheme, Palette>> = Object.freeze({
   light: Object.freeze({
     o: "#5c3b47", // 干净深梅棕统一轮廓
-    w: "#ffffff", // 纯洁亮白发、羽毛笔羽片
-    h: "#cfc9df", // 清透银紫灰发影：勾出碎刘海分束与细马尾层次
+    w: "#ffffff", // 纯洁亮白发、书页
+    h: "#cfc9df", // 银紫灰：发影分层、书页字纹与翻页阴影
     r: "#e53256", // 亮绯红：蝴蝶结、领结、赤瞳主体、爱心、怒筋
     R: "#9e1c38", // 深绯红：赤瞳上半深部、蝴蝶结暗部
     m: "#ff85a0", // 樱粉反光：赤瞳底部亮泽
@@ -28,7 +28,7 @@ export const MASCOT_PALETTES: Readonly<Record<MascotTheme, Palette>> = Object.fr
     U: "#4d556e", // 水手服百褶裙竖向高光
     c: "#f4f6fa", // 水手服白领与白袖口
     d: "rgba(37, 39, 44, 0.14)", // 柔和地面影
-    y: "#d97924", // 暖橙：灯泡光芒、笔尖、提示符、火花
+    y: "#d97924", // 暖橙：灯泡光芒、精装书封皮、提示符、火花
     l: "#ffe47a", // 暖黄：闪亮小灯泡灯芯
     b: "#3b82f6", // 委屈汗滴蓝
     z: "#717783", // 瞌睡 zZ
@@ -247,33 +247,47 @@ const ARMS_SPREAD: SpriteLayer = Object.freeze({
   rows: [".ou..........uo.", "ocs..........sco", "os............so", ".o............o."],
 });
 
-/** Agent 思考（working）：身侧手执迷你鹅毛羽毛笔轻点，不遮挡胸口水手领结。 */
-const ARMS_QUILL_0: SpriteLayer = Object.freeze({
+/** Agent 思考与处理（working）：右前摊开精装书，以静读 → 掀角 → 翻页过脊单向循环，避开马尾并保留红领结。 */
+const ARMS_BOOK_OPEN: SpriteLayer = Object.freeze({
   x: 3,
-  y: 15,
+  y: 19,
   rows: [
-    ".................oww.",
-    "................owhw.",
-    "...............owwo..",
-    "...............oyo...",
-    ".ou..........uoyo....",
-    "ouc..........cso.....",
-    "os............o......",
-    ".o...................",
+    ".ou.......oooo.oooo.",
+    "ouc......oyhhwowhhyo",
+    ".oso.....oywwwowwwyo",
+    "..oo.....oywhwowhhyo",
+    ".........ooyyyoyyyoo",
+    "..........ooooooooo.",
   ],
 });
 
-const ARMS_QUILL_1: SpriteLayer = Object.freeze({
+const ARMS_BOOK_LIFT: SpriteLayer = Object.freeze({
   x: 3,
-  y: 16,
+  y: 17,
   rows: [
-    ".................oww.",
-    "................owhw.",
-    "...............owwo..",
-    ".ou..........uoyo....",
-    "ouc..........cso.....",
-    "os............o......",
-    ".o...................",
+    "................ooo.",
+    "...............owwwo",
+    ".ou.......ooooowhwho",
+    "ouc......oyhhwowwwyo",
+    ".oso.....oywwwowhhyo",
+    "..oo.....oywhwowwwyo",
+    ".........ooyyyoyyyoo",
+    "..........ooooooooo.",
+  ],
+});
+
+const ARMS_BOOK_TURN: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 17,
+  rows: [
+    "............ooo.....",
+    "...........owhwo....",
+    ".ou.......oowhwoooo.",
+    "ouc......oyhhwowhhyo",
+    ".oso.....oywwwowwwyo",
+    "..oo.....oywhwowhhyo",
+    ".........ooyyyoyyyoo",
+    "..........ooooooooo.",
   ],
 });
 
@@ -403,9 +417,9 @@ function shift_layer_y(layer: SpriteLayer, dy: number): SpriteLayer {
 
 /** 按当前帧状态拼装有序绘制层，导出供单元测试验证边界与色键合法性。 */
 export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[] {
-  const fast = Math.floor(frame.tick / 2) % 2;
-  const mid = Math.floor(frame.tick / 3) % 2;
-  const slow = Math.floor(frame.tick / 5) % 2;
+  const fast = Math.floor(frame.tick / 2) % 2; // 200ms 急促两拍相位
+  const mid = Math.floor(frame.tick / 3) % 2; // 300ms 常规两拍相位
+  const slow = Math.floor(frame.tick / 5) % 2; // 500ms 舒缓呼吸相位
 
   let body_dy = 0;
   let head_dy = 0;
@@ -419,7 +433,6 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
   switch (frame.pose) {
     case "dragging":
       head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      face = FACE_OPEN;
       arms = ARMS_SPREAD;
       legs = fast === 0 ? LEGS_DANGLE_0 : LEGS_DANGLE_1;
       break;
@@ -454,13 +467,16 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
     case "batch_working":
       head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
       arms = fast === 0 ? ARMS_BUSY_0 : ARMS_BUSY_1;
+      legs = fast === 0 ? LEGS_STAND : LEGS_WALK_0; // 原位赶工时轻踏节拍，打破下半身僵直
       symbol = fast === 0 ? SYMBOLS.spark_0 : SYMBOLS.spark_1;
       break;
-    case "working":
-      head = mid === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      arms = mid === 0 ? ARMS_QUILL_0 : ARMS_QUILL_1;
-      symbol = mid === 0 ? SYMBOLS.bulb_0 : SYMBOLS.bulb_1;
+    case "working": {
+      // 每 300ms 一拍、4 拍单向循环（1.2s）：静读两拍 → 右页掀角 → 翻页过脊，避免 2 帧往复抽动。
+      const book_step = Math.floor(frame.tick / 3) % 4;
+      arms = book_step === 2 ? ARMS_BOOK_LIFT : book_step === 3 ? ARMS_BOOK_TURN : ARMS_BOOK_OPEN;
+      symbol = slow === 0 ? SYMBOLS.bulb_0 : SYMBOLS.bulb_1;
       break;
+    }
     case "error":
       head = HEAD_BASE_0;
       head_dy = 1;
@@ -477,38 +493,33 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       symbol = mid === 0 ? SYMBOLS.sleep_0 : SYMBOLS.sleep_1;
       break;
     case "yawn":
-      head = slow === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
       face = FACE_YAWN;
       arms = ARMS_STRETCH;
-      break;
-    case "sit":
-      head = slow === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      body_dy = 1;
-      legs = slow === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
-      break;
-    case "stroll":
-      head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      legs = fast === 0 ? LEGS_WALK_0 : LEGS_WALK_1;
       break;
     case "idle":
       break;
   }
 
+  // 空闲与工作态正交叠加地面自主姿势（坐边晃脚 / 小碎步走动），避免姿态笛卡尔积膨胀。
+  const supports_stance =
+    frame.pose === "idle" || frame.pose === "working" || frame.pose === "batch_working";
+  if (supports_stance) {
+    if (frame.stance === "sit") {
+      body_dy = 1;
+      const sit_phase = frame.pose === "batch_working" ? fast : slow;
+      legs = sit_phase === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
+    } else if (frame.stance === "walk") {
+      head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
+      legs = fast === 0 ? LEGS_WALK_0 : LEGS_WALK_1;
+    }
+  }
+
   // 常规睁眼姿态在眨眼节拍叠加眨眼层，保持自然呼吸感。
-  if (
-    frame.blink &&
-    (frame.pose === "idle" ||
-      frame.pose === "working" ||
-      frame.pose === "batch_working" ||
-      frame.pose === "sit" ||
-      frame.pose === "stroll")
-  ) {
+  if (frame.blink && supports_stance) {
     face = FACE_BLINK;
   }
 
-  const total_head_dy = body_dy + head_dy;
-  // 轻跳时头顶呆毛不得越出 0 行上界。
-  const safe_head_dy = Math.max(0, total_head_dy);
+  const safe_head_dy = Math.max(0, body_dy + head_dy); // 轻跳时头顶呆毛不得越出 0 行上界
 
   const layers: SpriteLayer[] = [
     legs,
@@ -538,11 +549,7 @@ function paint_rows(
     let rx = 0;
     while (rx < row.length) {
       const ch = row[rx];
-      if (ch === undefined || ch === "." || ch === " ") {
-        rx++;
-        continue;
-      }
-      const color = palette[ch];
+      const color = ch ? palette[ch] : undefined; // 透明占位符（"."、" "）不在色板中，直接跳过
       if (!color) {
         rx++;
         continue;

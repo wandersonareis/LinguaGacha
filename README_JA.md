@@ -7,7 +7,7 @@
 &ensp;
 
 ## 🌍 README
-- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) ]
+- [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 概要
 - [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/)、翻訳に特化した次世代の `AGENT Harness`
@@ -83,9 +83,14 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261207 v0.146.0
-  - ご注文は`Linguaちゃん`ですか？ [#1184](../../issues/1184)
-  - 修正と改善 [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.2
+  - ベトナム語インターフェースを追加 @kenrori
+  - 翻訳モデル `Hy-MT3` と `Bilibili-Index` を追加 [#1199](../../issues/1199)
+  - `音声・動画` 翻訳フローを最適化
+    - 処理速度を大幅に向上 [#1194](../../issues/1194)
+    - 音声認識言語を `14` 種類に拡大 [#1196](../../issues/1196)
+  - `Antigravity` が画像および音声・動画を正しく認識できない問題を修正 [#1201](../../issues/1201)
+  - 修正と改善 [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\

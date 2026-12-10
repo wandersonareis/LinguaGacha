@@ -15,8 +15,18 @@ export function cell_text(value: CellValue): string {
   if (typeof value === "object" && "text" in value) return value.text;
   if (typeof value === "object" && "richText" in value)
     return value.richText.map((part) => part.text).join("");
-  if (typeof value === "object" && "result" in value) return String(value.result ?? "");
-  return String(value);
+  if (typeof value === "object" && "result" in value) return cell_scalar_text(value.result);
+  return cell_scalar_text(value);
+}
+
+/** 标量与公式缓存统一文本化；日期与其余对象不落入默认字符串化格式。 */
+function cell_scalar_text(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint")
+    return String(value);
+  return JSON.stringify(value) ?? "";
 }
 
 /**

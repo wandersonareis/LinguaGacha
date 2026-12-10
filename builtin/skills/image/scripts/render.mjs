@@ -4,22 +4,34 @@ import path from "node:path";
 import { pixels } from "./inference.mjs";
 
 import {
-  AGENT_IMAGE_MAX_EDGE,
+  AGENT_IMAGE_DEFAULT_MAX_EDGE,
   IMAGE_TEXT_RULES,
   ProjectAssetPathIndex,
   read_image_font_sizes,
   read_image_package_manifest,
   read_image_writeback,
-  render_image_text_page,
+  render_image_text,
   select_image_regions,
 } from "@lg/image";
 
-const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 的 10 页分组对齐。
-const MAX_BATCH_BYTES = 64_000_000;
+const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
+const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
+const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
 
-/** 从同一份快照生成译图、双语双拼图和整页对照。所有目标页成功后才发布目录。 */
-export async function render({ asset_path, source, input, output, pageIds, fontSizes }) {
+/** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
+export async function render({
+  asset_path,
+  source,
+  input,
+  output,
+  pageIds,
+  fontSizes,
+  mode = "all",
+}) {
   if (!/\.image$/iu.test(asset_path)) throw new Error("Expected an .image asset path");
+  if (!RENDER_MODES.has(mode)) throw new Error(`Invalid image render mode: ${String(mode)}`);
+  const emitDeliver = mode !== "qa";
+  const emitQa = mode !== "deliver";
   const assetRoot = asset_path.replaceAll("\\", "/").slice(0, -".image".length);
   const { book, records } = read_image_package_manifest(source);
   let pages = book.pages;
@@ -31,18 +43,19 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
     if (pages.length !== pageIds.length) throw new Error("Unknown or duplicate image page ID");
   }
   const selected = select_image_regions(book); // 按原稿顺序核对当前版式的写回记录。
+  const rows = new Map(records.map(({ pageId, regionId }, row) => [pageId + "/" + regionId, row])); // 映射区域到包内 0 基行号（即工程 row_number）。
   const writeback = read_image_writeback(
     JSON.parse(await readFile(input, "utf8")),
     records.filter(({ pageId, regionId }) => selected.has(pageId + "/" + regionId)),
   );
   const sizes = fontSizes === undefined ? new Map() : read_image_font_sizes(book, fontSizes);
   const byPage = Map.groupBy(writeback, ({ pageId }) => pageId);
-  // QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
-  const outputPaths = new ProjectAssetPathIndex();
-  const qaPaths = new ProjectAssetPathIndex();
+  // 仅校验本次实际产出的路径冲突；QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
+  const outputPaths = emitDeliver ? new ProjectAssetPathIndex() : null;
+  const qaPaths = emitQa ? new ProjectAssetPathIndex() : null;
   for (const { relativePath } of pages) {
-    outputPaths.add(`${assetRoot}/${relativePath}`);
-    qaPaths.add(`${relativePath}.webp`);
+    outputPaths?.add(`${assetRoot}/${relativePath}`);
+    qaPaths?.add(`${relativePath}.webp`);
   }
 
   const target = path.resolve(output);
@@ -52,19 +65,42 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
   const paths = { assetRoot, source, stage, scratch: path.join(stage, "scratch") };
   const files = [];
   try {
-    for (const batch of page_batches(pages, byPage, sizes, paths)) {
+    for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
       await mkdir(paths.scratch);
-      const layout = batch.flatMap((plan) => (plan.layout ? [plan.layout] : []));
-      if (layout.length)
-        await pixels("text_layout", {
-          root: source,
-          pages: layout,
-          maximumBytes: IMAGE_TEXT_RULES.maximumMaterialBytes,
-        });
-      const composition = [];
-      for (const plan of batch) composition.push(await prepare_composition(plan, paths));
-      await pixels("text_output", { root: source, pages: composition });
-      await rm(paths.scratch, { recursive: true });
+      const layoutPlans = batch.filter((plan) => plan.layout); // 本批存在待绘字区域的页
+      const paintsByPlan = new Map(); // 页计划到宿主绘字结果列表的映射
+      let sheets = []; // 本批宿主生成的临时图集 PNG 路径，批结束后统一清理
+      try {
+        if (layoutPlans.length) {
+          await pixels("text_layout", {
+            root: source,
+            pages: layoutPlans.map((plan) => plan.layout),
+            maximumBytes: IMAGE_TEXT_RULES.maximumMaterialBytes,
+          });
+          const rendered = await render_image_text(layoutPlans.map((plan) => plan.layout.output));
+          sheets = rendered.sheets;
+          for (const [index, plan] of layoutPlans.entries()) {
+            paintsByPlan.set(plan, rendered.pages[index]);
+          }
+        }
+        const composition = [];
+        for (const plan of batch) {
+          composition.push(
+            await prepare_composition(
+              plan,
+              paintsByPlan.get(plan) ?? [],
+              sheets,
+              paths,
+              emitDeliver,
+              emitQa,
+            ),
+          );
+        }
+        await pixels("text_output", { root: source, pages: composition });
+      } finally {
+        await Promise.all(sheets.map((file) => rm(file, { force: true })));
+        await rm(paths.scratch, { recursive: true, force: true });
+      }
       for (const { report } of batch) {
         files.push(report);
         console.log(`Image page ${files.length}/${pages.length}: ${report.path}`);
@@ -84,9 +120,13 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
     );
     await rename(stage, target);
     return {
-      output_path: path.join(target, "translated"),
-      bilingual_output_path: path.join(target, "bilingual"),
-      qa_path: path.join(target, "qa"),
+      ...(emitDeliver
+        ? {
+            output_path: path.join(target, "translated"),
+            bilingual_output_path: path.join(target, "bilingual"),
+          }
+        : {}),
+      ...(emitQa ? { qa_path: path.join(target, "qa") } : {}),
       report: { path: path.join(target, "report.json"), pages: files.length, summary },
     };
   } finally {
@@ -95,11 +135,11 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
 }
 
 /** 按页数和预估素材体积限制在途批次，超出批次预算的单页仍按原有单页限制处理。 */
-function* page_batches(pages, byPage, sizes, paths) {
+function* page_batches(pages, byPage, rows, sizes, paths) {
   let batch = [];
   let bytes = 0;
   for (const [index, page] of pages.entries()) {
-    const plan = plan_page(page, byPage.get(page.pageId) ?? [], sizes, paths, index);
+    const plan = plan_page(page, byPage.get(page.pageId) ?? [], rows, sizes, paths, index);
     if (
       batch.length &&
       (batch.length === MAX_BATCH_PAGES || bytes + plan.bytes > MAX_BATCH_BYTES)
@@ -115,14 +155,20 @@ function* page_batches(pages, byPage, sizes, paths) {
 }
 
 /** 从当前版式确定区域结果与待绘字清单。 */
-function plan_page(page, records, sizes, { assetRoot, scratch }, index) {
+function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
   const regions = new Map(page.regions.map((region) => [region.regionId, region]));
   const entries = [];
   const candidates = [];
   for (const decision of records) {
     const { regionId } = decision;
     const region = regions.get(regionId);
-    const entry = { regionId, output: "original" };
+    // 记录原始行号与区域类别，供 QA 阶段直接对应工程条目 row_number。
+    const entry = {
+      regionId,
+      row: rows.get(page.pageId + "/" + regionId),
+      kind: region.kind,
+      output: "original",
+    };
     entries.push(entry);
     if (decision.output === "original") continue;
     const patches = region.parts?.map((id) => regions.get(id).patch) ?? [region.patch];
@@ -162,16 +208,16 @@ function plan_page(page, records, sizes, { assetRoot, scratch }, index) {
   return { page, regions, candidates, layout, report, bytes, scratchBase };
 }
 
-/** 宿主按页绘字，合成时直接读取包内原图。 */
+/** 宿主按批绘字，合成时直接读取包内原图与图集切片。 */
 async function prepare_composition(
-  { page, regions, candidates, layout, report, scratchBase },
+  { page, regions, candidates, report, scratchBase },
+  pagePaints,
+  sheets,
   paths,
+  emitDeliver,
+  emitQa,
 ) {
-  const paints = new Map();
-  if (layout) {
-    for (const paint of await render_image_text_page(layout.output))
-      paints.set(paint.regionId, paint);
-  }
+  const paints = new Map(pagePaints.map((paint) => [paint.regionId, paint]));
 
   const patches = [];
   const overlays = [];
@@ -180,14 +226,14 @@ async function prepare_composition(
     // 宿主漏回结果时中止，避免把待绘字的区域仅消字后发布。
     if (lettering && !paint)
       throw new Error(`Missing lettering for ${page.relativePath} region ${region.regionId}`);
-    if (paint?.png === null) {
+    if (paint?.sheet === null) {
       entry.reason = "layout_no_fit";
       continue;
     }
     if (paint) entry.fontSize = paint.fontSize;
     entry.output = "translated";
     patches.push(...regionPatches);
-    if (paint?.png) overlays.push({ box: region.box, png: paint.png });
+    if (paint) overlays.push({ box: region.box, sheet: sheets[paint.sheet], rect: paint.rect });
   }
 
   const job = {
@@ -195,19 +241,27 @@ async function prepare_composition(
     width: page.width,
     height: page.height,
     orientation: page.orientation,
-    output: path.join(paths.stage, "translated", report.path),
-    bilingual: path.join(paths.stage, "bilingual", report.path),
-    qa: {
-      path: path.join(paths.stage, "qa", report.qa),
-      maxEdge: AGENT_IMAGE_MAX_EDGE,
-      marks: report.entries
-        .filter(({ reason }) => reason)
-        .map(({ regionId, reason }) => ({
-          regionId,
-          box: regions.get(regionId).box,
-          warning: reason === "translation_incomplete",
-        })),
-    },
+    ...(emitDeliver
+      ? {
+          output: path.join(paths.stage, "translated", report.path),
+          bilingual: path.join(paths.stage, "bilingual", report.path),
+        }
+      : {}),
+    ...(emitQa
+      ? {
+          qa: {
+            path: path.join(paths.stage, "qa", report.qa),
+            maxEdge: AGENT_IMAGE_DEFAULT_MAX_EDGE,
+            marks: report.entries
+              .filter(({ reason }) => reason)
+              .map(({ regionId, reason }) => ({
+                regionId,
+                box: regions.get(regionId).box,
+                warning: reason === "translation_incomplete",
+              })),
+          },
+        }
+      : {}),
   };
   if (patches.length) {
     // 字层写入文件，避免 PNG 数据超过 Python 通道的帧上限。

@@ -8,7 +8,7 @@ import type {
 import { createProvider, type MutableModels } from "@earendil-works/pi-ai/models";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
-import type { JsonRecord } from "../../domain/json";
+import { read_json_string, type JsonRecord } from "../../domain/json";
 import {
   type ModelConfig,
   type ModelProtocol,
@@ -92,18 +92,18 @@ export function register_agent_model(
 } {
   const configured_model = resolve_model_for_usage(config, "agent", providers);
   if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const snapshot = read_model_request_snapshot(
-    configured_model,
-    {
-      user_agent: identity.user_agent,
-    },
-    providers.resolve(configured_model.provider),
-  );
   const capability = resolve_model_capability(
     configured_model,
     catalog.read(),
     providers,
     acp?.service,
+  );
+  const snapshot = read_model_request_snapshot(
+    configured_model,
+    {
+      user_agent: capability.request?.user_agent ?? identity.user_agent,
+    },
+    providers.resolve(configured_model.provider),
   );
   const api_key = snapshot.api_key || NO_KEY_REQUIRED;
   if (snapshot.protocol === "antigravity-acp") {
@@ -180,9 +180,12 @@ export function register_agent_model(
                 error instanceof AppErrors.AppError &&
                 error.diagnostic_context["retryable"] === true
               )
-                throw new Error(`${error.diagnostic_context["status"] ?? 503}: ${error.message}`, {
-                  cause: error,
-                });
+                throw new Error(
+                  `${read_json_string(error.diagnostic_context["status"], "503")}: ${error.message}`,
+                  {
+                    cause: error,
+                  },
+                );
               throw error;
             });
           const observation = observe_chatgpt_request(options?.fetch);
@@ -199,17 +202,23 @@ export function register_agent_model(
             for await (const event of source) {
               const failure = observation.failure();
               if (event.type === "error" && failure !== null) {
+                const status = read_json_string(
+                  failure.error.diagnostic_context["status"],
+                  failure.retryable ? "503" : "",
+                );
+                const provider_code = read_json_string(
+                  failure.error.diagnostic_context["provider_code"],
+                );
                 yield {
                   ...event,
                   error: {
                     ...event.error,
                     errorMessage: [
-                      failure.error.diagnostic_context["status"] ??
-                        (failure.retryable ? 503 : undefined),
-                      failure.error.diagnostic_context["provider_code"],
+                      status || undefined,
+                      provider_code || undefined,
                       failure.error.message,
                     ]
-                      .filter((part) => part !== undefined)
+                      .filter((part): part is string => part !== undefined)
                       .join(": "),
                   },
                 };

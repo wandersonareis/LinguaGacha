@@ -6,8 +6,10 @@ import {
 } from "@shared/agent-reference";
 import {
   resolve_raster_image_extension,
+  resolve_workspace_image_mime,
   SUPPORTED_RASTER_IMAGE_MIMES,
 } from "@shared/image-formats";
+import { encode_agent_workspace_path } from "@shared/agent-workspace-file";
 import {
   normalize_source_paths,
   read_file_path,
@@ -17,8 +19,8 @@ import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toa
 import { useAgentMentionFiles } from "./use-agent-mention-files";
 import {
   type JSX,
-  useCallback,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useRef,
   useState,
@@ -50,10 +52,10 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
-  create_app_editor_text_hover_extension,
   resolve_app_editor_readonly_extensions,
   resolve_app_editor_theme_extensions,
 } from "@frontend/widgets/app-editor/app-editor-code-mirror";
+import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import {
   create_agent_mention_candidates,
@@ -69,12 +71,12 @@ import {
   AppDropdownMenuSeparator,
 } from "@frontend/widgets/app-dropdown-menu";
 import { useAgentReferenceAction } from "./use-agent-reference-action";
-import { agent_reference_icons, describe_agent_reference_tooltip } from "./agent-reference-display";
+import { agent_reference_icons } from "./agent-reference-display";
 import { AgentReferenceAnnotationPopover } from "./agent-response-annotation";
+import { AgentImageTooltipContent, AgentReferenceFloatingTooltip } from "./agent-reference-tooltip";
 import {
   find_mention_token,
   mention_tokens_field,
-  read_mention_range,
   read_token_reference,
   resolve_token_range,
 } from "./agent-reference-widget";
@@ -139,12 +141,14 @@ const theme_compartment = new Compartment();
 const read_only_compartment = new Compartment();
 const placeholder_compartment = new Compartment();
 const FILE_CLICK_MAX_DISTANCE_PX = 4; // 区分点击和从引用块开始的拖选。
+const REFERENCE_HOVER_DELAY_MS = 120; // 与全局 TooltipProvider 保持一致的悬停延迟。
 
 /** 主输入与原位编辑共享正文引用和键盘交互。 */
 
 export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element {
   const { locale, t } = useI18n();
   const { resolved_theme } = useAppearance();
+  const on_mention_open = props.on_mention_open;
   const inline = props.presentation === "inline";
   const assistant_editing = props.role === "assistant";
   const placeholder_text =
@@ -160,17 +164,9 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const menu_ref = useRef<HTMLDivElement | null>(null);
   const view_ref = useRef<EditorView | null>(null);
   const retained_editor = useRef<{ state: EditorState; focused: boolean } | null>(null); // React 重连编辑器时恢复选区、撤销历史与焦点。
-  const submit_ref = useRef<() => void>(() => undefined);
-  // CodeMirror 扩展只创建一次，ref 保证 Escape 调用最新的页面取消入口。
-  const cancel_edit_ref = useRef(props.on_cancel);
-  const select_candidate_ref = useRef<(candidate: AgentMentionCandidate) => void>(() => undefined);
-  const menu_open_ref = useRef(false);
-  const matching_candidates_ref = useRef<readonly AgentMentionCandidate[]>([]);
-  const menu_index_ref = useRef(0);
   const last_query_key_ref = useRef("");
   const instruction_trigger_ref = useRef<InstructionTrigger | null>(null); // 用户尚未接管的代写 @
   // 草稿拥有当前正文，历史浏览只缓存列表与原正文。
-  const input_state_ref = useRef(props.input_state);
   const input_history_navigation_ref = useRef<{
     texts: readonly string[]; // 本次浏览沿用固定顺序，回执更新历史时继续使用
     index: number;
@@ -183,7 +179,8 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const [mention_query, set_mention_query] = useState<MentionQuery | null>(null);
   const mention_open_ref = useRef(false); // 只在菜单由关到开时通知调用方。
   const uploads_pending = draft.pending_uploads > 0;
-  const [menu_index_value, set_menu_index] = useState(0);
+  const [menu_index_override, set_menu_index_override] = useState<number | null>(null); // 用户键盘或悬停选中的候选项索引，查询变化时清空
+  const [instruction_menu_default, set_instruction_menu_default] = useState(false); // 指令入口刚打开时默认定位到指令组起点
   const [menu_suppressed, set_menu_suppressed] = useState(false);
   const [reference_menu, set_reference_menu] = useState<{
     x: number;
@@ -193,18 +190,20 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   } | null>(null); // 右键引用块弹出菜单的屏幕坐标与目标锚点
   useEffect(() => {
     const open = mention_query !== null && !menu_suppressed;
-    if (open && !mention_open_ref.current) props.on_mention_open?.();
+    if (open && !mention_open_ref.current) on_mention_open?.();
     mention_open_ref.current = open;
-  }, [mention_query, menu_suppressed, props.on_mention_open]);
+  }, [mention_query, menu_suppressed, on_mention_open]);
   const [annotation, set_annotation] = useState<{
     node: HTMLElement;
     reference: Extract<AgentReference, { kind: "annotation" }>;
   } | null>(null); // 当前打开的批注编辑/查看浮层锚点
+  const [hovered_reference, set_hovered_reference] = useState<{
+    node: HTMLElement;
+    reference: AgentReference;
+  } | null>(null); // 当前悬停的引用块 DOM 锚点与结构化引用
+  const clear_hover_ref = useRef<() => void>(() => undefined); // 编辑器只创建一次，由外部事件与窗口失活共用唯一清理入口
+  useWindowDeactivation(() => clear_hover_ref.current());
   const reference_action = useAgentReferenceAction();
-  const reference_action_ref = useRef(reference_action); // CodeMirror 扩展只创建一次，经 ref 读取最新动作分发器
-  reference_action_ref.current = reference_action;
-  const tooltip_context = useRef({ skills: props.skills, locale }); // 悬停扩展按需读取最新技能描述与语言
-  tooltip_context.current = { skills: props.skills, locale };
 
   const mention_query_text = mention_query?.text;
   const file_query = useAgentMentionFiles(
@@ -230,7 +229,12 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   useAgentComposerHighlight(form_ref, !inline && !editor_read_only);
   const menu_open =
     !assistant_editing && mention_query !== null && !editor_read_only && !menu_suppressed;
-  const menu_index = Math.max(0, Math.min(menu_index_value, matching_candidates.length - 1));
+  const default_menu_index =
+    instruction_menu_default && instruction_start >= 0 ? instruction_start : 0;
+  const menu_index = Math.max(
+    0,
+    Math.min(menu_index_override ?? default_menu_index, matching_candidates.length - 1),
+  );
   const has_sendable_content = draft.text.trim() !== "";
   const can_append_files = !editor_read_only && !assistant_editing;
   const actions = props.render_actions(
@@ -263,19 +267,55 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       </AppButton>
     ) : null,
   );
-  // 编辑器只创建一次，首次锁定态必须在首帧扩展中生效，不能等待后续 effect。
-  const initial_editor_read_only_ref = useRef(editor_read_only);
   const input_revision = props.input_state.revision;
 
-  menu_open_ref.current = menu_open;
-  matching_candidates_ref.current = matching_candidates;
-  menu_index_ref.current = menu_index;
-  input_state_ref.current = props.input_state;
-  cancel_edit_ref.current = editor_read_only ? undefined : props.on_cancel;
+  // 编辑器只创建一次，首次配置与运行期扩展回调通过 Effect Event 读取最新 props 与状态。
+  const read_initial_editor_config = useEffectEvent(() => ({
+    theme: resolved_theme,
+    read_only: editor_read_only,
+    placeholder: placeholder_text,
+  }));
+  const is_hover_suppressed = useEffectEvent(
+    (): boolean => reference_menu !== null || annotation !== null,
+  );
+  const run_reference_click = useEffectEvent(
+    (node: HTMLElement, reference: AgentReference): boolean =>
+      reference_action.run_primary(reference, () => {
+        if (reference.kind === "annotation") set_annotation({ node, reference });
+      }),
+  );
+  const write_draft_text = useEffectEvent((text: string): void => {
+    props.input_state.draft.write(text);
+  });
+  const handle_arrow_down = useEffectEvent((view: EditorView): boolean =>
+    inline ? false : menu_open ? navigate_mention_menu(1) : navigate_input_history(view, "newer"),
+  );
+  const handle_arrow_up = useEffectEvent((view: EditorView): boolean =>
+    inline ? false : menu_open ? navigate_mention_menu(-1) : navigate_input_history(view, "older"),
+  );
+  const handle_escape = useEffectEvent((): boolean => {
+    if (menu_open) {
+      set_menu_suppressed(true);
+      return true;
+    }
+    const cancel_edit = editor_read_only ? undefined : props.on_cancel;
+    if (!inline || cancel_edit === undefined) return false;
+    cancel_edit();
+    return true;
+  });
+  const handle_enter = useEffectEvent((view: EditorView): boolean => {
+    if (view.composing) return true;
+    const candidate = matching_candidates[menu_index];
+    if (menu_open && candidate !== undefined) {
+      select_candidate(candidate);
+    } else submit();
+    return true;
+  });
 
   useEffect(() => {
     const host = host_ref.current;
     if (host === null) return;
+    const initial_config = read_initial_editor_config();
     let reference_press: { node: HTMLElement; x: number; y: number } | null = null;
     // 光标查询变化才更新候选菜单，正文直接同步到共享草稿。
     const update_mention_query = (state: EditorState): void => {
@@ -284,7 +324,11 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         query === null ? "" : `${query.from.toString()}:${query.to.toString()}:${query.text}`;
       if (query_key !== last_query_key_ref.current) {
         last_query_key_ref.current = query_key;
-        set_menu_index(0);
+        const trigger = instruction_trigger_ref.current;
+        set_menu_index_override(null);
+        set_instruction_menu_default(
+          trigger !== null && query !== null && query.from === trigger.at && query.text === "",
+        );
         set_menu_suppressed(false);
         set_mention_query(query);
       }
@@ -295,24 +339,14 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         retained_editor.current?.state ??
         EditorState.create({
           extensions: [
-            theme_compartment.of(resolve_app_editor_theme_extensions(resolved_theme, "plain")),
+            theme_compartment.of(
+              resolve_app_editor_theme_extensions(initial_config.theme, "plain"),
+            ),
             read_only_compartment.of(
-              resolve_app_editor_readonly_extensions(initial_editor_read_only_ref.current),
+              resolve_app_editor_readonly_extensions(initial_config.read_only),
             ),
-            placeholder_compartment.of(placeholder(placeholder_text)),
+            placeholder_compartment.of(placeholder(initial_config.placeholder)),
             mention_tokens_field,
-            create_app_editor_text_hover_extension(
-              (view, pos, side) => {
-                const range = read_mention_range(view, pos, side);
-                if (range === null) return null;
-                const { skills, locale } = tooltip_context.current;
-                return {
-                  ...range,
-                  text: describe_agent_reference_tooltip(range.reference, skills, locale),
-                };
-              },
-              { hideOnChange: true },
-            ),
             drawSelection(),
             history(),
             EditorView.lineWrapping,
@@ -341,10 +375,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
                   return false;
                 const reference = read_token_reference(press.node);
                 if (reference === undefined) return false;
-                return reference_action_ref.current.run_primary(reference, () => {
-                  if (reference.kind === "annotation")
-                    set_annotation({ node: press.node, reference });
-                });
+                return run_reference_click(press.node, reference);
               },
               contextmenu: (event, view) => {
                 const node = find_mention_token(event);
@@ -361,45 +392,19 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             keymap.of([
               {
                 key: "ArrowDown",
-                run: (view) =>
-                  inline
-                    ? false
-                    : menu_open_ref.current
-                      ? navigate_mention_menu(1)
-                      : navigate_input_history(view, "newer"),
+                run: (view) => handle_arrow_down(view),
               },
               {
                 key: "ArrowUp",
-                run: (view) =>
-                  inline
-                    ? false
-                    : menu_open_ref.current
-                      ? navigate_mention_menu(-1)
-                      : navigate_input_history(view, "older"),
+                run: (view) => handle_arrow_up(view),
               },
               {
                 key: "Escape",
-                run: () => {
-                  if (menu_open_ref.current) {
-                    set_menu_suppressed(true);
-                    return true;
-                  }
-                  const cancel_edit = cancel_edit_ref.current;
-                  if (!inline || cancel_edit === undefined) return false;
-                  cancel_edit();
-                  return true;
-                },
+                run: () => handle_escape(),
               },
               {
                 key: "Enter",
-                run: (view) => {
-                  if (view.composing) return true;
-                  const candidate = matching_candidates_ref.current[menu_index_ref.current];
-                  if (menu_open_ref.current && candidate !== undefined) {
-                    select_candidate_ref.current(candidate);
-                  } else submit_ref.current();
-                  return true;
-                },
+                run: (view) => handle_enter(view),
               },
               ...defaultKeymap,
               ...historyKeymap,
@@ -408,13 +413,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
               const { docChanged, selectionSet, state, transactions } = update;
               if (docChanged || selectionSet) {
                 if (docChanged) {
+                  clear_hover_ref.current();
                   const from_history = transactions.every(
                     (transaction) =>
                       transaction.annotation(input_history_navigation_annotation) === true,
                   );
                   if (!from_history) input_history_navigation_ref.current = null;
-                  const draft = input_state_ref.current.draft;
-                  draft.write(state.doc.toString());
+                  write_draft_text(state.doc.toString());
                 }
                 update_mention_query(state);
               }
@@ -422,13 +427,71 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
           ],
         }),
     });
-    editor.contentDOM.setAttribute("aria-label", placeholder_text);
+    editor.contentDOM.setAttribute("aria-label", initial_config.placeholder);
     editor.contentDOM.setAttribute("aria-multiline", "true");
     editor.contentDOM.setAttribute("spellcheck", "false");
+    const hover_listeners = new AbortController();
+    let active_hover_node: HTMLElement | null = null; // 已显示的悬停锚点，跨胶囊移动时直接切换
+    let pending_hover_node: HTMLElement | null = null; // 正在等待延迟触发的候选锚点
+    let hover_timer: number | null = null;
+    const clear_hover = (): void => {
+      if (hover_timer !== null) {
+        window.clearTimeout(hover_timer);
+        hover_timer = null;
+      }
+      pending_hover_node = null;
+      if (active_hover_node !== null) {
+        active_hover_node = null;
+        set_hovered_reference(null);
+      }
+    };
+    clear_hover_ref.current = clear_hover;
+    // 委托监听编辑器内原生引用块 DOM，统一交由外层单实例 Base UI Tooltip 渲染。
+    const handle_hover_move = (event: MouseEvent): void => {
+      if (is_hover_suppressed() || !editor.state.selection.main.empty) {
+        clear_hover();
+        return;
+      }
+      const node = find_mention_token(event);
+      const reference = node === null ? undefined : read_token_reference(node);
+      if (node === null || reference === undefined) {
+        clear_hover();
+        return;
+      }
+      if (active_hover_node === node) return;
+      if (active_hover_node !== null) {
+        pending_hover_node = null;
+        active_hover_node = node;
+        set_hovered_reference({ node, reference });
+        return;
+      }
+      if (pending_hover_node === node) return;
+      if (hover_timer !== null) window.clearTimeout(hover_timer);
+      pending_hover_node = node;
+      hover_timer = window.setTimeout(() => {
+        hover_timer = null;
+        if (pending_hover_node !== node || is_hover_suppressed()) return;
+        pending_hover_node = null;
+        active_hover_node = node;
+        set_hovered_reference({ node, reference });
+      }, REFERENCE_HOVER_DELAY_MS);
+    };
+    const listener_options = { signal: hover_listeners.signal };
+    editor.dom.addEventListener("mousemove", handle_hover_move, listener_options);
+    editor.dom.addEventListener("mouseleave", clear_hover, listener_options);
+    editor.dom.addEventListener("mousedown", clear_hover, listener_options);
+    editor.dom.addEventListener("contextmenu", clear_hover, listener_options);
+    editor.scrollDOM.addEventListener("scroll", clear_hover, {
+      ...listener_options,
+      passive: true,
+    });
     view_ref.current = editor;
     if (retained_editor.current?.focused) editor.focus();
     update_mention_query(editor.state);
     return () => {
+      hover_listeners.abort();
+      clear_hover();
+      clear_hover_ref.current = () => undefined;
       retained_editor.current = { state: editor.state, focused: editor.hasFocus };
       editor.destroy();
       view_ref.current = null;
@@ -438,7 +501,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   useEffect(() => {
     const view = view_ref.current;
     if (view === null) return;
-    const current = input_state_ref.current.draft.read();
+    const current = props.input_state.draft.read();
     if (view.state.doc.toString() === current.text) return;
     write_agent_message_text(view, current.text, input_state_sync_annotations);
   }, [props.input_state, input_revision, draft.text]);
@@ -504,15 +567,19 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   }, [matching_candidates, menu_index, menu_open]);
 
   /** `aria-activedescendant` 不移动焦点，键盘活动项需要显式滚入视野。 */
-  const scroll_mention_candidate_into_view = useCallback((index: number): void => {
+  function scroll_mention_candidate_into_view(index: number): void {
     menu_ref.current
       ?.querySelector<HTMLElement>(`#agent-mention-option-${index.toString()}`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, []);
+  }
+
+  const scroll_active_candidate_into_view = useEffectEvent((): void => {
+    scroll_mention_candidate_into_view(menu_index);
+  });
 
   useEffect(() => {
-    if (menu_open) scroll_mention_candidate_into_view(menu_index_ref.current);
-  }, [mention_query_text, menu_open, scroll_mention_candidate_into_view]);
+    if (menu_open) scroll_active_candidate_into_view();
+  }, [mention_query_text, menu_open]);
 
   // 指令入口代写的 @ 只在菜单打开期间暂存：用户输入筛选后转为普通正文，未输入即关闭则撤回。
   useEffect(() => {
@@ -522,7 +589,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     if (menu_open && mention_query?.from === trigger.at) {
       if (mention_query.text !== "") instruction_trigger_ref.current = null;
       else if (instruction_start >= 0) {
-        set_menu_index(instruction_start);
         menu_ref.current
           ?.querySelector('[aria-labelledby="agent-mention-instructions-label"]')
           ?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -539,7 +605,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   }, [instruction_start, mention_query, menu_open]);
 
   /** 引用写入正文。指令移除查询后立即执行。 */
-  const select_candidate = (candidate: AgentMentionCandidate): void => {
+  function select_candidate(candidate: AgentMentionCandidate): void {
     const view = view_ref.current;
     const query = view === null ? null : find_mention_query(view.state);
     if (view === null || query === null) return;
@@ -565,8 +631,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     });
     set_menu_suppressed(false);
     view.focus();
-  };
-  select_candidate_ref.current = select_candidate;
+  }
 
   const insert_file_references = (paths: readonly string[]): void => {
     const view = view_ref.current;
@@ -588,7 +653,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         resolve_raster_image_extension(file.name) !== null;
       (is_image ? images : other_files).push(file);
     }
-    const draft = input_state_ref.current.draft;
+    const draft = props.input_state.draft;
     const { text, pending_uploads } = draft.read();
     const remaining = Math.max(
       0,
@@ -684,14 +749,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   }));
 
   /** 编辑器提交当前草稿。`AgentChatStore` 在受理后原子更新历史与草稿。 */
-  const submit = (): void => {
+  function submit(): void {
     const view = view_ref.current;
     if (view === null || !actions.can_submit) return;
-    const draft = input_state_ref.current.draft.read();
+    const draft = props.input_state.draft.read();
     if (draft.pending_uploads > 0) return;
     props.on_submit({ text: draft.text.trim() });
-  };
-  submit_ref.current = submit;
+  }
 
   return (
     <form
@@ -753,6 +817,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       <div className="agent-composer__editor">
         <div ref={host_ref} className="agent-composer__input" />
       </div>
+      <AgentReferenceFloatingTooltip
+        hovered={reference_menu !== null || annotation !== null ? null : hovered_reference}
+        skills={props.skills}
+      />
       <AppDropdownMenu
         open={reference_menu !== null}
         onOpenChange={(open) => {
@@ -833,13 +901,18 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   function render_candidate(candidate: AgentMentionCandidate, index: number): JSX.Element {
     const InstructionIcon = candidate.kind === "instruction" ? candidate.icon : null;
     const disabled = candidate.kind === "instruction" && candidate.disabled;
+    const image_path =
+      candidate.kind === "image" ||
+      (candidate.kind === "upload" && resolve_workspace_image_mime(candidate.title) !== null)
+        ? encode_agent_workspace_path(candidate.title)
+        : null;
     return (
-      <Tooltip key={candidate.key}>
+      <Tooltip key={candidate.key} disableHoverablePopup={image_path !== null}>
         <TooltipTrigger
           tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}
           onMouseMove={() => {
-            if (!disabled) set_menu_index(index);
+            if (!disabled) set_menu_index_override(index);
           }}
           render={
             // 整行外壳同时承接禁用项悬停与定位，避免箭头贴入文本区域。
@@ -867,12 +940,20 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             </TooltipTarget>
           }
         />
-        <TooltipContent>
-          <div className="agent-mention-menu__tooltip">
-            <strong>{candidate.title}</strong>
-            {candidate.description !== "" && <p>{candidate.description}</p>}
-          </div>
-        </TooltipContent>
+        {image_path !== null ? (
+          <AgentImageTooltipContent
+            path={image_path}
+            caption={candidate.title}
+            description={candidate.description}
+          />
+        ) : (
+          <TooltipContent>
+            <div className="agent-mention-menu__tooltip">
+              <strong>{candidate.title}</strong>
+              {candidate.description !== "" && <p>{candidate.description}</p>}
+            </div>
+          </TooltipContent>
+        )}
       </Tooltip>
     );
   }
@@ -898,11 +979,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
 
   /** 菜单有候选时循环选择。零结果时把方向键交还 CodeMirror。 */
   function navigate_mention_menu(delta: 1 | -1): boolean {
-    if (!menu_open_ref.current || matching_candidates_ref.current.length === 0) return false;
+    if (!menu_open || matching_candidates.length === 0) return false;
     const next_index =
-      (menu_index_ref.current + delta + matching_candidates_ref.current.length) %
-      matching_candidates_ref.current.length;
-    set_menu_index(next_index);
+      (menu_index + delta + matching_candidates.length) % matching_candidates.length;
+    set_menu_index_override(next_index);
     // 键盘活动项需要显式滚入视野。鼠标接管活动项时保持菜单位置。
     scroll_mention_candidate_into_view(next_index);
     return true;
@@ -914,7 +994,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     const navigation = input_history_navigation_ref.current;
 
     if (navigation === null) {
-      const input_history = input_state_ref.current.read_history();
+      const input_history = props.input_state.read_history();
       if (direction === "newer" || input_history.length === 0 || !can_start_input_history(view)) {
         return false;
       }
@@ -922,7 +1002,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       input_history_navigation_ref.current = {
         texts: input_history,
         index: next_index,
-        original_text: input_state_ref.current.draft.read().text,
+        original_text: props.input_state.draft.read().text,
       };
       write_agent_message_text(
         view,
