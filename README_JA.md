@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>万能翻訳 AGENT Harness · ワンクリック · 高品質 · 全形式</p>
 <p align='center'>漫画 ゲーム 音声・動画 電子書籍 · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -10,7 +14,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 概要
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/)、翻訳に特化した次世代の `AGENT Harness`
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/)、翻訳に特化した次世代の `AGENT Harness`　　👉👉 [動画紹介](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `ワンクリック`
   - 原文を入れれば、訳文が出てくる
   - 人の手を介さず、多言語間で全自動翻訳
@@ -18,12 +22,9 @@
   - 制限なく自由に出力
   - コンテンツの種類ごとに細かく調整し、最適な翻訳品質を実現
   - スマートな用語管理と校正により、ひとこと伝えるだけで好みの訳に調整
-- `幅広い用途（以下に限定されません）`
-  - ロールプレイ - `原作の好きな場面から物語に参加`
-  - 音声・動画 - `ASMR` `アニメ` `映画・ドラマ` `モーションコミック`
-  - 画像・漫画 - `日本の漫画` `アメコミ` `白黒` `カラー` `横書き` `縦書き`
-  - 字幕・電子書籍 - `.txt` `.md` `.epub` `.pdf` `.srt` `.ass` `.ssa` `.vtt` `.lrc`
-  - ゲーム・データファイル - `MTool` `Unity` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
+- `オールインワン`
+  - ロールプレイ対応、原作の好きな時点からキャラクターになりきって物語を進められる
+  - 漫画、ゲーム、電子書籍、音声・動画まで何でも翻訳可能。思いつく限り、訳せないものはない
 
 > <img width="1600" alt="ライトテーマ" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -43,6 +44,22 @@
     <tr><td><details open><summary><b>📚 電子書籍</b></summary><br><img width="1280" alt="電子書籍" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+> [!TIP]
+> 理論上、あらゆるファイル形式、コンテンツ形式、ゲームエンジンを翻訳できます（以下を含みますが、これらに限定されません）：
+
+- 字幕
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- ドキュメント・電子書籍
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- 漫画・画像
+  - `日本の漫画` `アメコミ` `白黒` `カラー` `横書き` `縦書き`
+- 音声・動画
+  - `ASMR` `アニメ` `映画・ドラマ` `モーションコミック`
+- ゲームエンジン
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
 
 ## 🛸 ワークフロー
 - [リリースページ](https://github.com/neavo/LinguaGacha/releases) からアプリケーションをダウンロード
@@ -71,7 +88,7 @@
   - [モデル管理](https://github.com/neavo/LinguaGacha/wiki/ModelManagementEN)　　[DeepSeek](https://github.com/neavo/LinguaGacha/wiki/DeepSeekEN)　　[対応フォーマット](https://github.com/neavo/LinguaGacha/wiki/SupportedFileFormatEN)
 - **機能**
   - [AGENT](https://github.com/neavo/LinguaGacha/wiki/AgentEN)　　[校正](https://github.com/neavo/LinguaGacha/wiki/ProofreadingEN)　　[用語集](https://github.com/neavo/LinguaGacha/wiki/GlossaryEN)　　[テキスト保護](https://github.com/neavo/LinguaGacha/wiki/TextPreserveEN)　　[テキスト置換](https://github.com/neavo/LinguaGacha/wiki/ReplacementEN)
-  - [カスタムプロンプト](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[ラボ](https://github.com/neavo/LinguaGacha/wiki/LaboratoryEN)　　[機能設定](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[MTool オプティマイザー](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[コマンドラインモード](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[高度な機能](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
+  - [カスタムプロンプト](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[機能設定](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[MTool オプティマイザー](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[コマンドラインモード](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[高度な機能](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
 - **ベストプラクティス**
   - [音声・動画の高品質翻訳ガイド](https://github.com/neavo/LinguaGacha/wiki/MediaEN)
   - [漫画・画像の高品質翻訳ガイド](https://github.com/neavo/LinguaGacha/wiki/ImageEN)
@@ -83,14 +100,14 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261210 v0.147.2
-  - ベトナム語インターフェースを追加 @kenrori
-  - 翻訳モデル `Hy-MT3` と `Bilibili-Index` を追加 [#1199](../../issues/1199)
-  - `音声・動画` 翻訳フローを最適化
-    - 処理速度を大幅に向上 [#1194](../../issues/1194)
-    - 音声認識言語を `14` 種類に拡大 [#1196](../../issues/1196)
-  - `Antigravity` が画像および音声・動画を正しく認識できない問題を修正 [#1201](../../issues/1201)
-  - 修正と改善 [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261215 v0.150.0
+  - `漫画（画像）` の翻訳作業をより快適に [#1217](../../issues/1217)
+    - 処理速度を向上
+    - 文字消しの精度を向上
+    - 写植を改善し、`斜め組み` などのレイアウトに対応
+  - `GPU` アクセラレーションの互換性を向上
+  - `Unity` 製ゲームとの互換性を向上
+  - アプリのフォント `LGBaseFont` を更新し、世界各地の言語に対応
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\

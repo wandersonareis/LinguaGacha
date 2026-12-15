@@ -52,7 +52,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）。
             region('horizontal-tb','指令', [255,162,0]),
             region('horizontal-tb','警告', [214,65,87]),
-            // 应用字体缺少字形时沿用 Chromium 系统字体回退，并继续执行最终像素门禁。
+            // 内置 COLR 彩色 Emoji 与中英文混排须稳定通过最终像素门禁。
             region('horizontal-tb','A😀中文'),
             // 无框薄条横幅零阅读留白仍须稳定通过真实 Chromium 描边像素门禁。
             region('horizontal-tb','突发新闻', [0,0,0], 200, 30, undefined, 'unframed'),
@@ -203,9 +203,9 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             pages:[[
               {...adjustedBase, fontSize:24},
               {...adjustedBase, regionId:'too-large', fontSize:100},
-              // 气泡只有一列两格，最多合并 3 个连续问叹号为一格；超过 3 个拆成多组。
+              // 窄列只剩一格放三个叹号。双联符号和普通问叹号混排时，四个符号应分成两对。
               {...region('vertical-rl','甲！！！', [0,0,0], 44, 70), regionId:'narrow', fontSize:24},
-              {...region('vertical-rl','甲！！！！', [0,0,0], 44, 110), regionId:'overflow-marks', fontSize:24},
+              {...region('vertical-rl','甲⁈！?', [0,0,0], 44, 110), regionId:'overflow-marks', fontSize:24},
             ]],
           };
           layouts = [];
@@ -219,17 +219,53 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           layouts = undefined;
           const blank = fixedColumns.findIndex(({text}) => text === '');
           assert(blank > 0, 'Explicit empty lines are kept');
-          assert.equal(fixedColumns.slice(0, blank).map(({text}) => text).join(''), '  甲　！？乙⁉');
+          assert.equal(fixedColumns.slice(0, blank).map(({text}) => text).join(''), '  甲　!?乙!?');
           assert(fixedColumns.length > blank + 2, 'Text after hard breaks can still wrap');
-          assert.equal(fixedColumns.slice(blank + 1).map(({text}) => text).join(''), '丙丁戊己庚辛？');
+          assert.equal(fixedColumns.slice(blank + 1).map(({text}) => text).join(''), '丙丁戊己庚辛︖');
           assert(fixedColumns.every(({size}) => size === 24));
-          const marks = [...fixedColumns, ...narrowColumns, ...overflowColumns].flatMap(line => line.marks);
-          assert.deepEqual(marks.map(({text}) => text), ['！？', '⁉', '？', '！！！', '！！！', '！']);
-          assert(marks.every(({advance}) => Math.abs(advance - 24) < 1), 'Each mark group occupies one vertical cell');
+          const columns = [...fixedColumns, ...narrowColumns, ...overflowColumns];
+          assert.deepEqual(columns.flatMap(line => line.marks.map(mark => mark.text)), ['!?', '!?', '!!!', '?!', '!?']);
+          assert(columns.every(line => line.marks.every(({advance}) => Math.abs(advance - line.size) < 1)),
+            'Each mark group occupies one vertical cell');
           const report = ${JSON.stringify(report)};
           if(report) {
             await fs.writeFile(report+'/vertical-marks.png', crop_paint(adjustedResult, fixed));
             await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
+            await fs.writeFile(report+'/vertical-overflow-marks.png', crop_paint(adjustedResult, splitMarks));
+          }
+
+          // 2D 矢量旋转：覆盖横排斜无框薄条、竖排斜气泡纵中横，以及竖排斜框转英文横排，均须通过原图距离场门禁。
+          function rotated_rect_distance(width, height, halfW, halfH, angle) {
+            const rad = (angle * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            return (x, y) => {
+              const dx = x + 0.5 - width / 2;
+              const dy = y + 0.5 - height / 2;
+              const u = cos * dx + sin * dy;
+              const v = -sin * dx + cos * dy;
+              return Math.abs(u) <= halfW && Math.abs(v) <= halfH
+                ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
+                : 0;
+            };
+          }
+          const stripDist = rotated_rect_distance(224, 132, 108, 18, -25);
+          const rotatedBatch = await host({
+            kind:'render_image_text',
+            pages:[[
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-upright'},
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-rotated', angle:-25},
+              {...region('vertical-rl','不会讨厌你！？', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-rotated', angle:-15},
+              {...region('vertical-rl','Read this notice!', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-to-latin-rotated', angle:-15},
+            ]],
+          });
+          const [stripUpright, stripRotated, verticalRotated, latinRotated] = rotatedBatch.pages[0];
+          assert(rotatedBatch.pages[0].every(paint => paint.sheet !== null), 'All rotated samples must pass original distance gate');
+          assert(stripRotated.fontSize > stripUpright.fontSize, 'Rotating a tilted strip should allow a larger font');
+          if(report) {
+            await fs.writeFile(report+'/strip-rotated.png', crop_paint(rotatedBatch, stripRotated));
+            await fs.writeFile(report+'/vertical-rotated.png', crop_paint(rotatedBatch, verticalRotated));
+            await fs.writeFile(report+'/vertical-to-latin-rotated.png', crop_paint(rotatedBatch, latinRotated));
           }
 
           assert.equal(BrowserWindow.getAllWindows().length, 1);

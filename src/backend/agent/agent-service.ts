@@ -1,6 +1,7 @@
 import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
-import { create_search_port } from "./search/request";
+import { format_search_prompt } from "./search/description";
+import { create_search_port, resolve_agent_search_model } from "./search/request";
 import {
   BatchRequestCompletionError,
   type BatchRequestService,
@@ -27,10 +28,16 @@ import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import type { ModelConfig } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
+import type { Storage } from "@earendil-works/pi-durable";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
-import { AgentChat, type AgentExecution, type AgentSubmitOptions } from "./agent-chat";
+import {
+  AgentChat,
+  type AgentExecution,
+  type AgentInputCommandSpec,
+  type AgentSubmitOptions,
+} from "./agent-chat";
 
 import { resolve_app_locale } from "../../domain/app-language";
 import {
@@ -52,6 +59,8 @@ import {
   type AgentMessageInput,
   type AgentQueuedInput,
   type AgentChatChange,
+  type AgentChatEvent,
+  type AgentChatModelBinding,
   type AgentChatSnapshot,
   type AgentSkillSnapshot,
 } from "../../shared/agent";
@@ -64,7 +73,11 @@ import type { AgentWorkspaceDirectories } from "./workspace/directories";
 import { random_id } from "../../shared/utils/identifier";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentDecisionCoordinator } from "./agent-decision";
-import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
+import {
+  register_agent_model,
+  resolve_agent_batch_model,
+  resolve_agent_model_binding,
+} from "./agent-model";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { create_agent_read_skill_tool } from "./tools/read-skill";
@@ -86,15 +99,16 @@ import { AgentRuntimeLog, type AgentStopReason, type AgentLogStatus } from "./ag
 
 const AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS = 250;
 const AGENT_TOKEN_SPEED_DECIMAL_PLACES = 2;
+const AGENT_RECENT_EVENTS_LIMIT = 64; // 命令回执附带增量事件的有界缓存，超出时由前端快照自愈
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
-const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false, limits: null });
+const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
 type AgentServiceOptions = {
   projectId: string;
   projectPath: string;
   database: Pick<ProjectDatabase, "open_agent_store">;
-  directories: AgentWorkspaceDirectories;
+  directories: Pick<AgentWorkspaceDirectories, "create" | "claim" | "remove" | "schedule_prune">;
   protectedChatIds: Set<string>;
   resources: LoadedAgentResources;
   auth?: ChatGPTAuthService;
@@ -123,6 +137,7 @@ type AgentChatFields = Pick<
   AgentChatSnapshot,
   | "chatId"
   | "state"
+  | "model"
   | "pendingDecision"
   | "inputQueue"
   | "doing"
@@ -136,7 +151,7 @@ type AgentChatFields = Pick<
 /** 占用完成后才能取消，命令则等待新轮次受理。 */
 type QueuedInterrupt = {
   reservation: Promise<AgentQueuedInput>;
-  commandId: string | undefined;
+  command: AgentInputCommandSpec | undefined;
   accepted: PromiseWithResolvers<void>;
 };
 
@@ -183,7 +198,7 @@ export class AgentService {
   private readonly decisions: AgentDecisionCoordinator;
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
-  private run_output: AgentRunOutputSnapshot = null; // 冻结值，只在执行期间存在，不进入条目
+  private run_output: AgentRunOutputSnapshot = null; // 冻结值，仅属运行态；不入库避免持续增长日志放大整条持久化与序列化开销。
   private exported_round_id: string | null = null; // 本次运行最后一轮成功且包含导出时记录，收尾后公开。
   private readonly store: AgentChatStorage;
   private record: AgentChatRecord | null = null;
@@ -197,7 +212,7 @@ export class AgentService {
     return id;
   }
   private chat: AgentChat | null = null;
-  private model_config: ModelConfig | null = null; // 当前主模型配置供批量翻译跟随解析
+  private model_config: ModelConfig | null = null; // 当前主模型配置，供批量翻译与批量工具跟随解析
   private run: AgentRun | null = null;
   private write_risk: WriteRiskState | null = null; // 同一轮内的累计写入风险，换轮后自然丢弃
   private readonly input_commands = new Map<
@@ -206,6 +221,7 @@ export class AgentService {
   >(); // 同一命令的并发回包共用受理过程
   private readonly resources: LoadedAgentResources;
   private revision = 0;
+  private readonly recent_events: AgentChatEvent[] = []; // 按单调修订保存近期已发布事件，供命令回执与 SSE 幂等消重
   private disposed = false;
   private publishedFields: AgentChatFields | null = null; // 上一批已发布的控制字段，用于抑制重复通知
   private queueSnapshot?: {
@@ -384,6 +400,7 @@ export class AgentService {
     return {
       chatId: this.chat_id,
       state: this.state,
+      model: chat?.state.model ?? null,
       pendingDecision: this.decisions.read_pending(),
       skills: this.skills.get_reference_skills(),
       inputQueue: this.get_queue_snapshot(),
@@ -395,17 +412,45 @@ export class AgentService {
       exportedRoundId: this.run === null ? this.exported_round_id : null,
     };
   }
+  /** 已有对话独立持有主控模型与思考等级；运行中修改只影响下一轮，不改写全局默认。 */
+  public select_model(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat_id = request["chatId"] ?? this.chat_id;
+      this.assert_chat_identity(chat_id);
+      if (this.record === null) throw new AppErrors.AppError("request.validation_failed"); // 避免对空工程触发懒建会话记录
+      const chat = await this.command_chat(chat_id);
+      if (!this.has_conversation_history(chat))
+        throw new AppErrors.AppError("request.validation_failed");
+      const { binding, protocol } = resolve_agent_model_binding(
+        request,
+        this.settings.read_setting(),
+        this.catalog.read(),
+        this.options.providers,
+        chat.state.model,
+        this.options.acp,
+      );
+      if (isDeepStrictEqual(chat.state.model, binding)) return;
+      await chat.change((state) => {
+        state.model = binding;
+      });
+      // 空闲切离 ACP 时立即释放暖会话；运行中则由下一轮切换时释放。
+      if (this.run === null) await this.close_unused_acp_session(protocol);
+    });
+  }
+
   /** 协调器同步清除决定并发布事件，回执指向浮层关闭后的修订。 */
-  public async resolve_question(request: JsonRecord): Promise<AgentCommandAck> {
-    this.assert_available();
-    this.decisions.resolve_question(request);
-    return this.ack();
+  public resolve_question(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(() => {
+      this.assert_available();
+      this.decisions.resolve_question(request);
+    });
   }
   /** 工程授权与问题回答共用决定提交边界。 */
-  public async resolve_write_approval(request: JsonRecord): Promise<AgentCommandAck> {
-    this.assert_available();
-    this.decisions.resolve_write_approval(request);
-    return this.ack();
+  public resolve_write_approval(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(() => {
+      this.assert_available();
+      this.decisions.resolve_write_approval(request);
+    });
   }
 
   /** 先恢复唯一登记和历史，再由工程注册表公布打开周期。 */
@@ -443,29 +488,47 @@ export class AgentService {
         ? await directories.create(this.chat_id)
         : await directories.claim(saved.id, projectPath, protectedChatIds.has(saved.id));
     protectedChatIds.add(id);
+    let record: AgentChatRecord;
+    let created_storage: Storage | undefined;
     try {
       if (saved === null) {
         await directories.claim(id, projectPath, false);
-        this.record = await this.store.create(id);
+        // 新对话将登记与建表合并到同一数据库批次，省去首条发送额外开关库。
+        const initialized = await this.store.read_batch(async () => {
+          const created = await this.store.create(id);
+          const storage = await this.store.open_storage();
+          return { record: created, storage };
+        });
+        record = initialized.record;
+        created_storage = initialized.storage;
+        this.record = record;
         this.pending_chat_id = null;
       } else {
-        this.record = id === saved.id ? saved : await this.store.replace_id(saved, id);
+        record = id === saved.id ? saved : await this.store.replace_id(saved, id);
+        this.record = record;
       }
     } catch (error) {
       protectedChatIds.delete(id);
       if (id !== saved?.id) await directories.remove(id);
       throw error;
     }
-    await this.activate_record(this.record);
-    await directories.prune(protectedChatIds);
+    await this.activate_record(record, {
+      storage: created_storage,
+      isNew: saved === null,
+    });
+    // 历史工作区可能含数千个中间文件，后台串行回收以免阻塞发送与打开关键路径。
+    directories.schedule_prune(protectedChatIds);
   }
 
   /** 上传登记和 SDK 历史分别绑定工作区身份与文档键。 */
-  private async activate_record({ id, data }: AgentChatRecord): Promise<void> {
+  private async activate_record(
+    { id, data }: AgentChatRecord,
+    options?: { storage?: Storage | undefined; isNew?: boolean },
+  ): Promise<void> {
     await this.workspace.activate_chat(id, data.uploads, (file) =>
       this.store.save_upload(id, file),
     );
-    this.chat = await this.create_chat(data.documentKey ?? id);
+    this.chat = await this.create_chat(data.documentKey ?? id, options);
     this.publish_snapshot(true);
   }
 
@@ -476,19 +539,20 @@ export class AgentService {
   }
 
   /** 旧对话与上传收尾之后才清理登记，重置租约保护整个交接过程。 */
-  public async reset(): Promise<AgentCommandAck> {
-    this.assert_available();
-    const lease = this.runtime_gate.begin_runtime("agent_reset");
-    const resetting = this.reset_chat();
-    this.resetting = resetting;
-    try {
-      await resetting;
-      this.assert_not_disposed();
-      return this.ack();
-    } finally {
-      this.resetting = null;
-      this.runtime_gate.finish_runtime(lease);
-    }
+  public reset(): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      this.assert_available();
+      const lease = this.runtime_gate.begin_runtime("agent_reset");
+      const resetting = this.reset_chat();
+      this.resetting = resetting;
+      try {
+        await resetting;
+        this.assert_not_disposed();
+      } finally {
+        this.resetting = null;
+        this.runtime_gate.finish_runtime(lease);
+      }
+    });
   }
 
   /** 先等在途重接与命令结算，再清理持久化数据。 */
@@ -540,6 +604,7 @@ export class AgentService {
     kind: AgentInputCommandKind,
     request: JsonRecord,
   ): Promise<AgentInputCommandAck> {
+    const from_revision = this.revision;
     const chat = await this.command_chat(request["chatId"]);
     this.assert_available();
     const { chatId: _chatId, commandId, ...body } = request;
@@ -550,18 +615,24 @@ export class AgentService {
     )
       throw agent_queue_validation_error("agent_input_command_invalid");
     const saved = chat.state.commands[commandId];
+    const accepted = saved?.status === "accepted" ? saved : undefined;
     const running = this.input_commands.get(commandId);
-    const previous = saved ?? running;
+    const previous = accepted ?? running;
     if (
       previous !== undefined &&
       (previous.kind !== kind || !isDeepStrictEqual(previous.request, body))
     )
       throw agent_queue_validation_error("agent_input_command_conflict");
     if (running !== undefined) return running.work;
-    if (saved !== undefined) return Promise.resolve({ ...this.ack(), status: saved.status });
-    // 持久化期间的重复命令共用 Promise，并在内存边界核对冻结参数。
+    if (accepted !== undefined)
+      return Promise.resolve({ ...this.ack(from_revision), status: "accepted" });
+    // 受理期间的并发重复请求共用 Promise，仅在最终提交事务原子落盘 `accepted`。
     const requestBody = structuredClone(body); // 受理过程和并发查重共用固定的参数副本
-    const work = this.accept_input_command(chat, kind, commandId, requestBody);
+    const command: AgentInputCommandSpec = { id: commandId, kind, request: requestBody };
+    const work = (async (): Promise<AgentInputCommandAck> => {
+      await this.accept_input_command(chat, command);
+      return { ...this.ack(from_revision), status: "accepted" };
+    })();
     this.input_commands.set(commandId, { kind, request: requestBody, work });
     void work
       .finally(() => {
@@ -585,311 +656,334 @@ export class AgentService {
     chat.assert_usable();
     this.assert_available();
     if (this.chat !== chat) throw agent_queue_validation_error("agent_input_command_invalid");
-    return {
-      ...this.ack(),
-      status: chat.state.commands[commandId]?.status ?? (running ? "pending" : "unknown"),
-    };
+    const status =
+      chat.state.commands[commandId]?.status === "accepted"
+        ? "accepted"
+        : running
+          ? "pending"
+          : "unknown";
+    return { ...this.ack(), status };
   }
 
-  /** 先保存受理意图，业务失败时按 SDK 回执结算并保留原始错误。 */
+  /** 受理成功时由业务事务原子写入 `accepted`，失败不留脏状态并原样透传错误。 */
   private async accept_input_command(
     chat: AgentChat,
-    kind: AgentInputCommandKind,
-    commandId: string,
-    body: JsonRecord,
-  ): Promise<AgentInputCommandAck> {
-    await chat.change((state) => {
-      state.commands[commandId] = {
-        kind,
-        request: body,
-        status: "pending",
-      };
-    });
-    try {
-      if (this.chat !== chat) throw new AppErrors.AppError("runtime.cancelled");
-      chat.assert_usable(); // 登记后实例失效时由状态核对结算，旧命令不能借公开入口重开并重发。
-      const request = { ...body, commandId, chatId: this.chat_id };
-      switch (kind) {
-        case "send":
-          await this.send_message(request);
-          break;
-        case "queue_send":
-          await this.send_queued_message(request);
-          break;
-        case "fork":
-          await this.fork_round(request);
-          break;
-        case "revise":
-          await this.revise_round(request);
-          break;
-        case "continue":
-          await this.continue_chat(request);
-          break;
-      }
-    } catch (error) {
-      if (!chat.sealed)
-        await chat.cancel_pending_command(commandId).catch((failure) => {
-          chat.log.report_failure("cleanup", failure);
-          chat.log.flush();
-        });
-      throw error;
+    command: AgentInputCommandSpec,
+  ): Promise<void> {
+    if (this.chat !== chat) throw new AppErrors.AppError("runtime.cancelled");
+    chat.assert_usable();
+    const request = { ...command.request, chatId: this.chat_id };
+    switch (command.kind) {
+      case "send":
+        await this.send_message(request, command);
+        break;
+      case "queue_send":
+        await this.send_queued_message(request, command);
+        break;
+      case "fork":
+        await this.fork_round(request, command);
+        break;
+      case "revise":
+        await this.revise_round(request, command);
+        break;
+      case "continue":
+        await this.continue_chat(request, command);
+        break;
     }
-    await chat.cancel_pending_command(commandId);
-    return { ...this.ack(), status: chat.state.commands[commandId]!.status };
   }
 
   /** 运行中入队，空闲时占用租约并完成模型与图片预检。 */
-  public async send_message(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    const message = this.read_message(request);
-    const execution = this.execution;
-    if (
-      execution !== null &&
-      execution.phase !== "preparing" &&
-      execution.phase !== "settling" &&
-      !execution.controller.signal.aborted
-    ) {
-      await chat.change_queue((queue) => queue.enqueue(message), read_input_command_id(request));
-      return this.ack();
-    }
-    if (chat.queue.is_paused) throw agent_queue_validation_error("agent_continue_required");
-    const run = this.begin_run(read_input_command_id(request));
-    return this.accept(run, () => this.prepare_run(chat, run, message));
+  public send_message(
+    request: JsonRecord,
+    command?: AgentInputCommandSpec,
+  ): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      const message = this.read_message(request);
+      const execution = this.execution;
+      if (
+        execution !== null &&
+        execution.phase !== "preparing" &&
+        execution.phase !== "settling" &&
+        !execution.controller.signal.aborted
+      ) {
+        await chat.change_queue((queue) => queue.enqueue(message), command);
+        return;
+      }
+      if (chat.queue.is_paused) throw agent_queue_validation_error("agent_continue_required");
+      const run = this.begin_run(command);
+      await this.accept(run, () => this.prepare_run(chat, run, message));
+    });
   }
   /** 编辑只作用于尚未发送的队列项。 */
-  public async update_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    const { id, message } = read_queue_message_request(request);
-    await chat.change_queue((queue) => queue.update(id, message));
-    return this.ack();
+  public update_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      const { id, message } = read_queue_message_request(request);
+      await chat.change_queue((queue) => queue.update(id, message));
+    });
   }
   /** 删除草稿经队列事务校验发送状态并同步暂停态。 */
-  public async delete_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    await chat.change_queue((queue) => queue.delete(read_queue_id(request)));
-    return this.ack();
+  public delete_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      await chat.change_queue((queue) => queue.delete(read_queue_id(request)));
+    });
   }
   /** 重排校验完整身份排列，`sending` 项仍属于队列。 */
-  public async reorder_queued_messages(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    const ids = request["ids"];
-    if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))
-      throw agent_queue_validation_error("agent_input_queue_invalid_order");
-    await chat.change_queue((queue) => queue.reorder(ids as string[]));
-    return this.ack();
+  public reorder_queued_messages(request: JsonRecord): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      const ids = request["ids"];
+      if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string"))
+        throw agent_queue_validation_error("agent_input_queue_invalid_order");
+      await chat.change_queue((queue) => queue.reorder(ids as string[]));
+    });
   }
   /** 运行中占用选中的草稿并请求停止，由当前调度循环接续。 */
-  public async send_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    const id = read_queue_id(request);
-    const commandId = read_input_command_id(request);
-    const run = this.run;
-    if (run === null) {
-      const started = this.begin_run(commandId);
-      return this.accept(started, async () => {
-        const item = await chat.change_queue((queue) => queue.begin_send(id));
-        return this.prepare_run(chat, started, item, { queuedId: id });
-      });
-    }
-    if (!this.can_send_now()) throw new AppErrors.AppError("runtime.busy");
-    const execution = run.execution;
-    const interrupt: QueuedInterrupt = {
-      commandId,
-      accepted: Promise.withResolvers<void>(),
-      reservation: chat
-        .change_queue((queue) => queue.begin_send(id))
-        .then(async (item) => {
-          // 事务期间轮次可能自然结束或进入不可停止的工具。
-          if (this.chat !== chat || execution.controller.signal.aborted)
-            throw new AppErrors.AppError("runtime.cancelled");
-          if (execution.phase === "settling") return item;
-          if (!chat.can_stop || this.decisions.has_pending) {
-            await chat.change_queue((queue) => queue.cancel_send());
-            throw new AppErrors.AppError("runtime.busy");
-          }
-          this.cancel_execution(chat, execution, "queue_send");
-          return item;
-        }),
-    };
-    run.interrupt = interrupt;
-    try {
-      await Promise.all([interrupt.reservation, interrupt.accepted.promise]);
-      return this.ack();
-    } finally {
-      if (run.interrupt === interrupt) {
-        run.interrupt = null;
-        this.publish_snapshot();
+  public send_queued_message(
+    request: JsonRecord,
+    command?: AgentInputCommandSpec,
+  ): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      const id = read_queue_id(request);
+      const run = this.run;
+      if (run === null) {
+        const started = this.begin_run(command);
+        await this.accept(started, async () => {
+          const item = await chat.change_queue((queue) => queue.begin_send(id));
+          return this.prepare_run(chat, started, item, { queuedId: id });
+        });
+        return;
       }
-    }
-  }
-  /** 继续优先发送队首，空队列才恢复原失败轮次。 */
-  public async continue_chat(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_queue_available();
-    const round = chat.entries.findLast(
-      (entry) => entry.kind === "user_message" && entry.delivery === "round",
-    );
-    const failed =
-      round?.kind === "user_message" && round.delivery === "round" && round.status === "error";
-    const message = read_agent_continue_message(request);
-    const has_items = chat.queue.has_items;
-    if (!has_items && !failed) throw agent_queue_validation_error("agent_continue_unavailable");
-    if (message !== null && !has_items)
-      throw agent_queue_validation_error("agent_continue_message_without_queue");
-    const run = this.begin_run(read_input_command_id(request));
-    const execution = run.execution;
-    return this.accept(run, async () => {
-      if (has_items) {
-        const next = await chat.change_queue((queue) => queue.begin_next(true));
-        if (next === null) throw agent_queue_validation_error("agent_continue_unavailable");
-        return this.prepare_run(chat, run, next, {
-          queuedId: next.id,
-          change: (state) => {
-            const queue = new AgentInputQueue(state.queue);
-            if (message !== null) queue.enqueue(message);
-            queue.resume();
-          },
-        });
-      } else if (failed) {
-        await this.update_model(chat);
-        execution.roundId = round.id;
-        execution.phase = "running";
-        this.token_speed_snapshot =
-          round.averageTokensPerSecond === null
-            ? null
-            : {
-                roundId: round.id,
-                tokensPerSecond: Number(
-                  round.averageTokensPerSecond.toFixed(AGENT_TOKEN_SPEED_DECIMAL_PLACES),
-                ),
-              };
-        const accepted = await chat.continue_round(execution, (state) => {
-          const previous = state.rounds[round.id]!;
-          previous.status = "running";
-          previous.endedAt = null;
-          previous.averageTokensPerSecond = null;
-          // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
-          previous.modelId = chat.model?.id ?? null;
-        });
-        chat.log.begin_run(round.id, "continue", chat.model?.id ?? null);
-        return () => this.drive(chat, run, accepted);
+      if (!this.can_send_now()) throw new AppErrors.AppError("runtime.busy");
+      const execution = run.execution;
+      const interrupt: QueuedInterrupt = {
+        command,
+        accepted: Promise.withResolvers<void>(),
+        reservation: chat
+          .change_queue((queue) => queue.begin_send(id))
+          .then(async (item) => {
+            // 事务期间轮次可能自然结束或进入不可停止的工具。
+            if (this.chat !== chat || execution.controller.signal.aborted)
+              throw new AppErrors.AppError("runtime.cancelled");
+            if (execution.phase === "settling") return item;
+            if (!chat.can_stop || this.decisions.has_pending) {
+              await chat.change_queue((queue) => queue.cancel_send());
+              throw new AppErrors.AppError("runtime.busy");
+            }
+            this.cancel_execution(chat, execution, "queue_send");
+            return item;
+          }),
+      };
+      run.interrupt = interrupt;
+      try {
+        await Promise.all([interrupt.reservation, interrupt.accepted.promise]);
+      } finally {
+        if (run.interrupt === interrupt) {
+          run.interrupt = null;
+          this.publish_snapshot();
+        }
       }
     });
   }
+  /** 继续优先发送队首，空队列才恢复原失败轮次。 */
+  public continue_chat(
+    request: JsonRecord,
+    command?: AgentInputCommandSpec,
+  ): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_queue_available();
+      const round = chat.entries.findLast(
+        (entry) => entry.kind === "user_message" && entry.delivery === "round",
+      );
+      const failed =
+        round?.kind === "user_message" && round.delivery === "round" && round.status === "error";
+      const message = read_agent_continue_message(request);
+      const has_items = chat.queue.has_items;
+      if (!has_items && !failed) throw agent_queue_validation_error("agent_continue_unavailable");
+      if (message !== null && !has_items)
+        throw agent_queue_validation_error("agent_continue_message_without_queue");
+      const run = this.begin_run(command);
+      const execution = run.execution;
+      await this.accept(run, async () => {
+        if (has_items) {
+          const next = await chat.change_queue((queue) => queue.begin_next(true));
+          if (next === null) throw agent_queue_validation_error("agent_continue_unavailable");
+          return this.prepare_run(chat, run, next, {
+            queuedId: next.id,
+            change: (state) => {
+              const queue = new AgentInputQueue(state.queue);
+              if (message !== null) queue.enqueue(message);
+              queue.resume();
+            },
+          });
+        } else if (failed) {
+          const resolved = this.prepare_model(chat);
+          execution.roundId = round.id;
+          execution.phase = "running";
+          this.token_speed_snapshot =
+            round.averageTokensPerSecond === null
+              ? null
+              : {
+                  roundId: round.id,
+                  tokensPerSecond: Number(
+                    round.averageTokensPerSecond.toFixed(AGENT_TOKEN_SPEED_DECIMAL_PLACES),
+                  ),
+                };
+          const accepted = await chat.continue_round(
+            execution,
+            (state) => {
+              resolved.bind(state);
+              const previous = state.rounds[round.id]!;
+              previous.status = "running";
+              previous.endedAt = null;
+              previous.averageTokensPerSecond = null;
+              // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
+              previous.modelId = resolved.model.id;
+            },
+            { model: resolved.model, thinkingLevel: resolved.thinkingLevel },
+          );
+          await this.close_unused_acp_session(resolved.model.api);
+          chat.log.begin_run(round.id, "continue", resolved.model.id);
+          return () => this.drive(chat, run, accepted);
+        }
+      });
+    });
+  }
   /** 完整轮次分叉共用输入命令幂等与运行租约。 */
-  public async fork_round(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    this.assert_available();
-    if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
-    const roundId = request["roundId"];
-    if (typeof roundId !== "string")
-      throw agent_queue_validation_error("agent_revision_unavailable");
-    const run = this.begin_run(read_input_command_id(request));
-    return this.accept(run, () => chat.fork_round(roundId, read_input_command_id(request)));
+  public fork_round(
+    request: JsonRecord,
+    command?: AgentInputCommandSpec,
+  ): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_available();
+      if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
+      const roundId = request["roundId"];
+      if (typeof roundId !== "string")
+        throw agent_queue_validation_error("agent_revision_unavailable");
+      const run = this.begin_run(command);
+      await this.accept(run, () => chat.fork_round(roundId, command));
+    });
   }
 
   /** 用户输入按轮次修订，助手回复仅限最新轮次末条。预检完成后才创建分支。 */
-  public async revise_round(request: JsonRecord): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
-    const commandId = read_input_command_id(request);
-    // 直接调用与 HTTP 入口共用命令登记、失败结算和恢复事实。
-    if (commandId === undefined)
+  public async revise_round(
+    request: JsonRecord,
+    command?: AgentInputCommandSpec,
+  ): Promise<AgentCommandAck> {
+    // 直接调用与 HTTP 入口共用命令登记、幂等去重和恢复事实。
+    if (command === undefined) {
+      await this.command_chat(request["chatId"] ?? this.chat_id);
       return this.input_command("revise", {
         ...request,
         chatId: request["chatId"] ?? this.chat_id,
         commandId: randomUUID(),
       });
-    this.assert_available();
-    if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
-    const revision = normalize_agent_revision_request(request);
-    if (revision === null) throw agent_queue_validation_error("agent_revision_unavailable");
-    const entries = chat.entries;
-    const index = entries.findIndex((entry) => entry.id === revision.entryId);
-    const target = entries[index];
-    // 日志记录目标所属轮次，历史修订不能误记为最新轮次。
-    const round = entries.findLast(
-      (entry, position) =>
-        position <= index && entry.kind === "user_message" && entry.delivery === "round",
-    );
-    const valid =
-      target?.kind === "user_message"
-        ? target.delivery === "round" && target.status !== "running"
-        : target?.kind === "assistant_message" &&
-          target.status !== "running" &&
-          !entries.some(
-            (entry, position) =>
-              position > index &&
-              (entry.kind === "assistant_message" ||
-                (entry.kind === "user_message" && entry.delivery === "round")),
-          );
-    if (!valid || target === undefined || round === undefined)
-      throw agent_queue_validation_error("agent_revision_unavailable");
-    const run = this.begin_run(read_input_command_id(request));
-    const execution = run.execution;
-    return this.accept(run, async () => {
-      if (target.kind === "assistant_message") {
-        chat.log.revise(round.id, "assistant", revision.message.text);
-        await chat.revise_assistant(target, revision.message.text, read_input_command_id(request));
-        return;
-      }
-      const resolved = this.prepare_model(chat);
-      const prepared = await this.prepare_message(revision.message);
-      this.assert_execution(execution);
-      chat.log.revise(round.id, "user", revision.message.text);
-      const conversation = await chat.fork_user_revision(
-        target,
-        resolved.model,
-        resolved.thinkingLevel,
+    }
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
+      this.assert_available();
+      if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
+      const revision = normalize_agent_revision_request(request);
+      if (revision === null) throw agent_queue_validation_error("agent_revision_unavailable");
+      const entries = chat.entries;
+      const index = entries.findIndex((entry) => entry.id === revision.entryId);
+      const target = entries[index];
+      // 日志记录目标所属轮次，历史修订不能误记为最新轮次。
+      const round = entries.findLast(
+        (entry, position) =>
+          position <= index && entry.kind === "user_message" && entry.delivery === "round",
       );
-      const accepted = await this.submit_round(chat, execution, revision.message, prepared, {
-        conversation,
+      const valid =
+        target?.kind === "user_message"
+          ? target.delivery === "round" && target.status !== "running"
+          : target?.kind === "assistant_message" &&
+            target.status !== "running" &&
+            !entries.some(
+              (entry, position) =>
+                position > index &&
+                (entry.kind === "assistant_message" ||
+                  (entry.kind === "user_message" && entry.delivery === "round")),
+            );
+      if (!valid || target === undefined || round === undefined)
+        throw agent_queue_validation_error("agent_revision_unavailable");
+      const run = this.begin_run(command);
+      const execution = run.execution;
+      await this.accept(run, async () => {
+        if (target.kind === "assistant_message") {
+          chat.log.revise(round.id, "assistant", revision.message.text);
+          await chat.revise_assistant(target, revision.message.text, command);
+          return;
+        }
+        const resolved = this.prepare_model(chat);
+        const prepared = await this.prepare_message(revision.message);
+        this.assert_execution(execution);
+        chat.log.revise(round.id, "user", revision.message.text);
+        const conversation = await chat.fork_user_revision(
+          target,
+          resolved.model,
+          resolved.thinkingLevel,
+        );
+        const accepted = await this.submit_round(chat, execution, revision.message, prepared, {
+          conversation,
+          change: resolved.bind,
+        });
+        await this.close_unused_acp_session(resolved.model.api);
+        return () => this.drive(chat, run, accepted);
       });
-      await this.close_unused_acp_session(resolved.model.api);
-      return () => this.drive(chat, run, accepted);
     });
   }
   /** 手动压缩返回受理回执，摘要结算由后台持有租约。 */
-  public async compact_context(): Promise<AgentCommandAck> {
-    const chat = await this.command_chat(this.chat_id);
-    this.assert_queue_available();
-    if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
-    if (!chat.context.compactable)
-      throw agent_queue_validation_error("agent_context_not_compactable");
-    const run = this.begin_run();
-    const execution = run.execution;
-    return this.accept(run, async () => {
-      await this.update_model(chat);
-      this.assert_execution(execution);
-      return async () => {
-        try {
-          execution.phase = "compacting";
-          const result = await chat.compact("manual", execution);
-          if (result.status === "error") throw result.error;
-          if (result.status === "running") throw new Error("Compaction summary did not settle");
-        } catch (error) {
-          if (
-            !(error instanceof AgentCompactionError) &&
-            !is_agent_cancellation(error, execution.controller.signal)
-          )
-            chat.log.report_failure("compaction", error);
-        }
-      };
+  public compact_context(): Promise<AgentCommandAck> {
+    return this.with_ack(async () => {
+      const chat = await this.command_chat(this.chat_id);
+      this.assert_queue_available();
+      if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
+      if (!chat.context.compactable)
+        throw agent_queue_validation_error("agent_context_not_compactable");
+      const run = this.begin_run();
+      const execution = run.execution;
+      await this.accept(run, async () => {
+        const { bind, binding } = await this.update_model(chat);
+        this.assert_execution(execution);
+        // 升级前的老工程或已删模型回退后执行手动压缩时，顺手固化当前模型绑定。
+        if (!isDeepStrictEqual(chat.state.model, binding)) await chat.change(bind);
+        return async () => {
+          try {
+            execution.phase = "compacting";
+            const result = await chat.compact("manual", execution);
+            if (result.status === "error") throw result.error;
+            if (result.status === "running") throw new Error("Compaction summary did not settle");
+          } catch (error) {
+            if (
+              !(error instanceof AgentCompactionError) &&
+              !is_agent_cancellation(error, execution.controller.signal)
+            )
+              chat.log.report_failure("compaction", error);
+          }
+        };
+      });
     });
   }
   /** 工程提交保持原子边界，其余执行公开停止请求并等待 SDK 结算。 */
-  public async stop(): Promise<AgentCommandAck> {
-    this.assert_available();
-    const chat = this.chat;
-    const execution = this.execution;
-    if (chat?.can_stop === false) throw new AppErrors.AppError("runtime.busy");
-    if (execution === null || execution.cancellation !== undefined) return this.ack();
-    this.cancel_execution(chat, execution, "user");
-    return this.ack();
+  public stop(): Promise<AgentCommandAck> {
+    return this.with_ack(() => {
+      this.assert_available();
+      const chat = this.chat;
+      const execution = this.execution;
+      if (chat?.can_stop === false) throw new AppErrors.AppError("runtime.busy");
+      if (execution === null || execution.cancellation !== undefined) return;
+      this.cancel_execution(chat, execution, "user");
+    });
   }
   /** 关闭会话后按未命名工程的去向处理工作区。 */
   public async dispose(discard_workspace = false): Promise<void> {
@@ -918,13 +1012,13 @@ export class AgentService {
   }
 
   /** 一次运行持有工程租约，队列接续只替换轮次执行身份。 */
-  private begin_run(commandId?: string): AgentRun {
+  private begin_run(command?: AgentInputCommandSpec): AgentRun {
     if (this.run !== null) throw new AppErrors.AppError("runtime.busy");
     const chat = this.require_chat();
     chat.assert_usable();
     const lease = this.runtime_gate.begin_runtime("agent");
     const run = {
-      execution: chat.begin_execution(lease, commandId),
+      execution: chat.begin_execution(lease, command),
       settlement: null,
       interrupt: null,
     };
@@ -933,10 +1027,7 @@ export class AgentService {
     return run;
   }
   /** 命令在受理后返回，运行结算覆盖预检、后台执行和清理。 */
-  private async accept(
-    run: AgentRun,
-    prepare: () => Promise<AgentWork | void>,
-  ): Promise<AgentCommandAck> {
+  private async accept(run: AgentRun, prepare: () => Promise<AgentWork | void>): Promise<void> {
     const chat = this.require_chat();
     const execution = run.execution;
     const acceptance = prepare();
@@ -971,7 +1062,6 @@ export class AgentService {
     if (work === undefined) await settlement;
     await chat.flush();
     chat.assert_usable();
-    return this.ack();
   }
   /** 后台执行与取消共用收尾，清理故障由拥有者记录。 */
   private async run_work(chat: AgentChat, run: AgentRun, work: AgentWork): Promise<void> {
@@ -1035,7 +1125,7 @@ export class AgentService {
     return () => this.drive(chat, run, accepted);
   }
 
-  /** 显式发送与队列接续共用图片、模型准备和 SDK 受理。 */
+  /** 显式发送与队列接续共用图片、模型准备和单事务 SDK 受理。 */
   private async prepare_round(
     chat: AgentChat,
     execution: AgentExecution,
@@ -1045,8 +1135,18 @@ export class AgentService {
     await this.skills.refresh();
     const prepared = await this.prepare_message(message);
     this.assert_execution(execution);
-    await this.update_model(chat);
-    return this.submit_round(chat, execution, message, prepared, options);
+    const resolved = this.prepare_model(chat);
+    const caller_change = options?.change;
+    const submission = await this.submit_round(chat, execution, message, prepared, {
+      ...options,
+      agent: { model: resolved.model, thinkingLevel: resolved.thinkingLevel },
+      change: (state) => {
+        resolved.bind(state);
+        caller_change?.(state);
+      },
+    });
+    await this.close_unused_acp_session(resolved.model.api);
+    return submission;
   }
 
   /** 显式发送、修订与队列接续共用新轮次入口，受理成功后更新工程活跃时间。 */
@@ -1125,7 +1225,7 @@ export class AgentService {
 
       const following = chat.begin_execution(
         execution.lease,
-        selected === null ? undefined : interrupt?.commandId,
+        selected === null ? undefined : interrupt?.command,
       );
       run.execution = following;
       this.publish_snapshot();
@@ -1159,10 +1259,11 @@ export class AgentService {
     });
   }
   /** 采用最新模型配置并释放未使用的 ACP 会话，失败保留原有历史。 */
-  private async update_model(chat: AgentChat): Promise<void> {
+  private async update_model(chat: AgentChat): Promise<ReturnType<AgentService["prepare_model"]>> {
     const resolved = this.prepare_model(chat);
     await chat.configure(resolved.model, resolved.thinkingLevel);
     await this.close_unused_acp_session(resolved.model.api);
+    return resolved;
   }
 
   /** 采用其他协议后，释放该对话占用的 ACP 进程。 */
@@ -1170,8 +1271,9 @@ export class AgentService {
     if (api !== "antigravity-acp") return this.options.acp?.streams.close_session(this.chat_id);
   }
 
-  /** 预检只固定请求配置，调用者选择写入当前分支或候选分支。 */
-  private prepare_model(chat: AgentChat): ReturnType<typeof register_agent_model> {
+  /** 预检只固定请求配置，调用者选择在提交事务中固化首次绑定或失效回退结果。 */
+  private prepare_model(chat: AgentChat) {
+    const previous = chat.state.model; // 记录预检时的旧绑定，防止事务覆盖并发期间用户新切换的选择
     const resolved = register_agent_model(
       chat.models,
       this.settings.read_setting(),
@@ -1186,12 +1288,31 @@ export class AgentService {
             read_history_boundary: chat.read_history_boundary,
           }
         : undefined,
+      previous,
     );
     this.model_config = resolved.model_config;
-    return resolved;
+    const binding: AgentChatModelBinding = {
+      id: resolved.model_config.id,
+      thinkingLevel: resolved.model_config.thinking.level,
+    }; // 由生效配置派生出的最终对话绑定
+    // 仅在绑定未被并发改写且确实变化（首次固化、模型删除回退或能力表裁剪）时写回状态。
+    const bind = (state: { model: AgentChatModelBinding | null }): void => {
+      if (isDeepStrictEqual(state.model, previous) && !isDeepStrictEqual(state.model, binding)) {
+        state.model = binding;
+      }
+    };
+    return { ...resolved, binding, bind };
+  }
+
+  /** 区分空对话（含仅上传文件尚未发言）与已产生实际对话记录的会话。 */
+  private has_conversation_history(chat: AgentChat): boolean {
+    return chat.state.model !== null || Object.keys(chat.state.rounds).length > 0;
   }
   /** 会话创建时绑定宿主能力，动态提示在真实请求准备完成后读取。 */
-  private async create_chat(documentKey: string): Promise<AgentChat> {
+  private async create_chat(
+    documentKey: string,
+    options?: { storage?: Storage | undefined; isNew?: boolean },
+  ): Promise<AgentChat> {
     const resources = this.resources;
     const models = createModels();
     const chat_id = this.chat_id; // 工具和运行日志固定使用创建时的对话身份。
@@ -1204,7 +1325,8 @@ export class AgentService {
     const base_system_prompt = `${resources.baseSystemPrompt}\n\n${response_language_directive}`;
     const chat = await AgentChat.open({
       documentKey,
-      storage: await this.store.open_storage(),
+      storage: options?.storage ?? (await this.store.open_storage()),
+      ...(options?.isNew ? { isNew: true } : {}),
       readBatch: (read) => this.store.read_batch(read),
       cwd: this.workspace.root_path,
       models,
@@ -1218,6 +1340,8 @@ export class AgentService {
         );
       },
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
+      searchPrompt: () =>
+        format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
       log,
       onChange: () => this.publish_snapshot(),
@@ -1314,12 +1438,13 @@ export class AgentService {
         run: async ({ script, timeoutMs, callId }, signal) => {
           const execution = this.require_execution();
           const entry_id = this.require_chat().view.tool_entry_id(callId)!; // 工具入口已等待投影完成
+          const search = create_search_port(this.settings.read_setting());
           try {
             return await this.workspace.run(
               {
                 script,
                 timeoutMs,
-                search: create_search_port(this.settings.read_setting()),
+                ...(search === undefined ? {} : { search }),
                 doing: async (text) => {
                   signal.throwIfAborted();
                   this.assert_execution(execution);
@@ -1401,11 +1526,19 @@ export class AgentService {
     const timeline = this.chat?.view.take_change();
     if (force || previous === null || previous.chatId !== fields.chatId || timeline?.replace) {
       this.revision++;
-      this.publish(AGENT_CHAT_EVENT_TOPIC, {
+      const event: AgentChatEvent = {
         type: "snapshot_seed",
         revision: this.revision,
-        snapshot: { ...fields, revision: this.revision, entries: this.chat?.entries ?? [] },
-      });
+        snapshot: {
+          ...fields,
+          skills: [...fields.skills],
+          revision: this.revision,
+          entries: this.chat?.entries ?? [],
+        },
+      };
+      this.recent_events.length = 0;
+      this.recent_events.push(event);
+      this.publish(AGENT_CHAT_EVENT_TOPIC, event);
     } else {
       const changes: AgentChatChange[] = [];
       if (!isDeepStrictEqual(fields.tokenSpeed, previous.tokenSpeed))
@@ -1417,6 +1550,8 @@ export class AgentService {
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });
       if (fields.state !== previous.state)
         changes.push({ type: "chat_status", state: fields.state });
+      if (!isDeepStrictEqual(fields.model, previous.model))
+        changes.push({ type: "model", model: fields.model });
       if (!isDeepStrictEqual(fields.pendingDecision, previous.pendingDecision))
         changes.push({ type: "pending_decision", pendingDecision: fields.pendingDecision });
       if (!isDeepStrictEqual(fields.inputQueue, previous.inputQueue))
@@ -1430,19 +1565,41 @@ export class AgentService {
         changes.push({ type: "skills_changed", skills: [...fields.skills] });
       if (changes.length > 0) {
         this.revision++;
-        this.publish(AGENT_CHAT_EVENT_TOPIC, {
+        const event: AgentChatEvent = {
           type: "chat_update",
           revision: this.revision,
           changes,
-        });
+        };
+        this.recent_events.push(event);
+        if (this.recent_events.length > AGENT_RECENT_EVENTS_LIMIT) this.recent_events.shift();
+        this.publish(AGENT_CHAT_EVENT_TOPIC, event);
       }
     }
     this.publishedFields = fields;
   }
-  /** 回执指向已发布的最新修订，前端以事件更新会话事实。 */
-  private ack(): AgentCommandAck {
+
+  /** 返回自起始修订之后的连续事件切片，缓存覆盖不足时省略以交由前端快照自愈。 */
+  private events_since(from_revision: number): AgentChatEvent[] | undefined {
+    if (from_revision >= this.revision) return undefined;
+    const index = this.recent_events.findIndex((event) => event.revision > from_revision);
+    if (index < 0) return undefined;
+    const first = this.recent_events[index]!;
+    if (first.type !== "snapshot_seed" && first.revision !== from_revision + 1) return undefined;
+    return structuredClone(this.recent_events.slice(index));
+  }
+
+  /** 在命令执行前后记录修订窗口，统一返回附带同步增量事件的回执。 */
+  private async with_ack(work: () => Promise<void> | void): Promise<AgentCommandAck> {
+    const from_revision = this.revision;
+    await work();
+    return this.ack(from_revision);
+  }
+
+  /** 回执指向已发布的最新修订并附带同步事件，前端按修订与 SSE 幂等去重。 */
+  private ack(from_revision?: number): AgentCommandAck {
     this.publish_snapshot();
-    return { revision: this.revision };
+    const events = from_revision === undefined ? undefined : this.events_since(from_revision);
+    return events === undefined ? { revision: this.revision } : { revision: this.revision, events };
   }
   /** 只有可停止的产品轮次接受插队，空闲时发送仍受全局租约约束。 */
   private can_send_now(): boolean {
@@ -1676,9 +1833,4 @@ function read_agent_continue_message(request: JsonRecord): AgentMessageInput | n
 /** 队列校验错误复用公开 validation code，并把细分原因留给诊断。 */
 function agent_queue_validation_error(reason: string): AppErrors.AppError {
   return new AppErrors.AppError("request.validation_failed", { diagnostic_context: { reason } });
-}
-
-/** 仅公开输入入口加入命令身份，内部 FIFO 和恢复输入直接使用 SDK 尝试身份。 */
-function read_input_command_id(request: JsonRecord): string | undefined {
-  return typeof request["commandId"] === "string" ? request["commandId"] : undefined;
 }

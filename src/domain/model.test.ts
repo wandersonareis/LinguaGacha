@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEARCH_PROVIDER_ID } from "./search";
 import {
+  adjust_model_thinking_level,
   normalize_model_config,
   normalize_model_selection,
   normalize_provider_config,
   type ProviderRule,
 } from "./model";
+
+it("保留可用思考等级，失效时优先降档且不自动关闭思考", () => {
+  expect(adjust_model_thinking_level("HIGH", ["LOW", "HIGH"])).toBe("HIGH");
+  expect(adjust_model_thinking_level("HIGH", ["LOW", "MEDIUM", "MAX"])).toBe("MEDIUM");
+  expect(adjust_model_thinking_level("LOW", ["DEFAULT", "OFF", "HIGH"])).toBe("HIGH");
+  expect(adjust_model_thinking_level("HIGH", ["DEFAULT"])).toBe("DEFAULT");
+});
 
 const TEST_RULE: ProviderRule = {
   provider_id: "custom",
@@ -32,7 +39,7 @@ describe("模型配置", () => {
   it("归一模型与选择配置、丢弃未知扩展键，空用途跟随默认策略", () => {
     const model = normalize_model_config(
       {
-        name: "demo-model",
+        provider_name: "Demo Provider",
         request: {
           unknown: true,
           extra_headers: { "X-Trace": "1" },
@@ -52,6 +59,7 @@ describe("模型配置", () => {
     );
     expect(model).toMatchObject({
       id: "generated-id",
+      provider_name: "Demo Provider",
       request: { extra_headers: { "X-Trace": "1" }, extra_headers_custom_enable: true },
       threshold: { concurrency_limit: 2, output_token_limit: 0 },
       thinking: { level: "OFF" },
@@ -70,7 +78,7 @@ describe("模型配置", () => {
     ).toEqual({
       agent: "agent-model",
       agent_batch_translation: null,
-      agent_search: DEFAULT_SEARCH_PROVIDER_ID,
+      agent_search: null,
       agent_media: "media-model",
     });
   });

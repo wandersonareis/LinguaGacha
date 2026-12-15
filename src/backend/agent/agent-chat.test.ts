@@ -10,6 +10,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
+  getCurrentSystemPrompt,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import {
@@ -22,6 +23,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 
+import { NO_MODEL_REQUIRED } from "../../domain/model";
 import type { LogAppendPayload } from "../../shared/log";
 import type { AgentChatStorage } from "../database/agent-chat-storage";
 import { ProjectDatabase } from "../database/database-operations";
@@ -58,6 +60,7 @@ async function create_chat(
     tools: options.tools ?? [],
     systemPrompt: options.systemPrompt ?? (() => "测试系统指令"),
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
+    searchPrompt: () => "",
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
@@ -92,6 +95,7 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
     tools,
     systemPrompt: () => "",
     workspacePrompt: "",
+    searchPrompt: () => "",
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
@@ -264,8 +268,10 @@ it("异步投影失败拒绝陈旧回执、SDK 扩展异常入日志，排队输
       throw new Error("指令扩展异常");
     },
   });
+  const getAuth = vi.spyOn(c2.chat.models, "getAuth");
   c2.provider.setResponses([fauxAssistantMessage("完成")]);
   await talk(c2.chat, "正文");
+  expect(getAuth).toHaveBeenCalledTimes(1);
   const failure = c2.append.mock.calls.find(
     ([p]) => (p.content as AgentLogContent).event === "operation_end",
   );
@@ -511,7 +517,6 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
     const restored = await open(store);
     try {
       expect(execute).toHaveBeenCalledOnce();
-      expect(restored.chat.state.commands.unsubmitted?.status).toBe("cancelled");
       expect(restored.chat.queue.read_snapshot(true).items).toEqual([
         { id: "kept", text: "留", status: "queued", createdAt: 2 },
       ]);
@@ -577,7 +582,8 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     "high",
   );
   expect(chat.state.activeConversationId).toBe(active);
-  const exec = chat.begin_execution({ owner: "agent" }, "revision");
+  const revision_command = { id: "revision", kind: "revise", request: {} } as const;
+  const exec = chat.begin_execution({ owner: "agent" }, revision_command);
   exec.phase = "running";
   const accepted = await chat.submit(
     { text: "新问" },
@@ -607,7 +613,6 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     first.provider.setResponses([fauxAssistantMessage("原答"), fauxAssistantMessage("新答")]);
     await talk(first.chat, "原问");
     await first.chat.change((s) => {
-      s.commands.revision = { kind: "revise", request: {}, status: "pending" };
       s.doing = "旧";
     });
     await first.chat.change_queue((q) => q.enqueue({ text: "旧队列" }));
@@ -616,7 +621,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
       first.provider.getModel(),
       "off",
     );
-    const ex = first.chat.begin_execution({ owner: "agent" }, "revision");
+    const ex = first.chat.begin_execution({ owner: "agent" }, revision_command);
     const p = first.chat.submit({ text: "新问" }, { text: "新问", images: [] }, ex, "round", {
       conversation: conv,
       change: () => {
@@ -631,9 +636,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     store = database.open_agent_store(file);
     const restored = await open(store);
     try {
-      expect(restored.chat.state.commands.revision!.status).toBe(
-        admitted ? "accepted" : "cancelled",
-      );
+      expect(restored.chat.state.commands.revision?.status).toBe(admitted ? "accepted" : undefined);
       expect(restored.chat.entries[0]).toMatchObject({ text: admitted ? "新问" : "原问" });
       expect(restored.chat.state.doing).toBe(admitted ? null : "旧");
     } finally {
@@ -652,4 +655,53 @@ it("新轮次固定本次使用的模型标识", async () => {
     (entry) => entry.kind === "user_message" && entry.delivery === "round",
   );
   expect(round).toMatchObject({ modelId: provider.getModel().id });
+});
+it("model 系统提示段仅对非 ACP 且非默认占位型号注入，并随切换做最小补丁", async () => {
+  const { chat, provider } = await create_chat();
+  const placeholder = fauxProvider({
+    provider: "placeholder-provider",
+    models: [{ id: NO_MODEL_REQUIRED, contextWindow: 256_000 }],
+  });
+  const next = fauxProvider({
+    provider: "next-provider",
+    models: [{ id: "qwen4-35b-a3b", contextWindow: 256_000 }],
+  });
+  const acp = fauxProvider({
+    provider: "antigravity-acp",
+    models: [{ id: "acp-model", contextWindow: 256_000 }],
+  });
+  chat.models.setProvider(placeholder.provider);
+  chat.models.setProvider(next.provider);
+  chat.models.setProvider(acp.provider);
+
+  const prompts: string[] = [];
+  const patches: (Record<string, string | null> | undefined)[] = [];
+  const capture: FauxResponseFactory = (context) => {
+    prompts.push(getCurrentSystemPrompt(context.messages));
+    const latest = context.messages.findLast((message) => message.role === "system");
+    patches.push(latest?.role === "system" ? latest.sections : undefined);
+    return fauxAssistantMessage("收到");
+  };
+
+  provider.setResponses([capture]);
+  await talk(chat, "首轮");
+  expect(prompts[0]).toContain("<model>\nYou are powered by the model chat-model\n</model>");
+
+  await chat.configure(next.getModel(), "off");
+  next.setResponses([capture]);
+  await talk(chat, "切模型");
+  expect(patches[1]).toEqual({
+    model: "<model>\nYou are powered by the model qwen4-35b-a3b\n</model>",
+  });
+
+  await chat.configure(acp.getModel(), "off");
+  acp.setResponses([capture]);
+  await talk(chat, "切 ACP");
+  expect(patches[2]).toEqual({ model: null });
+  expect(prompts[2]).not.toContain("<model>");
+
+  await chat.configure(placeholder.getModel(), "off");
+  placeholder.setResponses([capture]);
+  await talk(chat, "默认占位");
+  expect(prompts[3]).not.toContain("<model>");
 });

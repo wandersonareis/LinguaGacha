@@ -136,11 +136,11 @@ export class BatchTranslationRunner {
               model: run_context.model,
             },
             signal,
-            (model) =>
+            (effective) =>
               this.task_runtime.update_endpoint(handle, {
                 id: run_context.model.id,
-                name: model.model_id,
-                ...model,
+                provider_name: run_context.model.provider_name,
+                ...effective,
               }),
           ),
         on_state: (state) => this.task_runtime.update_request_state(handle, state),
@@ -179,7 +179,7 @@ export class BatchTranslationRunner {
     } catch (error) {
       if (!handle.signal.aborted) throw error;
     }
-    return handle.signal.aborted ? "stopped" : "done";
+    return handle.signal.aborted ? "stopped" : "done"; // done 只表示本轮结束，是否全成功由本轮计数决定。
   }
 
   /**

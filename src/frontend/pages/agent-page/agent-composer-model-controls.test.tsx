@@ -59,7 +59,6 @@ describe("AgentComposerModelControls", () => {
           <AgentComposerModelControls
             controller={controller}
             context_tokens={null}
-            context_limits={null}
             usage={{ input: 3_340, output: 500, cacheRead: 9_000, cacheWrite: 0 }}
             on_agent_model_select={vi.fn()}
             {...overrides}
@@ -92,22 +91,32 @@ describe("AgentComposerModelControls", () => {
     expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.off");
     expect(tip.textContent).toContain("OpenAI · gemini-media · app.model.thinking_level.off");
 
+    controller.snapshot.model_selection.agent_search = null;
+    await render();
+    expect(document.querySelector(".agent-function-models__tooltip")!.textContent).toContain(
+      "app.model.usage.unset",
+    );
+
     await act(async () => fn_btn().click());
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
   it("主控提示展示统计、命中率、上下文预警及零值回退，锁定时关闭菜单", async () => {
-    await render({
-      context_tokens: 100_000,
-      context_limits: { context_window: 128_000, max_output_tokens: 16_000 },
-    });
+    await render({ context_tokens: 100_000 });
     await act(async () => main_btn().dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tip = document.querySelector('[role="tooltip"]')?.textContent ?? "";
     expect(tip).toContain("12.34K");
     expect(tip).toContain("72.93%");
     expect(tip).toContain("agent_page.context_usage_warning");
     expect(tip).toContain("100K/128K");
+
+    const model = controller.snapshot.models[0]!;
+    model.agent_limits = { ...model.agent_limits, context_window: 256_000 };
+    await render({ context_tokens: 100_000 });
+    expect(main_btn().textContent).toContain("39.1%");
+    const updated = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+    expect(updated).not.toContain("agent_page.context_usage_warning");
 
     controller.snapshot.models = [];
     await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
@@ -117,5 +126,17 @@ describe("AgentComposerModelControls", () => {
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     await render({ locked: true });
     expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("主控使用会话独立模型与思考等级时，不污染指向同一模型的全局子用途展示", async () => {
+    controller.snapshot.model_selection.agent_media = "a";
+    controller.agent_thinking_level = "HIGH";
+    await render();
+
+    expect(main_btn().textContent).toContain("app.model.thinking_level.high");
+    await act(async () => fn_btn().dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    const tip = document.querySelector(".agent-function-models__tooltip")!;
+    expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.high");
+    expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.off");
   });
 });

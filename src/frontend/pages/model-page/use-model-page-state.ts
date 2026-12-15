@@ -2,11 +2,13 @@ import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toa
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
-import type { ChatGPTLogoutResponse } from "@shared/model-auth";
+import { invalidate_model_selection } from "@frontend/features/model-selection/use-model-selection";
 import {
-  apply_model_auth_snapshot,
-  sync_antigravity_slot_selected,
-} from "@frontend/app/state/model-auth-store";
+  confirm_antigravity_risk,
+  should_confirm_antigravity_risk,
+} from "@frontend/features/model-selection/antigravity-risk";
+import type { ChatGPTLogoutResponse } from "@shared/model-auth";
+import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
@@ -17,9 +19,9 @@ import {
   type ModelDialogState,
 } from "@frontend/pages/model-page/types";
 import {
-  LLM_SELECTION_TARGETS,
   normalize_model_selection,
   type ModelProviderId,
+  type ModelThinkingLevel,
   type ProviderCatalogEntry,
 } from "@domain/model";
 import { is_default_provider_api_url } from "@domain/model-endpoint";
@@ -55,6 +57,34 @@ export function reset_model_providers_cache_for_tests(): void {
   page_cache = undefined;
 }
 
+/** 按模型条目 ID 反查所属供应商标识与思考等级，避免重复展开供应商树。 */
+function find_provider_model(
+  snapshot: ModelPageSnapshot,
+  entry_id: string | null,
+): { provider_id: string; thinking_level: ModelThinkingLevel } | null {
+  if (entry_id === null) return null;
+  for (const provider of snapshot.providers) {
+    const model = provider.models.find((item) => item.id === entry_id);
+    if (model !== undefined) {
+      return { provider_id: provider.id, thinking_level: model.thinking.level };
+    }
+  }
+  return null;
+}
+
+/** 判断选模变更是否与当前快照的目标槽位和思考等级完全一致。 */
+function is_same_model_selection(
+  snapshot: ModelPageSnapshot,
+  change: ModelSelectionChange,
+  target_thinking_level?: ModelThinkingLevel,
+): boolean {
+  const level = "thinking_level" in change ? change.thinking_level : undefined;
+  return (
+    snapshot.model_selection[change.target] === change.entry_id &&
+    (level === undefined || target_thinking_level === level)
+  );
+}
+
 /** 管理模型页供应商、搜索配置、模块级缓存、弹窗与串行写队列。 */
 export function useModelPageState() {
   const { t } = useI18n();
@@ -66,19 +96,11 @@ export function useModelPageState() {
   const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(cached?.snapshot ?? EMPTY_SNAPSHOT);
   const latest_snapshot = useRef(snapshot); // 写队列可在 React 重渲染前开始下一笔操作。
 
-  /** 同步更新 React 状态、写队列引用与当前实例的页面缓存。 */
+  /** 同步更新页面、写队列和当前后端实例的缓存。 */
   const apply_snapshot = useCallback(
     (next: ModelPageSnapshot) => {
       if (page_cache?.instance === catalog_instance) page_cache.snapshot = next;
       latest_snapshot.current = next;
-      const antigravity = next.providers.find((provider) => provider.id === "antigravity");
-      sync_antigravity_slot_selected(
-        antigravity !== undefined &&
-          LLM_SELECTION_TARGETS.some((usage) => {
-            const selected = next.model_selection[usage];
-            return selected !== null && antigravity.models.some((model) => model.id === selected);
-          }),
-      );
       set_snapshot(next);
     },
     [catalog_instance],
@@ -89,7 +111,7 @@ export function useModelPageState() {
   const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>(
     cached?.providers ?? [],
   );
-  const load_request_ref = useRef(0); // 重试与卸载使旧查询失效。
+  const load_request_ref = useRef(0); // 重试、保存和卸载都会使在途查询失效。
   const [is_action_running, set_is_action_running] = useState(false);
   const [is_testing, set_is_testing] = useState(false);
   const [dialog_state, set_dialog_state] = useState<ModelDialogState>(null);
@@ -108,18 +130,27 @@ export function useModelPageState() {
     return request;
   }, []);
 
+  /** 保存成功后废止旧查询，再通知已切回选模控件的页面补读。 */
+  const apply_saved_snapshot = useCallback(
+    (next: ModelPageSnapshot) => {
+      ++load_request_ref.current;
+      apply_snapshot(next);
+      invalidate_model_selection();
+    },
+    [apply_snapshot],
+  );
+
   /** 串行提交写命令、废止旧查询并应用后端返回的最新快照，返回写入前的旧快照供比较。 */
   const write_snapshot = useCallback(
     (path: string, body: Record<string, unknown>) => {
       return enqueue_write(async () => {
         const previous = latest_snapshot.current;
         const result = await api_fetch<ModelPageSnapshotResponse>(path, body);
-        ++load_request_ref.current; // 此前发起的查询可能看不到本次写入。
-        apply_snapshot(result.snapshot);
+        apply_saved_snapshot(result.snapshot);
         return previous;
       });
     },
-    [apply_snapshot, enqueue_write],
+    [apply_saved_snapshot, enqueue_write],
   );
 
   /** 先让聚焦输入失焦触发自动保存，再等待串行写队列清空，避免获取/测试读到旧凭据。 */
@@ -421,32 +452,34 @@ export function useModelPageState() {
   const request_select_model_usage = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
       if (readonly || action_running.current) return;
+      // 仅针对 LLM 用途槽：先在入队前拦截切入 Antigravity 的风险确认，避免等待确认阻塞写队列。
+      if (change.target !== "agent_search") {
+        const current = latest_snapshot.current;
+        const next_entry = find_provider_model(current, change.entry_id);
+        if (is_same_model_selection(current, change, next_entry?.thinking_level)) return;
+        const current_entry = find_provider_model(current, current.model_selection[change.target]);
+        if (
+          should_confirm_antigravity_risk(current_entry?.provider_id, next_entry?.provider_id) &&
+          !(await confirm_antigravity_risk())
+        ) {
+          return;
+        }
+        if (action_running.current) return; // 等待确认期间若有独占操作启动，放弃本次写入
+      }
       try {
         await enqueue_write(async () => {
           const current = latest_snapshot.current;
-          const level = "thinking_level" in change ? change.thinking_level : undefined;
-          const current_model =
-            change.target === "agent_search" || change.entry_id === null
-              ? undefined
-              : current.providers
-                  .flatMap((provider) => provider.models)
-                  .find((model) => model.id === change.entry_id);
-
-          if (
-            current.model_selection[change.target] === change.entry_id &&
-            (level === undefined || current_model?.thinking.level === level)
-          ) {
-            return;
-          }
+          const next_entry =
+            change.target === "agent_search" ? null : find_provider_model(current, change.entry_id);
+          if (is_same_model_selection(current, change, next_entry?.thinking_level)) return;
           const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
-          ++load_request_ref.current;
           // `/api/models/select` 返回窄快照，局部合入变更的用途选择与思考等级，避免整页重拉。
           const selected =
             change.target === "agent_search" || change.entry_id === null
               ? undefined
               : result.models.find((model) => model.id === change.entry_id);
           const latest = latest_snapshot.current;
-          apply_snapshot({
+          apply_saved_snapshot({
             ...latest,
             model_selection: result.model_selection,
             providers:
@@ -474,7 +507,7 @@ export function useModelPageState() {
         push_error_toast(t("app.feedback.save_failed"), error);
       }
     },
-    [apply_snapshot, enqueue_write, readonly, t],
+    [apply_saved_snapshot, enqueue_write, readonly, t],
   );
 
   /** 执行单模型连通测试。 */
@@ -520,8 +553,7 @@ export function useModelPageState() {
           await writes.current;
           const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
           apply_model_auth_snapshot(payload.snapshot);
-          ++load_request_ref.current;
-          apply_snapshot(payload.models);
+          apply_saved_snapshot(payload.models);
         } else if (current_confirm_state.kind === "delete") {
           await write_snapshot("/api/models/providers/delete", {
             provider_id: current_confirm_state.provider_id,
@@ -549,7 +581,7 @@ export function useModelPageState() {
         push_error_toast(t(error_key), error);
       }
     });
-  }, [apply_snapshot, auth_disabled, confirm_state, run_exclusive_action, t, write_snapshot]);
+  }, [apply_saved_snapshot, auth_disabled, confirm_state, run_exclusive_action, t, write_snapshot]);
 
   /** 关闭当前确认弹窗。 */
   function close_confirm(): void {

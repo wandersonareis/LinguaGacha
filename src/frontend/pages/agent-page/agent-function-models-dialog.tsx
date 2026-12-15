@@ -1,15 +1,22 @@
 import { useState, type JSX } from "react";
-import { ChevronDown, Network } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import type { ModelSelectionChange, ModelSelectionInput } from "@shared/model-selection";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { ModelUsageOptions } from "@frontend/features/model-selection/model-selection-menu";
-import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  ModelProviderIcon,
+  ModelUsageEmptyIcon,
+} from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
+  get_usage_empty_label_key,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
-import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
+import {
+  read_selected_model,
+  type ModelSelectionController,
+} from "@frontend/features/model-selection/use-model-selection";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
@@ -79,19 +86,20 @@ function FunctionModelMenu(props: {
   const disabled = props.disabled || props.controller.loading || props.controller.updating;
   if (disabled && open) set_open(false); // 锁定或加载期间同步收起已打开的 Portal 菜单
   const { target } = props;
-  const id = props.controller.snapshot.model_selection[target];
   const snapshot = props.controller.snapshot;
+  const id = snapshot.model_selection[target];
   // 按用途分流解析当前选中项：搜索用途查内置搜索供应商，LLM 用途查模型摘要与供应商图标。
   const search_model =
     target === "agent_search" ? snapshot.search_models.find((item) => item.id === id) : undefined;
   const llm_model =
-    target === "agent_search" ? undefined : snapshot.models.find((item) => item.id === id);
+    target === "agent_search" || id === null ? null : read_selected_model(props.controller, target);
+  const thinking_level = llm_model?.thinking_level;
   const icon = search_model
     ? search_model.icon
     : find_model_provider_icon(snapshot.providers, llm_model?.provider_id);
   const name =
     id === null
-      ? t("app.model.usage.follow")
+      ? t(get_usage_empty_label_key(target))
       : (search_model?.name ?? llm_model?.model_id ?? t("app.model.selection.unavailable"));
   return (
     <AppDropdownMenu open={open} onOpenChange={set_open}>
@@ -103,10 +111,14 @@ function FunctionModelMenu(props: {
             disabled={disabled}
             className="gap-2 border-input bg-popover text-foreground dark:bg-popover"
           >
-            {id === null ? <Network aria-hidden="true" /> : <ModelProviderIcon icon={icon} />}
+            {id === null ? (
+              <ModelUsageEmptyIcon usage={target} />
+            ) : (
+              <ModelProviderIcon icon={icon} />
+            )}
             <span className="agent-function-models__name">{name}</span>
-            {!llm_model ? null : (
-              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[llm_model.thinking_level])}</span>
+            {thinking_level === undefined ? null : (
+              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[thinking_level])}</span>
             )}
             <ChevronDown aria-hidden="true" />
           </AppButton>
@@ -117,6 +129,7 @@ function FunctionModelMenu(props: {
           {...snapshot}
           usage={target}
           value={id}
+          selected_thinking_level={target === "agent" ? thinking_level : undefined}
           disabled={disabled}
           on_select={props.on_select}
         />

@@ -19,7 +19,7 @@ export const pt_br_app = {
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
     antigravity_risk_notice:
-      "O aplicativo chama diretamente a Antigravity CLI local pelo protocolo ACP …\nImplementado em plena conformidade com os Termos de Serviço do Google, sem engenharia reversa ou injeção …\nNo entanto, considerando possíveis falsos positivos, o LinguaGacha não pode garantir que isso seja totalmente seguro …\nSe estiver com receio, não use. Se for usar, fique tranquilo …!",
+      "Chama diretamente a Antigravity CLI local pelo protocolo ACP, o que cumpre integralmente os Termos de Serviço do Google, mas, considerando possíveis falsos positivos, não podemos garantir que seja totalmente seguro …\nRecomendamos fortemente não definir um modelo Antigravity como <translation>modelo de tradução</translation> …!\nSe estiver com receio, não use. Se for usar, fique tranquilo …!",
     group: {
       search: "Provedores de pesquisa",
       llm_preset: "Provedores predefinidos",
@@ -36,8 +36,9 @@ export const pt_br_app = {
       agent_batch_translation_description:
         "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
       agent_media_description:
-        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\nPoucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.",
+        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\nPoucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos a série Google Gemini.",
       follow: "Seguir modelo principal",
+      unset: "Não definido",
     },
     selection: {
       label: "Selecionar modelo",

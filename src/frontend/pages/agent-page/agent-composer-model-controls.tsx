@@ -1,8 +1,8 @@
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
-import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
+import { AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
 import { Fragment, type JSX, useState } from "react";
 import { Network, ChevronDown } from "lucide-react";
-import type { ModelSelectionInput, ModelSelectionSnapshot } from "@shared/model-selection";
+import type { ModelSelectionInput } from "@shared/model-selection";
 import type { AgentUsageSnapshot } from "@shared/agent";
 
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
@@ -11,6 +11,7 @@ import { ModelProviderIcon } from "@frontend/features/model-selection/model-prov
 import {
   find_model_provider_icon,
   format_model_selection_tooltip,
+  get_usage_empty_label_key,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
 import {
@@ -32,7 +33,6 @@ export function AgentComposerModelControls(props: {
   locked?: boolean;
   controller: ModelSelectionController;
   context_tokens: number | null;
-  context_limits: ModelAgentLimits | null;
   usage: AgentUsageSnapshot;
   on_agent_model_select: (change: ModelSelectionInput) => boolean;
 }): JSX.Element {
@@ -44,18 +44,19 @@ export function AgentComposerModelControls(props: {
   const model_controls_disabled =
     props.locked === true || props.controller.loading || props.controller.updating; // 运行锁定或加载保存期间禁止切换模型
   const selected_model = read_selected_model(props.controller, "agent");
+  const selected_thinking_level = selected_model?.thinking_level ?? null;
   const selected_model_name = selected_model?.model_id || t("app.model.selection.unavailable");
   const selected_model_icon = find_model_provider_icon(
     props.controller.snapshot.providers,
     selected_model?.provider_id,
   );
   const selected_thinking_label =
-    selected_model === null
+    selected_thinking_level === null
       ? null
-      : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected_model.thinking_level]);
+      : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected_thinking_level]);
   const model_selection_label = t("app.model.selection.label");
   const model_selection_aria_label = `${model_selection_label}: ${selected_model_name}${selected_thinking_label === null ? "" : ` · ${selected_thinking_label}`}`;
-  const limits = props.context_limits ?? selected_model?.agent_limits; // 已有会话使用实际容量，选择变化只影响下一次模型操作
+  const limits = selected_model?.agent_limits; // 输入区展示下一次模型操作的容量，当前执行沿用启动时的配置。
   const context_usage =
     limits === undefined
       ? null
@@ -153,6 +154,7 @@ export function AgentComposerModelControls(props: {
             models={props.controller.snapshot.models}
             providers={props.controller.snapshot.providers}
             value={props.controller.snapshot.model_selection.agent}
+            selected_thinking_level={selected_thinking_level ?? undefined}
             on_select={props.on_agent_model_select}
             disabled={model_controls_disabled}
           />
@@ -182,7 +184,7 @@ export function AgentComposerModelControls(props: {
             {MODEL_SELECTION_TARGETS.map((usage) => (
               <Fragment key={usage}>
                 <span>{t(`app.model.usage.${usage}`)}</span>
-                <span>{format_usage_tooltip_name(props.controller.snapshot, usage, t)}</span>
+                <span>{format_usage_tooltip_name(props.controller, usage, t)}</span>
               </Fragment>
             ))}
           </div>
@@ -201,22 +203,27 @@ export function AgentComposerModelControls(props: {
 
 /** 格式化单个用途槽在功能模型悬浮提示中的展示名称（区分跟随、搜索与 LLM 供应商消歧）。 */
 function format_usage_tooltip_name(
-  snapshot: ModelSelectionSnapshot,
+  controller: ModelSelectionController,
   usage: ModelSelectionTarget,
   t: (key: LocaleKey) => string,
 ): string {
+  const { snapshot } = controller;
   const id = snapshot.model_selection[usage];
-  if (id === null) return t("app.model.usage.follow");
+  if (id === null) {
+    return t(get_usage_empty_label_key(usage));
+  }
   if (usage === "agent_search") {
     return (
       snapshot.search_models.find((item) => item.id === id)?.name ||
       t("app.model.selection.unavailable")
     );
   }
-  const found = snapshot.models.find((item) => item.id === id);
-  return found
-    ? format_model_selection_tooltip(found, t(MODEL_THINKING_LEVEL_LABEL_KEY[found.thinking_level]))
-    : t("app.model.selection.unavailable");
+  const model = read_selected_model(controller, usage);
+  if (!model) return t("app.model.selection.unavailable");
+  return format_model_selection_tooltip(
+    model,
+    t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking_level]),
+  );
 }
 
 /** 一次生成上下文百分比、详情与色阶，避免组件分别重复派生。 */

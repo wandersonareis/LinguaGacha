@@ -127,7 +127,7 @@ describe("AgentChatStore", () => {
       .mockResolvedValueOnce(
         snapshot({
           revision: 3,
-          context: { tokens: 300, compactable: true, limits: null },
+          context: { tokens: 300, compactable: true },
         }),
       )
       .mockResolvedValueOnce(
@@ -159,17 +159,17 @@ describe("AgentChatStore", () => {
     stream.change({
       type: "context",
       revision: 1,
-      context: { tokens: 100, compactable: false, limits: null },
+      context: { tokens: 100, compactable: false },
     });
     expect(store.get_controls().context.tokens).toBeNull();
     stream.change({
       type: "context",
       revision: 3,
-      context: { tokens: 999, compactable: true, limits: null },
+      context: { tokens: 999, compactable: true },
     });
     await vi.waitFor(() => expect(api.api_get).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-    expect(store.get_controls().context).toEqual({ tokens: 300, compactable: true, limits: null });
+    expect(store.get_controls().context).toEqual({ tokens: 300, compactable: true });
 
     // 损坏帧触发自愈，断线后重连再次拉取权威快照。
     stream.emit_raw(AGENT_CHAT_EVENT_TOPIC, "{");
@@ -202,6 +202,7 @@ describe("AgentChatStore", () => {
       });
       expect(store.get_controls()).toMatchObject({
         state: "idle",
+        model: { id: "claude-opus", thinkingLevel: "HIGH" },
         doing: "完成",
         exportedRoundId: "completed-round",
         usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 },
@@ -221,6 +222,7 @@ describe("AgentChatStore", () => {
         { type: "entry_upsert", entry: assistant("assistant-1", "已完成", "success", 1) },
         { type: "chat_status", state: "running" },
         { type: "chat_status", state: "idle" },
+        { type: "model", model: { id: "claude-opus", thinkingLevel: "HIGH" } },
         { type: "doing", doing: "完成" },
         { type: "exported_round", exportedRoundId: "completed-round" },
         { type: "usage", usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 } },
@@ -237,6 +239,15 @@ describe("AgentChatStore", () => {
     stream.change({ type: "run_output", runOutput: { ...output } });
     expect(speed_changed).toHaveBeenCalledOnce();
     expect(output_changed).toHaveBeenCalledOnce();
+
+    // 对话级切模走独立工程接口并携带 chatId，不占用输入命令槽。
+    api.api_fetch.mockResolvedValueOnce({ revision: 1 });
+    await store.actions.selectModel({ entry_id: "gpt-5", thinking_level: "LOW" });
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/model", {
+      chatId: "test-chat",
+      entry_id: "gpt-5",
+      thinking_level: "LOW",
+    });
 
     // 技能增量保留草稿，新 chatId 快照清空旧草稿。
     store.get_input().draft.write('草稿 @image("uploads/old.png")');
@@ -311,6 +322,52 @@ describe("AgentChatStore", () => {
     expect(on_error).toHaveBeenCalledExactlyOnceWith(failure, "restore");
     expect(api.api_fetch).not.toHaveBeenCalled();
     expect(failed_store.get_input().draft.read()).toEqual({ ...message, pending_uploads: 0 });
+  });
+
+  it("命令回执附带事件时直接追平且不重拉快照，seed 非阻塞追平不扣留实时发送", async () => {
+    const reconcile = Promise.withResolvers<AgentChatSnapshot | null>();
+    api.api_get.mockReturnValueOnce(reconcile.promise);
+    const store = new AgentChatStore(window.localStorage, on_error, "seed-project");
+    stores.push(store);
+    store.connect(snapshot({ revision: 1, entries: [] }));
+    stream.onopen?.();
+    expect(api.api_get).toHaveBeenCalledWith(
+      "/api/agent/snapshot?revision=1&projectId=seed-project",
+    );
+
+    // 回执比 SSE 先到时直接应用附带事件，不额外请求全量快照；晚到 SSE 按修订幂等跳过。
+    api.api_get.mockClear();
+    const reply = assistant("assistant-ack", "即时回执", "running", 10);
+    api.api_fetch.mockResolvedValueOnce({
+      revision: 2,
+      status: "accepted",
+      events: [
+        {
+          type: "chat_update",
+          revision: 2,
+          changes: [
+            { type: "entry_upsert", entry: reply },
+            { type: "chat_status", state: "running" },
+          ],
+        },
+      ],
+    });
+    await store.send_after_ready({ text: "首条发送" });
+    expect(api.api_get).not.toHaveBeenCalled();
+    expect(store.get_controls()).toMatchObject({ state: "running", command: null });
+    expect(store.timeline.entry("assistant-ack")).toMatchObject({
+      parts: [{ text: "即时回执" }],
+    });
+
+    // 迟到的旧 seed 对账与同修订 SSE 均不覆盖已推进投影。
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "chat_update",
+      revision: 2,
+      changes: [{ type: "chat_status", state: "idle" }],
+    });
+    reconcile.resolve(snapshot({ revision: 1, state: "idle", entries: [] }));
+    await Promise.resolve();
+    expect(store.get_controls().state).toBe("running");
   });
 
   it("发送重试沿用命令身份，重建 Store 查询已受理结果，切换对话取消在途发送", async () => {
@@ -417,7 +474,7 @@ describe("AgentChatStore", () => {
     const bad_ack = Promise.withResolvers<unknown>();
     api.api_fetch.mockReturnValueOnce(bad_ack.promise);
     const broken = store.actions.send({ text: "异常" });
-    stream.change({ type: "context", context: { tokens: 200, compactable: true, limits: null } });
+    stream.change({ type: "context", context: { tokens: 200, compactable: true } });
     bad_ack.resolve({ state: "running" });
     await expect(broken).rejects.toBeInstanceOf(TypeError);
     expect(store.get_controls().context.tokens).toBe(200);
@@ -579,12 +636,13 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     chatId: "test-chat",
     revision: 0,
     state: "idle",
+    model: null,
     pendingDecision: null,
     entries: [],
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
     doing: null,
-    context: { tokens: null, compactable: false, limits: null },
+    context: { tokens: null, compactable: false },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     tokenSpeed: null,
     runOutput: null,

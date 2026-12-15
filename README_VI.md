@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>AGENT Harness Dịch Thuật Toàn Năng · Một Bấm · Chất Lượng Cao · Mọi Định Dạng</p>
 <p align='center'>Truyện Tranh Game Âm Thanh &amp; Video Sách Điện Tử · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -7,7 +11,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 Tổng quan
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), `AGENT Harness` thế hệ mới chuyên biệt cho dịch thuật
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), `AGENT Harness` thế hệ mới chuyên biệt cho dịch thuật　　👉👉 [Video giới thiệu](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `Một bấm`
   - Đưa bản gốc vào, nhận ngay bản dịch
   - Tự động dịch qua lại giữa nhiều ngôn ngữ mà không cần can thiệp thủ công
@@ -15,12 +19,9 @@
   - Xuất bản tự do, không giới hạn
   - Tinh chỉnh riêng cho từng loại nội dung để đạt chất lượng dịch tốt nhất
   - Quản lý thuật ngữ và rà soát thông minh, chỉ cần trò chuyện đơn giản để điều chỉnh bản dịch đúng ý bạn
-- `Đa năng, bao gồm nhưng không giới hạn ở:`
-  - Nhập vai - `Bước vào cốt truyện gốc tại bất kỳ thời điểm nào`
-  - Âm thanh & Video - `ASMR`, `Anime`, `Phim ảnh`, `Truyện tranh động`
-  - Hình ảnh & Truyện tranh - `Manga`, `Truyện tranh Âu Mỹ`, `Đen trắng`, `Màu`, `Chữ ngang`, `Chữ dọc`
-  - Phụ đề & Sách điện tử - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Game & Tệp dữ liệu - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+- `Toàn năng`
+  - Nhập vai, hóa thân thành nhân vật nguyên tác ở bất kỳ thời điểm nào để tiếp nối cốt truyện
+  - Nội dung nào cũng dịch được — truyện tranh, game, sách điện tử, âm thanh & video — chỉ có điều bạn chưa nghĩ tới, không có gì không dịch được
 
 > <img width="1600" alt="Chủ đề sáng" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -40,6 +41,22 @@
     <tr><td><details open><summary><b>📚 Sách điện tử</b></summary><br><img width="1280" alt="Sách điện tử" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+> [!TIP]
+> Về lý thuyết, mọi định dạng tệp, loại nội dung và engine game đều có thể dịch được, bao gồm nhưng không giới hạn ở danh sách sau:
+
+- Phụ đề
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- Tài liệu & Sách điện tử
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- Truyện tranh & Hình ảnh
+  - `Manga` `Truyện tranh Âu Mỹ` `Đen trắng` `Màu` `Chữ ngang` `Chữ dọc`
+- Âm thanh & Video
+  - `ASMR` `Anime` `Phim ảnh` `Truyện tranh động`
+- Engine game
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
 
 ## 🛸 Quy trình cơ bản
 - Tải ứng dụng từ [trang Releases](https://github.com/neavo/LinguaGacha/releases)
@@ -68,7 +85,7 @@
   - [Quản lý mô hình](https://github.com/neavo/LinguaGacha/wiki/ModelManagementEN)　　[DeepSeek](https://github.com/neavo/LinguaGacha/wiki/DeepSeekEN)　　[Định dạng tệp được hỗ trợ](https://github.com/neavo/LinguaGacha/wiki/SupportedFileFormatEN)
 - **Tính năng**
   - [AGENT](https://github.com/neavo/LinguaGacha/wiki/AgentEN)　　[Hiệu đính](https://github.com/neavo/LinguaGacha/wiki/ProofreadingEN)　　[Thuật ngữ](https://github.com/neavo/LinguaGacha/wiki/GlossaryEN)　　[Bảo vệ văn bản](https://github.com/neavo/LinguaGacha/wiki/TextPreserveEN)　　[Thay thế văn bản](https://github.com/neavo/LinguaGacha/wiki/ReplacementEN)
-  - [Prompt tùy chỉnh](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[Phòng thí nghiệm](https://github.com/neavo/LinguaGacha/wiki/LaboratoryEN)　　[Cài đặt chức năng](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[Tối ưu MTool](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[Chế độ CLI](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[Tính năng nâng cao](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
+  - [Prompt tùy chỉnh](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[Cài đặt chức năng](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[Tối ưu MTool](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[Chế độ CLI](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[Tính năng nâng cao](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
 - **Thực hành tốt nhất**
   - [Thực hành tốt nhất để dịch Âm thanh & Video chất lượng cao](https://github.com/neavo/LinguaGacha/wiki/MediaEN)
   - [Thực hành tốt nhất để dịch Truyện tranh & Hình ảnh chất lượng cao](https://github.com/neavo/LinguaGacha/wiki/ImageEN)
@@ -80,14 +97,14 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261210 v0.147.2
-  - Thêm giao diện tiếng Việt @kenrori
-  - Thêm mô hình dịch `Hy-MT3` và `Bilibili-Index` [#1199](../../issues/1199)
-  - Tối ưu hóa quy trình dịch `Âm thanh/Video`
-    - Tăng đáng kể tốc độ xử lý [#1194](../../issues/1194)
-    - Mở rộng ngôn ngữ nhận dạng âm thanh lên `14` ngôn ngữ [#1196](../../issues/1196)
-  - Sửa lỗi `Antigravity` không thể nhận dạng chính xác hình ảnh và âm thanh/video [#1201](../../issues/1201)
-  - Sửa lỗi và cải tiến [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261215 v0.150.0
+  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1217](../../issues/1217)
+    - Tăng tốc độ xử lý
+    - Xóa chữ hiệu quả hơn
+    - Cải thiện việc dàn chữ, hỗ trợ `đặt chữ theo góc nghiêng` và các kiểu bố trí khác
+  - Cải thiện khả năng tương thích khi tăng tốc bằng `GPU`
+  - Cải thiện khả năng tương thích với các trò chơi phát triển bằng `Unity`
+  - Cập nhật phông chữ `LGBaseFont` của ứng dụng để hỗ trợ các ngôn ngữ trên toàn thế giới
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

@@ -9,22 +9,27 @@ import math
 
 import numpy as np
 
-_DETECTION_MEAN = np.array([0.485, 0.456, 0.406], np.float32)  # Manga 模型归一化。
-_DETECTION_STD = np.array([0.229, 0.224, 0.225], np.float32)
+_DETECTION_MEAN_255 = (
+    np.array([0.485, 0.456, 0.406], np.float32) * 255
+)  # Manga 融合归一化偏移。
+_DETECTION_INV_STD_255 = 1.0 / (
+    np.array([0.229, 0.224, 0.225], np.float32) * 255
+)  # Manga 融合归一化缩放系数。
 _DETECTION_MIN_SIZE = 3  # DB 候选短边下限。
 _DETECTION_CANDIDATES = 1000  # 单张概率图最多处理的轮廓数。
 _RECOGNITION_HEIGHT = 48  # Manga 识别模型固定输入高度。
 
 
 def _detection_input(image, ratio):
-    """按模型步长缩放并执行 ImageNet 归一化。"""
+    """按模型步长缩放并执行 ImageNet 原地融合归一化。"""
     import cv2
 
     height, width = image.shape[:2]
     target_h = max(32, int(round(height * ratio / 32) * 32))
     target_w = max(32, int(round(width * ratio / 32) * 32))
-    resized = cv2.resize(image, (target_w, target_h)).astype(np.float32) / 255
-    normalized = (resized - _DETECTION_MEAN) / _DETECTION_STD
+    normalized = cv2.resize(image, (target_w, target_h)).astype(np.float32)
+    normalized -= _DETECTION_MEAN_255
+    normalized *= _DETECTION_INV_STD_255
     return np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
 
 
@@ -148,11 +153,39 @@ def _detection_records(
     return [by_box[box.tobytes()] for box in ordered]
 
 
-def recognition_input(image):
-    """把已水平放置的文字裁图缩放为 Manga 动态宽度识别输入。"""
+def recognition_input(image, points, *, vertical_ratio=1.0):
+    """按检测四点透视旋正并横置文字行，缩放为 Manga 动态宽度识别输入；退化框返回 None。"""
     import cv2
 
-    height, width = image.shape[:2]
+    quad = np.asarray(points, np.float32)
+    width = round(
+        max(
+            float(np.linalg.norm(quad[0] - quad[1])),
+            float(np.linalg.norm(quad[2] - quad[3])),
+        )
+    )
+    height = round(
+        max(
+            float(np.linalg.norm(quad[0] - quad[3])),
+            float(np.linalg.norm(quad[1] - quad[2])),
+        )
+    )
+    if width < 2 or height < 2:
+        return None  # 边长不足 2px 时目标角点重合，透视变换矩阵奇异。
+    target = np.float32(
+        [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]]
+    )  # 映射到精确像素中心，避免右/下 1px 切边。
+    transform = cv2.getPerspectiveTransform(quad, target)
+    crop = cv2.warpPerspective(
+        image,
+        transform,
+        (width, height),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    if height > width * vertical_ratio:
+        crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        height, width = width, height
     target_width = max(16, round(_RECOGNITION_HEIGHT * width / height))
-    resized = cv2.resize(image, (target_width, _RECOGNITION_HEIGHT)).astype(np.float32)
+    resized = cv2.resize(crop, (target_width, _RECOGNITION_HEIGHT)).astype(np.float32)
     return np.ascontiguousarray(((resized / 255 - 0.5) / 0.5).transpose(2, 0, 1)[None])

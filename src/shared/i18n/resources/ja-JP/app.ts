@@ -18,7 +18,7 @@ export const ja_jp_app = {
   model: {
     catalog_updated: "モデルデータベースを更新しました",
     antigravity_risk_notice:
-      "アプリは ACP プロトコル経由でローカルの Antigravity CLI を直接呼び出します …\nGoogle 利用規約に完全準拠して実装されており、リバースエンジニアリングやインジェクションは一切ありません …\nただし誤判定などの可能性を考慮すると、LinguaGacha は必ず安全であると保証できません …\n不安なら使わず、使うなら気にしないでください …!",
+      "ACP プロトコル経由でローカルの Antigravity CLI を直接呼び出しており、これは Google 利用規約の要件に完全準拠していますが、誤判定などの可能性を考慮すると、必ず安全であるとは保証できません …\nAntigravity モデルを <translation>翻訳モデル</translation> に設定しないことを強くおすすめします …!\n不安なら使わず、使うなら気にしないでください …!",
     group: {
       search: "検索プロバイダー",
       llm_preset: "プリセットプロバイダー",
@@ -35,8 +35,9 @@ export const ja_jp_app = {
       agent_batch_translation_description:
         "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
       agent_media_description:
-        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。",
+        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n多くのモデルは音声・動画入力に対応していないため、Google Gemini シリーズを推奨します。",
       follow: "メインモデルに従う",
+      unset: "未設定",
     },
     selection: {
       label: "モデルを選択",

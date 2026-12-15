@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ImageTextRegion } from "../shared/image-text";
 import { plan_image_text, type MeasuredSegments } from "./image-text-plan";
 
+/** 用固定字宽隔离浏览器字体差异，保留词界和显式换行。 */
 function measure_text(text: string, vertical: boolean): MeasuredSegments {
   const segments: string[] = [];
   const kinds: Array<MeasuredSegments["kinds"][number]> = [];
@@ -39,6 +40,7 @@ function measure_text(text: string, vertical: boolean): MeasuredSegments {
   return { segments, kinds, widths };
 }
 
+/** 构造排版器读取的逐像素距离场。 */
 function make_distance(
   width: number,
   height: number,
@@ -61,24 +63,27 @@ const ellipse_distance = (w: number, h: number) => {
   });
 };
 
+/** 共用区域默认值，用例只指定影响排版的输入。 */
 function plan(
   direction: ImageTextRegion["direction"],
   text: string,
   width: number,
   height: number,
   distance: Float32Array,
-  options: { fontSize?: number; kind?: ImageTextRegion["kind"] } = {},
+  options: Pick<ImageTextRegion, "fontSize" | "angle" | "align"> & {
+    kind?: ImageTextRegion["kind"];
+  } = {},
 ) {
   return plan_image_text(
     {
       regionId: "r1",
-      kind: options.kind ?? "bubble",
+      kind: "bubble",
       text,
       direction,
       textColor: [0, 0, 0],
       size: [width, height],
       distance: "",
-      ...(options.fontSize === undefined ? {} : { fontSize: options.fontSize }),
+      ...options,
     },
     distance,
     new Map(),
@@ -141,7 +146,7 @@ it("高瘦泡非 CJK 自动转横排折行，规则/斜泡/短词/扁泡按词�
   expect(texts(wide)[0]).toBe("这比赛来得正好！");
 });
 
-it("竖排标点映射、纵中横分组、纯数字方向、显式空行与固定字号超限处理", () => {
+it("竖排标点映射与行首禁则、纯数字方向、显式空行与固定字号超限处理", () => {
   const manga = plan(
     "vertical-rl",
     "水原还没真的「喜欢上」我，…—",
@@ -151,13 +156,12 @@ it("竖排标点映射、纵中横分组、纯数字方向、显式空行与固�
   )!;
   expect(texts(manga).join("")).toBe("水原还没真的﹁喜欢上﹂我︐︙︱");
 
-  const marks = plan("vertical-rl", "甲！！！！", 44, 110, rect_distance(44, 110), {
-    fontSize: 24,
+  // 每列最多三格，问号必须和「吗」一起移到下一列。
+  const marks = plan("vertical-rl", "你好吗？好!", 84, 80, rect_distance(84, 80), {
+    fontSize: 20,
   })!;
-  expect(marks.lines.flatMap((l) => l.parts.filter((p) => p.combined).map((p) => p.text))).toEqual([
-    "！！！",
-    "！",
-  ]);
+  expect(texts(marks).join("")).toBe("你好吗︖好︕");
+  expect(texts(marks).every((line) => !line.startsWith("︖"))).toBe(true);
 
   expect(plan("vertical-rl", "355！", 56, 120, rect_distance(56, 120))?.direction).toBe(
     "vertical-rl",
@@ -200,4 +204,56 @@ it("凹口气泡避开居中空洞，无框薄条与矩形旁白框字号高于�
   expect(plan("horizontal-tb", caption, 200, 68, rect_distance(200, 68))!.fontSize).toBeGreaterThan(
     plan("horizontal-tb", caption, 226, 77, ellipse_distance(226, 77))!.fontSize,
   );
+});
+
+it("斜长条启用旋转后字号显著提升，竖排斜框转英文横排仍沿用原角度", () => {
+  const angle = -30;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // 局部 220x36 矩形逆时针旋转 30° 落在 224x148 外接框内，像素精确到边欧氏距离。
+  const w = 224;
+  const h = 148;
+  const halfW = 110;
+  const halfH = 18;
+  const tiltedStrip = make_distance(w, h, (x, y) => {
+    const dx = x + 0.5 - w / 2;
+    const dy = y + 0.5 - h / 2;
+    const u = cos * dx + sin * dy;
+    const v = -sin * dx + cos * dy;
+    return Math.abs(u) <= halfW && Math.abs(v) <= halfH
+      ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
+      : 0;
+  });
+  const upright = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, { kind: "unframed" })!;
+  const rotated = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, {
+    kind: "unframed",
+    angle,
+  })!;
+  expect(rotated.fontSize).toBeGreaterThan(upright.fontSize);
+  expect(rotated.transform?.angle).toBe(angle);
+
+  // 倾斜竖排信纸遇到英文自动切为横排，仍沿用原物件旋转角。
+  const letter = plan("vertical-rl", "Do not skip classes.", 160, 220, rect_distance(160, 220), {
+    angle: -15,
+  })!;
+  expect(letter.direction).toBe("horizontal-tb");
+  expect(letter.transform?.angle).toBe(-15);
+});
+
+it("横排左对齐尽量写满前行，保留短尾行，缺省仍居中", () => {
+  const paragraph =
+    "杰克罗伯茨上尉一直想报效祖国，大学期间他是所在工程专业唯一获任命为少尉的学生。";
+  // 左上角有缺口，第二行仍应与第一行共用左缘。容器能放三行，正文两行即可排完。
+  const distance = make_distance(510, 90, (x, y) =>
+    Math.max(0, Math.min(x + 1 - (y < 45 ? 22 : 0), y + 1, 510 - x, 90 - y)),
+  );
+  const options = { kind: "unframed", fontSize: 20 } as const;
+  const centered = plan("horizontal-tb", paragraph, 510, 90, distance, options)!;
+  const left = plan("horizontal-tb", paragraph, 510, 90, distance, { ...options, align: "start" })!;
+
+  const start = left.lines[0]!.slot.inlineLow;
+  expect(left.lines.map((line) => line.inlineStart)).toEqual([start, start]);
+  expect(texts(left)[0]!.length).toBeGreaterThan(texts(centered)[0]!.length);
+  expect(centered.lines[0]!.inlineStart).toBeGreaterThan(start);
 });

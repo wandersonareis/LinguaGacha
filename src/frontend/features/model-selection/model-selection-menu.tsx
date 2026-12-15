@@ -1,5 +1,4 @@
 import type { JSX } from "react";
-import { Network } from "lucide-react";
 
 import { MODEL_GROUPS, type ModelSelectionTarget, type ModelThinkingLevel } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -22,7 +21,7 @@ import {
   MODEL_THINKING_LEVEL_LABEL_KEY,
   type ModelSelectionMenuOption,
 } from "./model-selection-meta";
-import { ModelProviderIcon } from "./model-provider-icon";
+import { ModelProviderIcon, ModelUsageEmptyIcon } from "./model-provider-icon";
 import type {
   ModelSelectionChange,
   ModelSelectionInput,
@@ -75,6 +74,7 @@ export function ProviderModelOptions(props: {
   usage: ModelSelectionTarget;
   models: readonly ModelSelectionMenuOption[];
   value: string;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   disabled: boolean;
   on_select: (change: ModelSelectionInput) => void;
 }): JSX.Element {
@@ -98,6 +98,11 @@ export function ProviderModelOptions(props: {
             <ThinkingLevelOptions
               usage={props.usage}
               model={model}
+              thinking_level={
+                model.id === props.value
+                  ? (props.selected_thinking_level ?? model.thinking_level)
+                  : model.thinking_level
+              }
               disabled={props.disabled}
               on_select={(thinking_level) =>
                 props.on_select({ entry_id: model.id, thinking_level })
@@ -116,6 +121,7 @@ export function ModelSelectionOptions(props: {
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
   value: string;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   disabled: boolean;
   on_select: (change: ModelSelectionInput) => void;
 }): JSX.Element {
@@ -167,6 +173,7 @@ export function ModelSelectionOptions(props: {
                     usage={props.usage}
                     models={provider_models}
                     value={props.value}
+                    selected_thinking_level={props.selected_thinking_level}
                     disabled={props.disabled}
                     on_select={props.on_select}
                   />
@@ -184,13 +191,14 @@ export function ModelSelectionOptions(props: {
 function ThinkingLevelOptions(props: {
   usage: ModelSelectionTarget;
   model: ModelSelectionMenuOption;
+  thinking_level: ModelThinkingLevel;
   disabled: boolean;
   on_select: (level: ModelThinkingLevel) => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
     // 跨 Portal 透传用途标识，使第 3 级单选项继承对应槽位的选择轨颜色。
-    <AppDropdownMenuRadioGroup data-model-usage={props.usage} value={props.model.thinking_level}>
+    <AppDropdownMenuRadioGroup data-model-usage={props.usage} value={props.thinking_level}>
       <LevelOptions
         levels={props.model.available_thinking_levels}
         separator={<AppDropdownMenuSeparator />}
@@ -209,13 +217,14 @@ function ThinkingLevelOptions(props: {
   );
 }
 
-/** 搜索用途直接选择供应商；可跟随的 LLM 用途另提供跟随项。 */
+/** 搜索用途提供「未设置」与已配置密钥的供应商；可跟随的 LLM 用途提供跟随项。 */
 export function ModelUsageOptions(props: {
   usage: ModelSelectionTarget;
   value: string | null;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
-  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
+  search_models: readonly SearchSelectionOption[];
   disabled: boolean;
   on_select: (change: ModelSelectionChange) => void;
 }): JSX.Element {
@@ -224,12 +233,22 @@ export function ModelUsageOptions(props: {
   if (usage === "agent_search")
     return (
       <>
+        <AppDropdownMenuItem
+          data-model-usage="agent_search"
+          selected={value === null}
+          disabled={props.disabled}
+          onClick={() => on_select({ target: usage, entry_id: null })}
+        >
+          <ModelUsageEmptyIcon usage={usage} />
+          <span className="min-w-0 flex-1 truncate">{t("app.model.usage.unset")}</span>
+        </AppDropdownMenuItem>
+        <AppDropdownMenuSeparator />
         {props.search_models.map((model) => (
           <AppDropdownMenuItem
             key={model.id}
             data-model-usage="agent_search"
             selected={model.id === props.value}
-            disabled={props.disabled}
+            disabled={props.disabled || !model.configured}
             onClick={() => on_select({ target: usage, entry_id: model.id })}
           >
             <ModelProviderIcon icon={model.icon} />
@@ -249,7 +268,7 @@ export function ModelUsageOptions(props: {
             disabled={props.disabled}
             onClick={() => on_select({ target: usage, entry_id: null })}
           >
-            <Network aria-hidden="true" />
+            <ModelUsageEmptyIcon usage={usage} />
             <span className="min-w-0 flex-1 truncate">{t("app.model.usage.follow")}</span>
           </AppDropdownMenuItem>
           <AppDropdownMenuSeparator />
@@ -261,6 +280,7 @@ export function ModelUsageOptions(props: {
         providers={props.providers}
         disabled={props.disabled}
         value={value ?? ""}
+        selected_thinking_level={props.selected_thinking_level}
         on_select={(change) => on_select({ target: usage, ...change })}
       />
     </>

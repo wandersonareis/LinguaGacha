@@ -1,4 +1,4 @@
-"""二值选区内缩、背景形态判定、纯色平滑填充与原文文字主色提取。
+"""二值掩码原语、背景形态分析、纯色平滑填充与原文文字主色提取。
 
 像素数组使用 OpenCV 通道序（3 通道 BGR 或 4 通道 BGRA），返回的文字主色为 3 通道 RGB。
 """
@@ -7,14 +7,19 @@ import math
 
 import cv2
 import numpy as np
-from repair import ellipse, fill_holes
 
 INSET_RATIO, INSET_MIN, INSET_MAX = 0.008, 2, 6  # 气泡选区内缩比例与像素上下限。
 COLOR_BIN, COLOR_DISTANCE, FILL_COVERAGE = (
     8,
     12,
     0.80,
-)  # 纯色判定分箱步长、容差与占比下限。
+)  # 聚类取色分箱步长、容差与透明/实底占比下限。
+# 严格纯平背景判据：同时约束覆盖率、内点离散度与空间渐变漂移，防止微渐变 UI 或阴影气泡被误判纯色。
+FLAT_COVERAGE, FLAT_DISTANCE = 0.85, 10
+FLAT_MAX_STD, FLAT_MAX_DRIFT = 4.2, 6.0
+FLAT_MIN_SAMPLES, FLAT_HALF_MIN_SAMPLES = 24, 12
+BUBBLE_CORE_COVERAGE = 0.50  # 含文字的气泡中，底色至少占一半才按色差提取笔画。
+BUBBLE_INK_DILATE = 2  # 补齐笔画的抗锯齿边缘（像素）。
 TRANSPARENT_ALPHA_MAX, VISIBLE_TEXT_ALPHA, OPAQUE_TEXT_ALPHA = (
     16,
     32,
@@ -23,20 +28,32 @@ TRANSPARENT_ALPHA_MAX, VISIBLE_TEXT_ALPHA, OPAQUE_TEXT_ALPHA = (
 SEMI_ALPHA_DELTA = 24  # 半透明底上前景相对底色的最小 alpha 增量。
 CONTOUR_RING_RADII = (4, 8)  # 优先取邻近底色，近环被文字占满时扩大取样范围。
 TRANSITION_WIDTH = 1.0  # 纯色填充边缘向内平滑混合宽度。
-TRANSITION_DISTANCE = 0.5 + TRANSITION_WIDTH
-CONTEXT_BORDER = math.ceil(TRANSITION_DISTANCE)
+TRANSITION_DISTANCE = 0.5 + TRANSITION_WIDTH  # 向内平滑混合的距离上限（像素）。
+CONTEXT_BORDER = math.ceil(
+    TRANSITION_DISTANCE
+)  # 调用方裁窗预留的边界像素，确保边缘距离场准确。
 
-# 文字取色常量：界内调色板、逐行双层剥离描边与黑白稳态吸附。
-TEXT_RING_RATIO, TEXT_RING_MIN, TEXT_RING_MAX = (
-    0.25,
+# 局部前景分离常量：供原文文字取色构建界内 CIELAB 背景调色板。
+RING_RATIO, RING_MIN, RING_MAX = 0.25, 3, 10  # 外环半径相对行短边比例与上下限。
+RING_MIN_SAMPLES = 16  # 局部界内环带有效样本下限。
+DESCREEN_KERNEL = (5, 5)  # 复杂底采样前的高斯去网点核，把黑白网点折叠为单一中灰。
+DESCREEN_PAD = DESCREEN_KERNEL[0] // 2  # 单行 ROI 预留卷积余量，保证外环采样一致。
+PALETTE_BIN, PALETTE_MAX_COLORS, PALETTE_MIN_RATIO, PALETTE_MERGE_DE = (
+    16,
     3,
-    10,
-)  # 外环半径相对行短边比例与上下限。
-TEXT_RING_MIN_SAMPLES = 16  # 局部界内环带有效样本下限。
-PALETTE_BIN, PALETTE_MAX_COLORS, PALETTE_MIN_RATIO, PALETTE_MERGE_DE = 16, 3, 0.12, 16.0
+    0.12,
+    16.0,
+)  # 背景调色板分箱步长、色数上限、占比门槛与合并色差。
+DEFAULT_BG_LAB = np.array([[100.0, 0.0, 0.0]], np.float32)  # 无底色样本时回退纯白。
+
+# 文字取色常量：逐行双层剥离描边与黑白稳态吸附。
 TEXT_FG_MIN_DE, TEXT_MIN_SUPPORT, TEXT_MIN_FG = 12.0, 8, 6  # 前景最小色差与样本数门槛。
 TEXT_SPLIT_MIN_SAMPLES, TEXT_SPLIT_SAMPLE_CAP = 20, 2000  # 单行双层聚类样本门槛与上限。
-TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = 24.0, 0.06, 0.08
+TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = (
+    24.0,
+    0.06,
+    0.08,
+)  # 描边剥离的最小簇色差、子簇占比与内外深度差门槛。
 TEXT_EDGE_TOUCH_DIST = 1.5  # 贴近背景外缘的距离阈值（像素）。
 TEXT_THICK_STROKE_DIST, TEXT_CORE_DIST_PCT = (
     2.5,
@@ -48,6 +65,26 @@ SNAP_BLACK_L, SNAP_BLACK_C = (
     20.0,
 )  # 极暗低彩度吸附纯黑，消除扫图发灰与 JPEG 4:2:0 底色溢色。
 SNAP_WHITE_L, SNAP_WHITE_C = 84.0, 12.0  # 极亮低彩度吸附纯白。
+
+
+def ellipse(radius):
+    """构造奇数尺寸的椭圆形态学核。"""
+    return cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)
+    )
+
+
+def fill_holes(mask):
+    """填满封闭孔洞，保留外轮廓凹陷与连通外部的字间背景。"""
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    result = np.zeros_like(mask)
+    cv2.drawContours(result, contours, -1, 255, cv2.FILLED)
+    return result
+
+
+def _ring_radius(short):
+    """按文字行短边计算局部背景采样外环半径（像素）。"""
+    return min(RING_MAX, max(RING_MIN, round(short * RING_RATIO)))
 
 
 def inset_radius(width, height):
@@ -65,30 +102,71 @@ def median_luma(pixels):
     return np.median(cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2GRAY))
 
 
-def _cluster_background(pixels, *, bin_size=COLOR_BIN, distance=COLOR_DISTANCE):
-    """在主色分箱邻域内统计覆盖率，判断样本是否可视为纯色。"""
-    pixels = pixels.astype(np.int16)
-    _, inverse, counts = np.unique(
-        pixels // bin_size, axis=0, return_inverse=True, return_counts=True
-    )
-    seed = np.median(pixels[inverse == np.argmax(counts)], axis=0)
+def _dominant_bins(pixels_u8, bin_size):
+    """将像素量化到 1D 词典序桶编号，返回 `(桶编号, 升序唯一桶, 对应计数)`。"""
+    bins = (pixels_u8 // bin_size).astype(np.int32)
+    stride = 255 // bin_size + 1
+    keys = bins[:, 0]
+    for channel in range(1, bins.shape[1]):
+        keys = keys * stride + bins[:, channel]
+    if bins.shape[1] == 3:
+        # 3 通道桶空间不超过 32^3，用 bincount O(N) 计数；4 通道达百万级改用 1D unique 控内存。
+        counts = np.bincount(keys)
+        active = np.flatnonzero(counts)
+        return keys, active, counts[active]
+    unique_keys, counts = np.unique(keys, return_counts=True)
+    return keys, unique_keys, counts
+
+
+def _dominant_color(pixels, *, bin_size=COLOR_BIN, distance=COLOR_DISTANCE):
+    """在主色分箱邻域内取中位色，抵抗少量离群噪点。"""
+    keys, unique_keys, counts = _dominant_bins(pixels, bin_size)
+    dominant = unique_keys[int(np.argmax(counts))]  # 像素数最多的主色桶。
+    seed = np.median(pixels[keys == dominant], axis=0)
     nearby = pixels[np.max(np.abs(pixels - seed), axis=1) <= distance]
-    color = _median_color(nearby)
-    coverage = float(np.mean(np.max(np.abs(pixels - color), axis=1) <= distance))
-    return coverage >= FILL_COVERAGE, color
+    return _median_color(nearby)
 
 
-def analyze_background(image, selection, text_mask):
-    """判定选区消字背景形态并返回 `(mode, target_pixel, opaque_only)`。
+def _has_flat_color(samples, difference, coverage):
+    """用所有通道筛选近色像素，只计算 BGR 离散度，避免恒定的透明度稀释噪声。"""
+    inliers = np.max(difference, axis=1) <= FLAT_DISTANCE
+    if np.mean(inliers) < coverage:
+        return False
+    return float(np.mean(np.std(samples[inliers, :3], axis=0))) <= FLAT_MAX_STD
 
-    - 3 通道不透明图：直接按主色聚簇在 `fill` 与 `lama` 间分流。
-    - 4 通道透明图：先识别全透明底（`transparent`）与实底占优区（`opaque_only=True`，只改写不透明像素）；
-      其余半透明背景按 4 通道聚簇确定填充或修复后的目标 alpha。
+
+def _is_strict_flat(pixels, ys, xs):
+    """按覆盖率、内点离散度与横纵空间漂移严格判定样本是否为纯平底色。"""
+    samples = pixels.astype(np.float32)
+    median = np.median(samples, axis=0)
+    target = np.rint(median).astype(np.uint8)
+    if len(samples) < FLAT_MIN_SAMPLES:
+        return False, target
+    if not _has_flat_color(samples, np.abs(samples - median), FLAT_COVERAGE):
+        return False, target
+    # 局部离散度小的缓慢渐变仍可能横跨整块背景，分别比较上下、左右两半的中位色。
+    for axis in (ys, xs):
+        half = axis <= np.median(axis)
+        count = np.count_nonzero(half)
+        if min(count, len(samples) - count) < FLAT_HALF_MIN_SAMPLES:
+            continue
+        drift = np.median(samples[half], axis=0) - np.median(samples[~half], axis=0)
+        if np.max(np.abs(drift)) > FLAT_MAX_DRIFT:
+            return False, target
+    return True, target
+
+
+def analyze_background(image, selection, occupied):
+    """返回背景类型、目标像素和是否仅允许修改不透明像素。
+
+    采样时排除已占用区域。透明底无需估色，复杂底的目标像素仍供
+    原文取色和修复后的透明度恢复使用。
     """
     selected = selection > 0
-    background = image[selected & (text_mask == 0)]
-    if not len(background):
-        return "lama", _median_color(image[selected]), False
+    ys, xs = np.nonzero(selected & (occupied == 0))
+    if not ys.size:
+        return "complex", _median_color(image[selected]), False
+    background = image[ys, xs]
 
     opaque_only = False
     if image.shape[2] == 4:
@@ -99,11 +177,29 @@ def analyze_background(image, selection, text_mask):
         opaque_only = np.mean(opaque) >= FILL_COVERAGE
         if opaque_only:
             background = background[opaque]
+            ys, xs = ys[opaque], xs[opaque]
 
-    use_fill, target = _cluster_background(background)
-    if not use_fill and image.shape[2] == 4:
-        target[3] = np.median(background[:, 3]).round()
-    return "fill" if use_fill else "lama", target, opaque_only
+    solid, target = _is_strict_flat(background, ys, xs)
+    return "solid" if solid else "complex", target, opaque_only
+
+
+def bubble_ink_mask(image, selected, occupied):
+    """模型把气泡当成笔画时，只在可写区内按主色色差提取 OCR 框里的文字。"""
+    pixels = image[selected]
+    if len(pixels) < FLAT_MIN_SAMPLES:
+        return None
+    target = _dominant_color(pixels)
+    samples = pixels.astype(np.float32)
+    difference = np.abs(samples - target)
+    if not _has_flat_color(samples, difference, BUBBLE_CORE_COVERAGE):
+        return None
+
+    ink = np.zeros_like(occupied)
+    contrast = np.max(difference[:, :3], axis=1) > COLOR_DISTANCE
+    ink[selected] = np.where(contrast, occupied[selected], 0)
+    ink = cv2.dilate(ink, ellipse(BUBBLE_INK_DILATE))
+    ink[~selected] = 0  # 膨胀不能越过泡缘或半透明边缘。
+    return target, ink
 
 
 def sample_ring_color(image, mask, excluded, fallback, *, opaque_only=False):
@@ -115,8 +211,7 @@ def sample_ring_color(image, mask, excluded, fallback, *, opaque_only=False):
         ring = cv2.dilate(mask, ellipse(radius)) > 0
         pixels = image[ring & background]
         if len(pixels):
-            _, color = _cluster_background(pixels)
-            return color
+            return _dominant_color(pixels)
     return fallback
 
 
@@ -128,18 +223,15 @@ def _bgr_to_lab(pixels_bgr):
     return cv2.cvtColor(normalized, cv2.COLOR_BGR2Lab).reshape(-1, 3)
 
 
-def _background_palette_lab(pixels_bgr):
-    """提取外环最多 3 个显著背景主色（CIELAB），自然吸收双色纹理与外溢光晕。"""
-    pixels = pixels_bgr.astype(np.int16)
-    _, inverse, counts = np.unique(
-        pixels // PALETTE_BIN, axis=0, return_inverse=True, return_counts=True
-    )
+def _extract_palette_lab(pixels_bgr):
+    """提取背景样本中最多 3 个显著主色（CIELAB），自然吸收双色纹理与外溢光晕。"""
+    keys, unique_keys, counts = _dominant_bins(pixels_bgr, PALETTE_BIN)
     total = len(pixels_bgr)
     palette = []
     for index in np.argsort(-counts, kind="stable"):
         if counts[index] < max(4, total * PALETTE_MIN_RATIO) and palette:
             break
-        median_bgr = _median_color(pixels[inverse == index])
+        median_bgr = _median_color(pixels_bgr[keys == unique_keys[index]])
         lab = _bgr_to_lab(median_bgr[None])[0]
         if any(
             float(np.linalg.norm(lab - kept)) < PALETTE_MERGE_DE for kept in palette
@@ -149,6 +241,92 @@ def _background_palette_lab(pixels_bgr):
         if len(palette) >= PALETTE_MAX_COLORS:
             break
     return np.asarray(palette, np.float32)
+
+
+def _descreen_bgr(image_bgr, *, opaque_mask=None, fill_bgr=None):
+    """对复杂底做 5×5 高斯去网点，避免黑白网点同时落入纯黑与纯白调色板而吞掉文字。"""
+    source = image_bgr
+    # 实底透明图先用底色填平透明像素，防止卷积把全黑透明区渗入不透明底色边缘。
+    if opaque_mask is not None and fill_bgr is not None and not np.all(opaque_mask):
+        source = np.where(opaque_mask[:, :, None], image_bgr, fill_bgr)
+    return cv2.GaussianBlur(source, DESCREEN_KERNEL, 0)
+
+
+class _BackgroundPalette:
+    """按需提供纯色目标或界内局部外环去网点 CIELAB 背景调色板。"""
+
+    def __init__(
+        self,
+        image_bgr,
+        selection,
+        all_boxes,
+        *,
+        use_ring,
+        target,
+        opaque_mask=None,
+    ):
+        """初始化纯色兜底调色板，并记录复杂底局部外环采样所需的界内上下文。"""
+        self._image_bgr = image_bgr
+        self._selection = selection
+        self._all_boxes = all_boxes
+        self._use_ring = use_ring  # 仅复杂底按局部外环采样；纯色底直接复用目标底色。
+        self._opaque_mask = opaque_mask
+        self._fill_bgr = (
+            target[:3] if (opaque_mask is not None and target is not None) else None
+        )  # 实底透明图去网点前的透明区填补色。
+        self._default = (
+            _bgr_to_lab(target[:3][None]) if target is not None else DEFAULT_BG_LAB
+        )  # 目标单色调色板，缺失时回退白底。
+        self._bg_mask = None  # 懒构建的界内无字背景掩码。
+        self._fallback_bgr = None  # 小气泡局部外环样本不足时复用一次整区去网点底色。
+
+    @property
+    def default_lightness(self):
+        """返回默认背景调色板主色的 CIELAB 明度。"""
+        return float(self._default[0, 0])
+
+    def sample(self, roi, box_mask, radius):
+        """在单行界内局部外环按需去网点采样背景调色板，样本不足时回退整区背景或目标底色。"""
+        if not self._use_ring:
+            return self._default
+        if self._bg_mask is None:
+            bg = (self._selection > 0) & (self._all_boxes == 0)
+            if self._opaque_mask is not None:
+                bg &= self._opaque_mask
+            self._bg_mask = bg
+        # 仅在选区内部采样背景，小气泡样本不足时复用整区无字底色或目标底色，绝不越界泡外。
+        ring = (cv2.dilate(box_mask, ellipse(radius)) > 0) & self._bg_mask[roi]
+        if np.count_nonzero(ring) >= RING_MIN_SAMPLES:
+            sub_opaque = (
+                self._opaque_mask[roi] if self._opaque_mask is not None else None
+            )
+            pixels = _descreen_bgr(
+                self._image_bgr[roi], opaque_mask=sub_opaque, fill_bgr=self._fill_bgr
+            )[ring]
+        else:
+            if self._fallback_bgr is None:
+                self._fallback_bgr = _descreen_bgr(
+                    self._image_bgr,
+                    opaque_mask=self._opaque_mask,
+                    fill_bgr=self._fill_bgr,
+                )[self._bg_mask]
+            pixels = self._fallback_bgr
+        if len(pixels) >= RING_MIN_SAMPLES:
+            return _extract_palette_lab(pixels)
+        return self._default
+
+
+def _delta_e_otsu(pix_lab, palette, in_support):
+    """计算像素相对背景调色板的最小 CIELAB 色差，并在核区内求 Otsu 前景门槛。"""
+    de = np.linalg.norm(pix_lab[:, None, :] - palette[None, :, :], axis=-1).min(axis=1)
+    de_support = de[in_support]  # 调用方已按文字核或整框保证最少样本数。
+    otsu, _ = cv2.threshold(
+        np.clip(de_support * 2.0, 0, 255).astype(np.uint8).reshape(-1, 1),
+        0,
+        255,
+        cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+    )
+    return de, max(TEXT_FG_MIN_DE, otsu / 2.0)
 
 
 def _deterministic_two_means(points):
@@ -246,101 +424,94 @@ def sample_text_color(
     - 界内背景调色板严格限定在 `selection` 内，避免小气泡越界采到泡外深色背景。
     - 在单行内部独立完成双层描边/白晕剥离，避免跨行混合距离变换拉偏细字拓扑。
     """
-    shape = selection.shape[:2]
+    sh, sw = selection.shape[:2]
     is_rgba = original.shape[2] == 4
     ox, oy = origin
     src_bgr = original[:, :, :3]
-    target_lab = (
-        _bgr_to_lab(target[:3][None])
-        if target is not None
-        else np.array([[100.0, 0.0, 0.0]], np.float32)
+    src_alpha = original[:, :, 3] if is_rgba else None
+    needs_ring = mode == "complex"  # 纯色直接使用目标色，透明底按 Alpha 分离文字。
+    bg_palette = _BackgroundPalette(
+        src_bgr,
+        selection,
+        all_boxes,
+        use_ring=needs_ring,
+        target=target,
+        opaque_mask=(src_alpha == 255) if (is_rgba and opaque_only) else None,
     )
-    in_selection_bg = (selection > 0) & (all_boxes == 0)  # 仅取界内无字底色。
-    if is_rgba and opaque_only:
-        in_selection_bg &= original[:, :, 3] == 255
 
     core_chunks = []  # 逐行剥离描边后的稳态字芯像素。
     semi_transparent = is_rgba and not opaque_only and mode != "transparent"
     semi_alpha_cut = (
-        min(250, int(target[3]) + SEMI_ALPHA_DELTA)
-        if semi_transparent and target is not None
-        else 255
-    )
+        min(250, int(target[3]) + SEMI_ALPHA_DELTA) if semi_transparent else 255
+    )  # 半透明底上判定前景文字所需的最低 alpha。
 
     for line in lines:
         core_poly = np.asarray(line["coreBox"], np.int32) - np.array([ox, oy], np.int32)
         box_poly = np.asarray(line["box"], np.int32) - np.array([ox, oy], np.int32)
-        core_mask = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(core_mask, core_poly, 255)
-        box_mask = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(box_mask, box_poly, 255)
+        # 局部 ROI 至少外扩 1px 保证 distanceTransform 边界与整组画布一致；复杂底预留去网点卷积余量。
+        if needs_ring:
+            short = max(4.0, min(cv2.minAreaRect(core_poly)[1]))
+            radius = _ring_radius(short)
+            pad = radius + DESCREEN_PAD
+        else:
+            radius = 0
+            pad = 1
+        pts = np.concatenate((box_poly, core_poly), axis=0)
+        rx0 = max(0, int(pts[:, 0].min()) - pad)
+        ry0 = max(0, int(pts[:, 1].min()) - pad)
+        rx1 = min(sw, int(pts[:, 0].max()) + 1 + pad)
+        ry1 = min(sh, int(pts[:, 1].max()) + 1 + pad)
+        if rx0 >= rx1 or ry0 >= ry1:
+            continue
+        roi = np.s_[ry0:ry1, rx0:rx1]
+        roi_shape = (ry1 - ry0, rx1 - rx0)
+        offset = np.array([rx0, ry0], np.int32)
+        sub_selection = selection[roi] > 0
+        sub_bgr = src_bgr[roi]
+        sub_alpha = src_alpha[roi] if is_rgba else None
 
-        box_area = (box_mask > 0) & (selection > 0)
-        support = (core_mask > 0) & (selection > 0)
+        core_mask = np.zeros(roi_shape, np.uint8)
+        cv2.fillConvexPoly(core_mask, core_poly - offset, 255)
+        box_mask = np.zeros(roi_shape, np.uint8)
+        cv2.fillConvexPoly(box_mask, box_poly - offset, 255)
+
+        box_area = (box_mask > 0) & sub_selection
+        support = (core_mask > 0) & box_area  # 收在框内，过小时退回整框。
         if np.count_nonzero(support) < TEXT_MIN_SUPPORT:
             support = box_area
-        if np.count_nonzero(support) < TEXT_MIN_SUPPORT:
-            continue
+            if np.count_nonzero(support) < TEXT_MIN_SUPPORT:
+                continue
 
         # 透明或半透明底上若存在足够不透明像素，直接按 alpha 门槛分离前景。
         alpha_cut = None
         if mode == "transparent":
-            alpha = original[:, :, 3]
             alpha_cut = (
                 OPAQUE_TEXT_ALPHA
-                if np.count_nonzero(support & (alpha >= OPAQUE_TEXT_ALPHA))
+                if np.count_nonzero(support & (sub_alpha >= OPAQUE_TEXT_ALPHA))
                 >= TEXT_MIN_SUPPORT
                 else VISIBLE_TEXT_ALPHA + 1
             )
         elif (
             semi_transparent
-            and np.count_nonzero(support & (original[:, :, 3] >= semi_alpha_cut))
+            and np.count_nonzero(support & (sub_alpha >= semi_alpha_cut))
             >= TEXT_MIN_SUPPORT
         ):
             alpha_cut = semi_alpha_cut
 
-        palette = target_lab
         if alpha_cut is not None:
-            fg_full = box_area & (original[:, :, 3] >= alpha_cut)
+            fg_full = box_area & (sub_alpha >= alpha_cut)
+            bg_lightness = bg_palette.default_lightness
         else:
-            if mode != "fill":
-                short = max(4.0, min(cv2.minAreaRect(core_poly)[1]))
-                ring_radius = min(
-                    TEXT_RING_MAX, max(TEXT_RING_MIN, round(short * TEXT_RING_RATIO))
-                )
-                # 仅在选区内部采样背景，小气泡样本不足时复用整区无字底色或 target，绝不越界泡外。
-                inner_ring = (
-                    cv2.dilate(box_mask, ellipse(ring_radius)) > 0
-                ) & in_selection_bg
-                ring_pixels = src_bgr[
-                    inner_ring
-                    if np.count_nonzero(inner_ring) >= TEXT_RING_MIN_SAMPLES
-                    else in_selection_bg
-                ]
-                if len(ring_pixels) >= TEXT_RING_MIN_SAMPLES:
-                    palette = _background_palette_lab(ring_pixels)
-
+            palette = bg_palette.sample(roi, box_mask, radius)
             ys, xs = np.nonzero(box_area)
-            if len(ys) < TEXT_MIN_SUPPORT:
-                continue
-            de = np.linalg.norm(
-                _bgr_to_lab(src_bgr[ys, xs])[:, None, :] - palette[None, :, :], axis=-1
-            ).min(axis=1)
-            in_support = support[ys, xs]
-            de_support = (
-                de[in_support]
-                if np.count_nonzero(in_support) >= TEXT_MIN_SUPPORT
-                else de
+            de, threshold = _delta_e_otsu(
+                _bgr_to_lab(sub_bgr[ys, xs]),
+                palette,
+                support[ys, xs],
             )
-            otsu, _ = cv2.threshold(
-                np.clip(de_support * 2.0, 0, 255).astype(np.uint8).reshape(-1, 1),
-                0,
-                255,
-                cv2.THRESH_BINARY + cv2.THRESH_OTSU,
-            )
-            threshold = max(TEXT_FG_MIN_DE, otsu / 2.0)
-            fg_full = np.zeros(shape, bool)
+            fg_full = np.zeros(roi_shape, bool)
             fg_full[ys[de >= threshold], xs[de >= threshold]] = True
+            bg_lightness = float(palette[0, 0])
 
         fg = fg_full & support
         if np.count_nonzero(fg) < TEXT_MIN_FG:
@@ -349,14 +520,12 @@ def sample_text_color(
         distance = cv2.distanceTransform(
             fg_full.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
         )
-        core_chunks.append(
-            _pick_line_core(src_bgr[fg], distance[fg], float(palette[0, 0]))
-        )
+        core_chunks.append(_pick_line_core(sub_bgr[fg], distance[fg], bg_lightness))
 
     if not core_chunks:
         return _fallback_text_color(target)
 
-    _, ink_bgr = _cluster_background(
+    ink_bgr = _dominant_color(
         np.concatenate(core_chunks, axis=0),
         bin_size=TEXT_CORE_BIN,
         distance=TEXT_CORE_DISTANCE,
@@ -365,9 +534,12 @@ def sample_text_color(
 
 
 def render_fill(image, mask, color):
-    """向选区填充纯色（BGR 或 BGRA），并在选区外缘向内平滑混合 1 像素。"""
+    """透明底直接清零，纯色底在选区边缘向内平滑混合 1 像素。"""
     result = image.copy()
     selected = mask > 0
+    if color is None:  # 透明底没有可供混合的背景色。
+        result[selected] = 0
+        return result
     result[selected] = color
     # 调用方在选区外预留 CONTEXT_BORDER；贴近画布边沿时沿图内距离渐变，不产生额外透明带。
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)

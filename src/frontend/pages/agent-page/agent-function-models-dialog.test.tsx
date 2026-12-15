@@ -26,6 +26,7 @@ describe("AgentFunctionModelsDialog", () => {
         search_models: [
           { id: "deepseek", name: "DeepSeek", icon: null, configured: true },
           { id: "exa", name: "Exa", icon: null, configured: true },
+          { id: "tavily", name: "Tavily", icon: null, configured: false },
         ],
         model_selection: {
           agent: "a",
@@ -86,16 +87,26 @@ describe("AgentFunctionModelsDialog", () => {
   it("搜索、批量翻译（含思考等级）与音视频跟随各自即时提交并收起菜单", async () => {
     await render();
 
-    // 搜索模型切换
+    // 搜索模型切换：未配置项禁用，已配置项可切换，支持显式切回未设置。
+    await act(async () => trigger_for("app.model.usage.agent_search").click());
+    const search_items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(
+      search_items.find((i) => i.textContent === "Tavily")?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    await act(async () => search_items.find((i) => i.textContent === "Exa")!.click());
+    expect(controller.select_model).toHaveBeenCalledWith({
+      target: "agent_search",
+      entry_id: "exa",
+    });
     await act(async () => trigger_for("app.model.usage.agent_search").click());
     await act(async () =>
       [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-        .find((i) => i.textContent === "Exa")!
+        .find((i) => i.textContent === "app.model.usage.unset")!
         .click(),
     );
     expect(controller.select_model).toHaveBeenCalledWith({
       target: "agent_search",
-      entry_id: "exa",
+      entry_id: null,
     });
 
     // 批量翻译选模型+思考等级
@@ -129,11 +140,16 @@ describe("AgentFunctionModelsDialog", () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it("主控模型走会话确认回调并先关闭弹窗，锁定态关闭菜单并禁用入口", async () => {
+  it("主控模型走会话确认回调并先关闭弹窗，独立思考等级不污染同模型子槽，锁定态禁用入口", async () => {
     on_agent_model_select.mockReturnValue(true);
+    controller.agent_thinking_level = "HIGH";
     await render();
 
     const agent_btn = trigger_for("app.model.usage.agent");
+    expect(agent_btn.textContent).toContain("app.model.thinking_level.high");
+    expect(trigger_for("app.model.usage.agent_media").textContent).toContain(
+      "app.model.thinking_level.off",
+    );
     await act(async () => agent_btn.click());
     await act(async () =>
       document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!.click(),

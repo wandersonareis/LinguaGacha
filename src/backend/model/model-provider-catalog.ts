@@ -81,9 +81,7 @@ const override_schema = Type.Object(
     request: Type.Optional(
       Type.Object(
         {
-          responses_audio_format: Type.Optional(
-            Type.Union([Type.Literal("data_uri"), Type.Literal("audio_url")]),
-          ),
+          responses_audio_format: Type.Optional(Type.Literal("data_uri")),
           supports_reasoning_summary: Type.Optional(Type.Literal(false)),
           user_agent: Type.Optional(text),
           default_body: Type.Optional(Type.Record(Type.String(), Type.Unknown())),

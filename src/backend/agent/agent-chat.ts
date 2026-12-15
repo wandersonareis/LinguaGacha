@@ -1,8 +1,14 @@
 import { scheduler } from "node:timers/promises";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { is_json_record, read_json_record, read_json_string } from "../../domain/json";
+import {
+  is_json_record,
+  read_json_record,
+  read_json_string,
+  type JsonRecord,
+} from "../../domain/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
+  configure as configure_agent,
   createRegistry,
   defineExtension,
   GenerationTask,
@@ -28,6 +34,7 @@ import {
   type TaskId,
   type TaskRecord,
   type ToolRegistration,
+  type UsageState,
 } from "@earendil-works/pi-durable";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
@@ -43,11 +50,13 @@ import {
 import type {
   AgentContextSnapshot,
   AgentEntry,
+  AgentInputCommandKind,
   AgentMessageInput,
   AgentUsageSnapshot,
   AgentEntryStatus,
 } from "../../shared/agent";
 import type { RuntimeLease } from "../runtime-operation-gate";
+import { NO_MODEL_REQUIRED } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { AppError } from "../../shared/error";
 import type { PreparedAgentMessage } from "./agent-message-input";
@@ -69,12 +78,36 @@ import {
   is_agent_cancellation,
 } from "./tool-definition";
 
-const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 };
-const RESTORE_SCAN_PAGE_SIZE = 500;
+const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 }; // 模型瞬时故障自动退避重试策略
+const RESTORE_SCAN_PAGE_SIZE = 500; // 恢复历史时每页扫描的 SDK 记录数
+
+/** 合并 SDK 任务取消与产品执行停止信号，保证点击停止瞬间即可中止鉴权与网络请求。 */
+function combine_abort_signal(
+  request: AbortSignal | undefined,
+  execution: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (request === undefined) return execution;
+  if (execution === undefined || request === execution) return request;
+  return AbortSignal.any([request, execution]);
+}
+
+/** 跨事务原子落盘的产品输入命令身份，供重连查询与幂等去重。 */
+export type AgentInputCommandSpec = Readonly<{
+  id: string;
+  kind: AgentInputCommandKind;
+  request: JsonRecord;
+}>;
+
+/** 需要写入 SDK `AgentDoc` 的模型与思考等级快照。 */
+export type AgentModelSelection = Readonly<{
+  model: Model<Api>;
+  thinkingLevel: ModelThinkingLevel;
+}>;
 
 export type AgentSubmitOptions = {
   queuedId?: string | null | undefined;
   conversation?: Conversation | undefined;
+  agent?: AgentModelSelection | undefined; // 需要同事务写入 SDK 的模型配置，缺省表示沿用分支当前配置
   change?: ((state: AgentChatData) => void) | undefined;
 };
 
@@ -85,16 +118,13 @@ function switch_branch(state: AgentChatData, conversationId: ConversationId): vo
   state.doing = null;
 }
 
-/** SDK 受理与命令结果一起提交，用户修订同时激活候选分支。 */
-function accept_input_command(
-  state: AgentChatData,
-  commandId: string,
-  conversationId: ConversationId,
-): void {
-  const command = state.commands[commandId]!;
-  command.status = "accepted";
-  // 助手修订直接提交历史，只有用户修订经过 SDK 输入受理。
-  if (command.kind === "revise") switch_branch(state, conversationId);
+/** 在受理事务内原子记录已确认的产品命令，供重连查询与幂等去重。 */
+function record_accepted_command(state: AgentChatData, command: AgentInputCommandSpec): void {
+  state.commands[command.id] = {
+    kind: command.kind,
+    request: command.request,
+    status: "accepted",
+  };
 }
 
 /** 工具开始帧先发布，再执行副作用。SDK 停靠结果直接沿原契约返回。 */
@@ -135,7 +165,7 @@ export type AgentExecution = {
   readonly controller: AbortController;
   readonly lease: RuntimeLease;
   stop_reason: AgentStopReason | null; // 执行拥有者在取消前固定来源，迟到收尾沿用该执行
-  commandId?: string; // 只关联本次产品命令的首次 SDK 输入，后续自动轮次独立
+  command?: AgentInputCommandSpec; // 只关联本次产品命令的首次 SDK 输入，后续自动轮次独立
   roundId: string | null;
   phase: "preparing" | "running" | "compacting" | "settling";
   acceptance: Promise<unknown> | null;
@@ -149,12 +179,14 @@ export type AgentExecution = {
 type ChatOptions = {
   documentKey: string;
   storage: Storage;
+  isNew?: boolean; // 刚初始化的空会话跳过遗留任务扫描与历史恢复，减少无意义开关库
   readBatch?: <T>(callback: () => Promise<T>) => Promise<T>;
   cwd: string;
   models: MutableModels;
   tools: ToolRegistration[];
   systemPrompt: () => string;
   workspacePrompt: string;
+  searchPrompt: () => string; // 动态搜索能力段，返回空串时省略
   skillsPrompt: () => string;
   continueText: () => string;
   log: AgentRuntimeLog;
@@ -174,7 +206,7 @@ export class AgentChat {
   public get entries(): AgentEntry[] {
     return this.view.entries;
   }
-  public context: AgentContextSnapshot = { tokens: null, compactable: false, limits: null };
+  public context: AgentContextSnapshot = { tokens: null, compactable: false };
   /** 读取全部分支累计消耗，修订历史仍保留已发生用量。 */
   public get usage(): AgentUsageSnapshot {
     return this.view.usage;
@@ -184,38 +216,80 @@ export class AgentChat {
   private readonly pendingCompactionLogs = new Map<number, string>(); // 开始时固定原因，摘要写入后结算日志
   private harness!: Harness;
   private conversation!: Conversation; // 已受理的活动分支
+  private configured_agent: {
+    conversationId: ConversationId;
+    provider: string;
+    modelId: string;
+    thinkingLevel: ModelThinkingLevel;
+  } | null = null; // 当前分支已提交到 SDK `AgentDoc` 的模型配置，用于跳过重复写库
   private compactionReason: "manual" | "length" = "manual"; // 产品主动压缩补充触发原因，SDK 自动压缩沿用原原因
   private history_boundary = Symbol(); // 工程重开后重新建立本机供应商会话。
   public readonly read_history_boundary = (): symbol => this.history_boundary;
-  private contextRevision = 0; // 正文进度和队列变化不能使在途上下文查询失效
-  private contextDirty = true; // 模型历史或配置变化使上下文查询失效
+  private contextDirty = true; // 历史条目或活动分支变化后重新计算上下文用量
   private refreshWork: Promise<void> | null = null; // 合并提交后的刷新，命令回执等待同一次处理
   private refreshFailure: unknown; // 投影失败时命令不能用旧修订号确认成功
-  private dirty = false; // 提交后仍有投影工作，与上下文查询独立
-  private closed = false;
+  private dirty = false; // 提交后仍有投影工作，与内存上下文重算独立
+  private closed = false; // 实例关闭后拒绝继续调度投影或发布流式事件
   public sealed = false; // SDK 开始关闭即封闭受理，终止回执到达后才确认故障原因
-  public failure: unknown;
-  private failedRound: string | null = null;
-  private failedAt = 0;
+  public failure: unknown; // 宿主或投影触发的首次不可恢复故障
+  private failedRound: string | null = null; // 封闭瞬间正在运行的轮次身份，用于标记故障终态
+  private failedAt = 0; // 封闭时间戳，供故障轮次记录结束时间
   private closing: Promise<void> | null = null; // 关闭只执行一次，所有调用者等待同一收尾
-  private unsubscribe = () => {};
+  private unsubscribe = () => {}; // 释放提交观察订阅的句柄
   private liveObservation?: { id: ConversationId; detach(): void }; // 分支切换时解除旧订阅
-  /** 正文流驱动对话日志和测速，摘要由 Harness 的独立入口结算。 */
+
+  /** 仅保存依赖引用，受控模型代理在 `open` 装配 `Harness` 时创建。 */
   private constructor(private readonly options: ChatOptions) {
     this.models = options.models;
     this.log = options.log;
+  }
+
+  /** 构造交给 `Harness` 的原型代理：正文流驱动日志和测速，摘要出口跳过正文统计，且不改写原始实例。 */
+  private create_harness_models(): MutableModels {
     const stream = this.models.streamSimple.bind(this.models);
-    // 摘要使用 completeSimple，其默认实现会回到 streamSimple。直接调用原始流，避免摘要被计为正文。
-    this.models.completeSimple = (model, context, request) =>
-      lazyStream(model, async () => {
-        await this.wait_for_acceptance();
-        return stream(model, context, request);
-      }).result();
-    this.models.streamSimple = (model, context, request) =>
-      lazyStream(model, async () => {
-        const execution = await this.wait_for_acceptance();
-        const source = stream(model, context, request);
-        const observe = (event: AssistantMessageEvent): void => {
+    // 统一合并停止信号并等待候选分支受理，正文流与摘要请求共用同一出口。
+    const open_stream = (
+      model: Model<Api>,
+      context: Parameters<typeof stream>[1],
+      request: Parameters<typeof stream>[2],
+      observe?: (event: AssistantMessageEvent, execution: AgentExecution | null) => void,
+    ) => {
+      const execution = this.execution;
+      const signal = combine_abort_signal(request?.signal, execution?.controller.signal);
+      return lazyStream(
+        model,
+        async () => {
+          await this.wait_for_acceptance(execution);
+          const source = stream(
+            model,
+            context,
+            signal === undefined ? request : { ...request, signal },
+          );
+          if (observe === undefined) return source;
+          return (async function* () {
+            for await (const event of source) {
+              observe(event, execution);
+              yield event;
+            }
+          })();
+        },
+        undefined,
+        signal,
+      );
+    };
+    return Object.assign(Object.create(this.models) as MutableModels, {
+      // 摘要经 `completeSimple` 走原始流出口，避免被计为正文与测速。
+      completeSimple: (
+        model: Model<Api>,
+        context: Parameters<typeof stream>[1],
+        request?: Parameters<typeof stream>[2],
+      ) => open_stream(model, context, request).result(),
+      streamSimple: (
+        model: Model<Api>,
+        context: Parameters<typeof stream>[1],
+        request?: Parameters<typeof stream>[2],
+      ) =>
+        open_stream(model, context, request, (event, execution) => {
           const message =
             event.type === "done"
               ? event.message
@@ -233,22 +307,14 @@ export class AgentChat {
           if (execution === this.execution && !execution?.controller.signal.aborted) {
             this.options.onModelEvent(event);
           }
-        };
-        return (async function* () {
-          for await (const event of source) {
-            observe(event);
-            yield event;
-          }
-        })();
-      });
+        }),
+    });
   }
 
   /** 模型请求等待候选分支受理，并沿用发起时的执行身份。 */
-  private async wait_for_acceptance(): Promise<AgentExecution | null> {
-    const execution = this.execution;
+  private async wait_for_acceptance(execution: AgentExecution | null): Promise<void> {
     await execution?.acceptance;
     execution?.controller.signal.throwIfAborted();
-    return execution;
   }
 
   /** 装配 `Harness`、产品工具与提交订阅，遗留任务收尾后才交付会话。 */
@@ -260,20 +326,19 @@ export class AgentChat {
         name: "linguagacha",
         tools: options.tools.map((tool) => wrap_agent_tool(chat, tool)),
         sections: [
-          section(
-            "preamble",
-            async (_input, context) => {
-              // 认证的异步准备先结束，随后各 section 才冻结本次请求的最新人格与技能目录。
-              await chat.models.getAuth(
-                chat.require_model(),
-                context.abortSignal === undefined ? {} : { signal: context.abortSignal },
-              );
-              return options.systemPrompt();
-            },
-            { tag: false },
+          section("preamble", () => options.systemPrompt(), { tag: false }),
+          // 仅向非 ACP 且非默认占位的模型声明真实型号，避免部分推理模型跳过思考且不打断 ACP 暖会话复用。
+          section("model", ({ agent: { model } }) =>
+            model &&
+            model.provider !== "antigravity-acp" &&
+            model.modelId !== "" &&
+            model.modelId !== NO_MODEL_REQUIRED
+              ? `You are powered by the model ${model.modelId}`
+              : undefined,
           ),
           section("cwd", () => options.cwd),
           section("workspace_contract", () => options.workspacePrompt, { tag: false }),
+          section("web_search", () => options.searchPrompt() || undefined, { tag: false }),
           section("available_skills", () => options.skillsPrompt() || undefined, { tag: false }),
         ],
         hooks: [
@@ -308,7 +373,7 @@ export class AgentChat {
     chat.harness = await Harness.open(
       options.storage,
       {
-        models: chat.models,
+        models: chat.create_harness_models(),
         registry,
         settings: () => ({
           stream: { cacheRetention: "short" },
@@ -318,6 +383,8 @@ export class AgentChat {
             backgroundTokens: 0,
             keepRecentTokens: AGENT_KEEP_RECENT_TOKENS,
           },
+          // 重开会话一律放弃未完成流式输出，进度文档仅在阶段边界与关闭时合并落盘，避免流式期间高频开关 .lg。
+          progress: { persistWithinMs: Number.POSITIVE_INFINITY },
           retry: RETRY_SETTINGS,
         }),
         identity: { attribution: null }, // 请求沿用宿主身份。
@@ -333,19 +400,21 @@ export class AgentChat {
       options.onChange();
     });
     try {
-      const inspection = await chat.harness.inspect(BACKGROUND_CONTEXT);
-      for (const submission of inspection.submissions)
-        if (submission.status === "queued")
-          await chat.harness.abortSubmission(submission.id, BACKGROUND_CONTEXT);
-      for (const task of inspection.tasks)
-        await chat.harness.abortTask(task.record.id, BACKGROUND_CONTEXT);
-      if (inspection.tasks.length > 0) {
-        chat.harness.resume();
-        await Promise.all(
-          inspection.tasks.map(({ record }) =>
-            chat.harness.waitForTask(record.id, BACKGROUND_CONTEXT),
-          ),
-        );
+      if (!options.isNew) {
+        const inspection = await chat.harness.inspect(BACKGROUND_CONTEXT);
+        for (const submission of inspection.submissions)
+          if (submission.status === "queued")
+            await chat.harness.abortSubmission(submission.id, BACKGROUND_CONTEXT);
+        for (const task of inspection.tasks)
+          await chat.harness.abortTask(task.record.id, BACKGROUND_CONTEXT);
+        if (inspection.tasks.length > 0) {
+          chat.harness.resume();
+          await Promise.all(
+            inspection.tasks.map(({ record }) =>
+              chat.harness.waitForTask(record.id, BACKGROUND_CONTEXT),
+            ),
+          );
+        }
       }
       const commitObservation = chat.harness.observeCommits({
         advance: (publication) => chat.observe_commit(publication),
@@ -354,7 +423,7 @@ export class AgentChat {
         },
       });
       chat.unsubscribe = () => commitObservation.detach();
-      const restored = await chat.restore_records();
+      const restored = options.isNew ? undefined : await chat.restore_records();
       if (restored !== undefined) {
         chat.conversation = restored;
       } else {
@@ -389,12 +458,12 @@ export class AgentChat {
   }
 
   /** 服务取得租约后交付执行身份，恢复状态只由当前会话初始化和修改。 */
-  public begin_execution(lease: RuntimeLease, commandId?: string): AgentExecution {
+  public begin_execution(lease: RuntimeLease, command?: AgentInputCommandSpec): AgentExecution {
     const execution: AgentExecution = {
       lease,
       controller: new AbortController(),
       stop_reason: null,
-      ...(commandId === undefined ? {} : { commandId }),
+      ...(command === undefined ? {} : { command }),
       roundId: null,
       phase: "preparing",
       acceptance: null,
@@ -439,6 +508,7 @@ export class AgentChat {
     if (active === null) return undefined;
     const conversation = await this.harness.conversation(active, BACKGROUND_CONTEXT);
     if (conversation === undefined) throw new AppError("file.invalid_structure");
+    const legacyUsageConversations: ConversationId[] = []; // 仅版本不同于当前契约的文档才回退到 SDK 迁移读取
     await this.read_batch(async () => {
       const candidates = new Map<ConversationId, ConversationRecord>();
       await restore(
@@ -492,9 +562,23 @@ export class AgentChat {
           ),
         (record) => this.view.records.set(record.id, record),
       );
+      for (const { id } of this.view.conversations.values()) {
+        const doc = await storage.findDocument(
+          { scope: { kind: "conversation", conversationId: id }, kind: UsageDoc.definition.kind },
+          "current",
+          BACKGROUND_CONTEXT,
+        );
+        if (doc === undefined) continue;
+        // 恢复期尚无并发写入，同一读批次内直接物化当前版本文档，省去逐分支重复开关库。
+        const stored = await storage.document(doc.id, "current", BACKGROUND_CONTEXT);
+        if (stored === undefined) continue;
+        if (stored.version === UsageDoc.definition.version)
+          this.view.pendingUsages.set(id, stored.value as UsageState);
+        else legacyUsageConversations.push(id);
+      }
     });
-    // 先释放数据库队列，再进入 SDK 会话队列读取各分支用量。
-    for (const { id } of this.view.conversations.values()) {
+    // 仅旧版本文档在释放数据库队列后经 SDK 迁移读取，保持队列锁序。
+    for (const id of legacyUsageConversations) {
       const usage = await this.harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT);
       if (usage !== undefined) this.view.pendingUsages.set(id, usage);
     }
@@ -503,10 +587,9 @@ export class AgentChat {
 
   /** 结算上次遗留的产品状态，并同步历史投影。 */
   private async recover(): Promise<void> {
-    const { rounds, commands, queue } = this.state;
+    const { rounds, queue } = this.state;
     const needs_recovery =
       Object.values(rounds).some((round) => round.status === "running") ||
-      Object.values(commands).some((command) => command.status === "pending") ||
       new AgentInputQueue(queue).needs_recovery;
     if (needs_recovery) {
       await this.harness.commit(async (tx) => {
@@ -517,8 +600,6 @@ export class AgentChat {
           round.endedAt = Date.now();
         }
         new AgentInputQueue(state.queue).recover();
-        for (const command of Object.values(state.commands))
-          if (command.status === "pending") command.status = "cancelled";
       }, BACKGROUND_CONTEXT);
     }
     this.schedule_refresh();
@@ -543,62 +624,96 @@ export class AgentChat {
     }, BACKGROUND_CONTEXT);
     await this.flush();
   }
-  /** 仅撤销准备中的命令，保留已提交而回包失败的受理结果。 */
-  public async cancel_pending_command(commandId: string): Promise<void> {
-    if (this.state.commands[commandId]?.status !== "pending") return;
-    await this.change((state) => {
-      const command = state.commands[commandId]!;
-      if (command.status === "pending") command.status = "cancelled";
-    });
-  }
   /** 队列规则直接操作事务草稿，失败时由 `Harness` 原子回滚。 */
   public async change_queue<T>(
     change: (queue: AgentInputQueue) => T,
-    commandId?: string,
+    command?: AgentInputCommandSpec,
   ): Promise<T> {
     this.assert_usable();
     const result = await this.harness.commit(async (tx) => {
       const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
       const value = change(new AgentInputQueue(state.queue));
-      if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
+      if (command !== undefined) record_accepted_command(state, command);
       return value;
     }, BACKGROUND_CONTEXT);
     await this.flush();
     return result;
   }
-  /** 后续请求采用新模型，当前历史和累计用量继续属于同一会话。 */
+
+  /** 判断目标分支的 SDK 模型配置是否已与当前请求一致，避免重复写库。 */
+  private is_agent_configured(conversationId: ConversationId, agent: AgentModelSelection): boolean {
+    const current = this.configured_agent;
+    return (
+      current !== null &&
+      current.conversationId === conversationId &&
+      current.provider === agent.model.provider &&
+      current.modelId === agent.model.id &&
+      current.thinkingLevel === agent.thinkingLevel
+    );
+  }
+
+  /** 记录分支已提交的 SDK 模型配置。 */
+  private record_configured_agent(
+    conversationId: ConversationId,
+    agent: AgentModelSelection,
+  ): void {
+    this.model = agent.model;
+    this.configured_agent = {
+      conversationId,
+      provider: agent.model.provider,
+      modelId: agent.model.id,
+      thinkingLevel: agent.thinkingLevel,
+    };
+  }
+
+  /** 后续请求采用新模型，配置未变时直接复用当前分支快照。 */
   public async configure(model: Model<Api>, thinkingLevel: ModelThinkingLevel): Promise<void> {
     this.assert_usable();
+    const agent: AgentModelSelection = { model, thinkingLevel };
+    if (this.is_agent_configured(this.conversation.id, agent)) {
+      this.model = model;
+      return;
+    }
     await this.conversation.configure(
       { model: { provider: model.provider, modelId: model.id }, thinkingLevel },
       BACKGROUND_CONTEXT,
     );
-    this.model = model;
-    this.contextRevision++;
-    this.contextDirty = true;
-    this.schedule_refresh();
+    this.record_configured_agent(this.conversation.id, agent);
     await this.flush();
   }
-  /** 同一提交记录 SDK 受理与产品事实；事务外才取得可等待的句柄。 */
+
+  /** 同一提交记录 SDK 受理、按需模型配置与产品事实；事务外才取得可等待的句柄。 */
   private async commit_input(
     conversation: Conversation,
     execution: AgentExecution,
     admit: (tx: Tx, state: AgentChatData) => Promise<SubmissionId>,
     change?: (state: AgentChatData) => void,
+    agent?: AgentModelSelection,
   ): Promise<Submission> {
-    const { commandId } = execution;
+    const { command } = execution;
     const context = withAbortSignal(execution.controller.signal, BACKGROUND_CONTEXT);
     const id = await this.harness.commit(async (tx) => {
       execution.controller.signal.throwIfAborted();
       const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
       // SDK 受理先读取回执与历史边界，必须在事务首次表写入之前调用。
       const id = await admit(tx, state);
+      if (agent !== undefined && !this.is_agent_configured(conversation.id, agent)) {
+        await configure_agent(tx, conversation.id, {
+          model: { provider: agent.model.provider, modelId: agent.model.id },
+          thinkingLevel: agent.thinkingLevel,
+        });
+      }
       change?.(state);
-      if (commandId !== undefined) accept_input_command(state, commandId, conversation.id);
+      if (command !== undefined) {
+        record_accepted_command(state, command);
+        // 助手修订直接提交历史，只有用户修订经过 SDK 输入受理。
+        if (command.kind === "revise") switch_branch(state, conversation.id);
+      }
       return id;
     }, context);
     this.conversation = conversation;
-    delete execution.commandId;
+    if (agent !== undefined) this.record_configured_agent(conversation.id, agent);
+    delete execution.command;
     const submission = await this.harness.submission(id, BACKGROUND_CONTEXT);
     if (submission === undefined) throw new Error("Missing committed submission");
     return submission;
@@ -610,7 +725,7 @@ export class AgentChat {
     prepared: PreparedAgentMessage,
     execution: AgentExecution,
     delivery: "round" | "hidden",
-    { queuedId = null, conversation = this.conversation, change }: AgentSubmitOptions = {},
+    { queuedId = null, conversation = this.conversation, agent, change }: AgentSubmitOptions = {},
   ): Promise<Submission> {
     this.assert_usable();
     const requestId = uuidv7();
@@ -643,6 +758,7 @@ export class AgentChat {
         return id;
       },
       change,
+      agent,
     );
     if (delivery === "round")
       this.log.begin_run(
@@ -666,6 +782,7 @@ export class AgentChat {
   public async continue_round(
     execution: AgentExecution,
     change: (state: AgentChatData) => void,
+    agent?: AgentModelSelection,
   ): Promise<Submission> {
     const conversation = this.conversation;
     const view = await conversation.context(BACKGROUND_CONTEXT);
@@ -673,12 +790,13 @@ export class AgentChat {
     if (last?.role !== "user" && last?.role !== "toolResult") {
       const text = this.options.continueText();
       return this.submit({ text }, { text, images: [] }, execution, "hidden", {
+        agent,
         change,
       });
     }
     const round_id = execution.roundId;
     const model_id = this.model?.id ?? null;
-    return this.commit_input(
+    const submission = await this.commit_input(
       conversation,
       execution,
       (tx) => conversation.admit(tx, { type: "continue" }),
@@ -690,7 +808,10 @@ export class AgentChat {
         }
         change(state);
       },
+      agent,
     );
+    await this.flush();
+    return submission;
   }
 
   /** 迟到 Hook 只携带原任务身份，恢复事件不能跨执行或在取消后生效。 */
@@ -861,7 +982,7 @@ export class AgentChat {
     await this.flush();
   }
   /** 下一轮的起点界定完整前缀，工具结果与隐藏恢复输入一起继承。 */
-  public async fork_round(roundId: string, commandId?: string): Promise<void> {
+  public async fork_round(roundId: string, command?: AgentInputCommandSpec): Promise<void> {
     const entries = this.entries;
     const index = entries.findIndex(
       (entry) =>
@@ -899,11 +1020,12 @@ export class AgentChat {
         init: async (tx, id) => {
           const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
           switch_branch(state, id);
-          if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
+          if (command !== undefined) record_accepted_command(state, command);
         },
       },
       BACKGROUND_CONTEXT,
     );
+    this.configured_agent = null; // 分叉沿用历史检查点的配置，后续请求按需重新核对。
     this.schedule_refresh();
     await this.flush();
   }
@@ -916,8 +1038,7 @@ export class AgentChat {
   ): Promise<Conversation> {
     if (entry.kind !== "user_message" || entry.delivery !== "round")
       throw new AppError("request.validation_failed");
-    this.model = model;
-    return this.conversation.fork(
+    const conversation = await this.conversation.fork(
       this.state.rounds[entry.id]!.checkpoint,
       {
         ownership: { kind: "ownerless" },
@@ -925,13 +1046,15 @@ export class AgentChat {
       },
       BACKGROUND_CONTEXT,
     );
+    this.record_configured_agent(conversation.id, { model, thinkingLevel });
+    return conversation;
   }
 
   /** 预检后的修订通过分叉替换活动历史，产品队列和 `doing` 跨分叉保留。 */
   public async revise_assistant(
     entry: AgentEntry,
     text: string,
-    commandId?: string,
+    command?: AgentInputCommandSpec,
   ): Promise<void> {
     const records = this.view.branch_records();
     // 人工修订定位不可变 SDK 正文，保留原始供应商元数据。
@@ -950,7 +1073,7 @@ export class AgentChat {
         init: async (tx, id) => {
           const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
           state.activeConversationId = id;
-          if (commandId !== undefined) state.commands[commandId]!.status = "accepted";
+          if (command !== undefined) record_accepted_command(state, command);
           await tx.appendEntry(AssistantEntry, id, {
             model: [
               {
@@ -977,6 +1100,7 @@ export class AgentChat {
       },
       BACKGROUND_CONTEXT,
     );
+    this.configured_agent = null; // 分叉沿用历史检查点的配置，后续请求按需重新核对。
     this.schedule_refresh();
     await this.flush();
   }
@@ -1074,7 +1198,6 @@ export class AgentChat {
         (change) => change.type === "entry" || change.type === "conversation",
       )
     ) {
-      this.contextRevision++;
       this.contextDirty = true;
     }
     this.schedule_refresh();
@@ -1105,7 +1228,7 @@ export class AgentChat {
     if (this.state.activeConversationId === id) this.view.update_live(observation.value);
   }
 
-  /** 合并提交后的工作，仅历史或模型配置变化触发上下文查询。 */
+  /** 合并提交后的视图刷新，复用历史未变化时的上下文用量。 */
   private schedule_refresh(): void {
     this.dirty = true;
     if (
@@ -1130,20 +1253,11 @@ export class AgentChat {
                 ))!;
           if (this.liveObservation?.id !== conversation.id)
             await this.observe_live(conversation.id);
+          this.view.refresh(conversation.id, this.state, this.execution?.controller.signal.aborted);
           if (this.contextDirty) {
-            const revision = this.contextRevision;
-            const view = await conversation.context(BACKGROUND_CONTEXT);
-            if (
-              revision !== this.contextRevision ||
-              conversation.id !== this.state.activeConversationId
-            ) {
-              this.dirty = true;
-              continue;
-            }
-            this.context = read_agent_chat_context(view, this.model);
+            this.context = read_agent_chat_context(this.view.branch_records());
             this.contextDirty = false;
           }
-          this.view.refresh(conversation.id, this.state, this.execution?.controller.signal.aborted);
           for (const [id, reason] of this.pendingCompactionLogs)
             this.finish_compaction_log(this.view.compactions.get(id)!, reason);
           this.options.onChange();
@@ -1188,6 +1302,7 @@ export class AgentChat {
     this.options.onClosing?.(this);
   }
 
+  /** 投影异常时立即封闭实例并异步收尾，避免在 SDK 同步提交回调内重入关闭。 */
   private fail_projection(error: unknown): void {
     this.refreshFailure ??= error;
     this.failure ??= error;

@@ -23,8 +23,7 @@ import { read_json_string, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
 import type { AgentApprovalMode } from "../../domain/setting";
 import type { AppLanguage } from "../../domain/app-language";
-import { default_native_fs } from "../../native/native-fs";
-import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
+import type { AgentChatChange, AgentChatEvent, AgentChatModelBinding } from "../../shared/agent";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
 import { uploaded_file } from "../../test/agent-upload-fixture";
@@ -38,11 +37,10 @@ import { AgentChatStorage } from "../database/agent-chat-storage";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { LogWriter } from "../log/log-manager";
-import { resolve_model_for_usage } from "../model/model-config-resolver";
+import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/model-config-resolver";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
 import { AgentToolError } from "./tool-definition";
-import { AgentWorkspaceDirectories } from "./workspace/directories";
 import type { AgentWorkspacePort } from "./workspace/service";
 
 const builtin_catalog = create_pi_model_catalog_fixture();
@@ -58,7 +56,7 @@ const next_model_catalog = create_pi_model_catalog_fixture([
 ]);
 
 const skill_test_fixture = vi.hoisted(() => {
-  const app_root = "E:/linguagacha-agent-service-test";
+  const app_root = "/virtual/linguagacha-agent-service-test";
   const skill_root = `${app_root}/builtin-skills`;
   const mk = (name: string, zh: string, en: string, extra = {}) => ({
     name,
@@ -80,6 +78,7 @@ const skill_test_fixture = vi.hoisted(() => {
   ];
   const snapshots = skills
     .slice(0, 2)
+    .toSorted((left, right) => left.name.localeCompare(right.name))
     .map(({ name, displayDescriptions }) => ({ name, displayDescriptions }));
   return { app_root, skill_root, skills, snapshots, loader: vi.fn(() => skills) };
 });
@@ -149,7 +148,14 @@ const { initial_state, fake_state } = vi.hoisted(() => {
 
 vi.mock("./agent-skills", async (orig) => ({
   ...(await orig<typeof import("./agent-skills")>()),
-  load_agent_skills: skill_test_fixture.loader,
+  scan_agent_skill_source: (source: "builtin" | "user") =>
+    source === "user"
+      ? skill_test_fixture.loader().map((definition) => ({
+          source: "user" as const,
+          definition,
+          userManageable: true,
+        }))
+      : [],
 }));
 vi.mock("./agent-system-prompt", async (orig) => ({
   ...(await orig<typeof import("./agent-system-prompt")>()),
@@ -207,13 +213,21 @@ function create_fake_stream(
   return faux.streamSimple(model, context, options);
 }
 
-function register_fake_model(runtime: MutableModels, config: JsonRecord, api = "faux") {
-  const sel = config["model_selection"];
-  const selected =
-    typeof sel === "object" && sel !== null && !Array.isArray(sel)
-      ? Reflect.get(sel, "agent")
-      : undefined;
+function register_fake_model(
+  runtime: MutableModels,
+  config: JsonRecord,
+  api = "faux",
+  binding: AgentChatModelBinding | null = null,
+) {
+  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers);
+  const base = bound ?? resolve_model_for_usage(config, "agent", providers);
+  const selected = base?.id ?? "active";
   const model_id = selected === "next" ? "next-model" : "test-model";
+  const effective_level = bound !== null ? binding!.thinkingLevel : (base?.thinking.level ?? "OFF");
+  const model_config =
+    base === null
+      ? normalize_model_config(null, read_json_string(selected))
+      : { ...base, thinking: { level: effective_level } };
   const model = {
     id: model_id,
     name: model_id,
@@ -255,10 +269,21 @@ function register_fake_model(runtime: MutableModels, config: JsonRecord, api = "
   return {
     model,
     thinkingLevel: "off" as const,
-    model_config:
-      resolve_model_for_usage(config, "agent", providers) ??
-      normalize_model_config(null, read_json_string(selected)),
+    model_config,
   };
+}
+
+function fake_model_registrar(api = "faux") {
+  return (
+    runtime: MutableModels,
+    config: JsonRecord,
+    _identity: unknown,
+    _catalog: unknown,
+    _providers: unknown,
+    _auth: unknown,
+    _acp: unknown,
+    binding: AgentChatModelBinding | null = null,
+  ) => register_fake_model(runtime, config, api, binding);
 }
 
 function create_fake_response(context: TranscriptContext): FauxResponseStep {
@@ -439,9 +464,7 @@ describe("AgentService", () => {
 
   beforeEach(() => {
     Object.assign(fake_state, initial_state());
-    agent_model_registrar
-      .mockReset()
-      .mockImplementation((m: MutableModels, c: JsonRecord) => register_fake_model(m, c));
+    agent_model_registrar.mockReset().mockImplementation(fake_model_registrar());
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
   });
@@ -508,8 +531,8 @@ describe("AgentService", () => {
     });
     const req = { chatId: service.get_snapshot().chatId, commandId: "send-1", text: "一次输入" };
     const orig_send = service.send_message.bind(service);
-    vi.spyOn(service, "send_message").mockImplementationOnce(async (body) => {
-      await orig_send(body);
+    vi.spyOn(service, "send_message").mockImplementationOnce(async (...args) => {
+      await orig_send(...args);
       throw new Error("reply lost");
     });
     const first = service.input_command("send", req);
@@ -555,27 +578,23 @@ describe("AgentService", () => {
     }
   });
 
-  it("受理存储故障结算为 cancelled，后台存储故障等待工具退出后释放租约并允许重开", async () => {
+  it("受理存储故障不留脏状态并允许原地重试，后台存储故障等待工具退出后释放租约并允许重开", async () => {
     const { service, runtime_gate } = await create_service();
     const req = { chatId: service.get_snapshot().chatId, commandId: "fault", text: "输入" };
     await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
-    const commit = SqliteStorage.prototype.commit;
-    let writes = 0;
-    const spy = vi.spyOn(SqliteStorage.prototype, "commit").mockImplementation(function (
-      this: SqliteStorage,
-      ...args
-    ) {
-      if (++writes === 2) return Promise.reject(new Error("admission failed"));
-      return commit.apply(this, args);
-    });
+    const spy = vi
+      .spyOn(SqliteStorage.prototype, "commit")
+      .mockRejectedValueOnce(new Error("admission failed"));
     await expect(service.input_command("send", req)).rejects.toThrow();
     spy.mockRestore();
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(await service.input_command_status(req)).toMatchObject({ status: "cancelled" });
-    await expect(service.input_command("send", req)).resolves.toMatchObject({
-      status: "cancelled",
-    });
+    expect(await service.input_command_status(req)).toMatchObject({ status: "unknown" });
     expect(fake_state.prompts).toEqual([]);
+    const retried = await service.input_command("send", req);
+    expect(retried).toMatchObject({ status: "accepted" });
+    expect(retried.events?.at(-1)?.revision).toBe(retried.revision);
+    await wait_for_idle(service);
+    expect(fake_state.prompts).toEqual(["输入"]);
 
     // 后台存储故障等待真实工具退出后再释放租约，随后可正常重开。
     fake_state.mode = "tool_only";
@@ -592,15 +611,17 @@ describe("AgentService", () => {
     fake_state.release_tool_execution?.();
     await wait_for_idle(service);
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(service.get_snapshot().entries[0]).toMatchObject({ text: "执行工具", status: "error" });
+    expect(
+      service.get_snapshot().entries.findLast((entry) => entry.kind === "user_message"),
+    ).toMatchObject({ text: "执行工具", status: "error" });
     fake_state.mode = "success";
     await service.send_message({ text: "重开" });
     await wait_for_idle(service);
-    expect(fake_state.prompts).toEqual(["执行工具", "重开"]);
+    expect(fake_state.prompts).toEqual(["输入", "执行工具", "重开"]);
   });
 
   it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
-    const { service, publish, set_personality } = await create_service();
+    const { service, publish, set_personality, set_search_model } = await create_service();
     const snap = service.get_snapshot();
     snap.skills[0]!.displayDescriptions["en-US"] = "污染";
     expect(service.get_snapshot().skills).toEqual(skill_test_fixture.snapshots);
@@ -609,12 +630,14 @@ describe("AgentService", () => {
     const ack = await service.send_message({ text: rich });
     const revs = publish.mock.calls.map(([, e]) => e["revision"]);
     expect(revs).toEqual(revs.map((_, i) => Number(revs[0]) + i));
-    expect(ack).toEqual({ revision: revs.at(-1) });
+    expect(ack).toMatchObject({ revision: revs.at(-1) });
+    expect(ack.events?.map((event) => event.revision)).toEqual(revs);
     await wait_for_idle(service);
 
     const sys = fake_state.system_prompts.at(-1)!;
     expect(sys).toContain(agent_resource_fixture.system_prompt);
     expect(sys).toContain("<workspace_contract>");
+    expect(sys).not.toContain("@lg/search"); // 默认未设置搜索模型时不暴露搜索接口
     expect(sys).toContain("<name>glossary-audit</name>");
     expect(sys).not.toContain("<name>corpus-search</name>");
     expect(sys).not.toContain("<location>");
@@ -638,6 +661,12 @@ describe("AgentService", () => {
         `system-prompt-fixture\n\n${body}\n\nfixed-after-personality-fixture`,
       );
     }
+
+    // 会话中途配置有效搜索模型后，下一轮动态提示段热切换为可用态。
+    set_search_model("exa", "exa-key");
+    await service.send_message({ text: "启用搜索" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).toContain("@lg/search");
   });
 
   it("回复语言在会话创建时固定，中途切换设置不改变已有会话，新会话才生效", async () => {
@@ -888,10 +917,7 @@ describe("AgentService", () => {
     });
     await service.revise_round({ entryId: latest.id, message: { text: "人工修订" } });
     expect(service.get_snapshot().entries.at(-1)).toMatchObject({ parts: [{ text: "人工修订" }] });
-    agent_model_registrar.mockReset();
-    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
-      register_fake_model(models, config),
-    );
+    agent_model_registrar.mockReset().mockImplementation(fake_model_registrar());
 
     // 修改中间 user 保留前缀并丢弃后续轮次。
     await service.send_message({ text: "第二轮" });
@@ -1001,7 +1027,7 @@ describe("AgentService", () => {
       { resolveProxy: async () => "DIRECT" },
     );
     const close_session = vi.spyOn(acp.streams, "close_session");
-    const { service, select_agent_model } = await create_service({ acp });
+    const { service } = await create_service({ acp });
 
     agent_model_registrar.mockImplementationOnce(() => {
       throw new AppError("model.auth_required");
@@ -1009,13 +1035,11 @@ describe("AgentService", () => {
     await expect(service.send_message({ text: "首轮失败" })).rejects.toThrow();
     expect(service.get_snapshot().entries).toEqual([]);
 
-    agent_model_registrar.mockImplementationOnce((m: MutableModels, c: JsonRecord) =>
-      register_fake_model(m, c, "antigravity-acp"),
-    );
+    agent_model_registrar.mockImplementationOnce(fake_model_registrar("antigravity-acp"));
     await service.send_message({ text: "ACP轮" });
     await wait_for_idle(service);
+    await service.select_model({ entry_id: "next" });
     const before = service.get_snapshot();
-    select_agent_model("next");
     agent_model_registrar.mockImplementationOnce(() => {
       throw new AppError("model.auth_required");
     });
@@ -1024,7 +1048,7 @@ describe("AgentService", () => {
 
     await service.send_message({ text: "离开ACP" });
     await wait_for_idle(service);
-    expect(close_session).toHaveBeenCalledExactlyOnceWith(before.chatId);
+    expect(close_session).toHaveBeenCalledWith(before.chatId);
 
     // 瞬时容量不足自动重试成功且无诊断，重试等待期间 stop 取消后续请求。
     await service.dispose();
@@ -1191,7 +1215,9 @@ describe("AgentService", () => {
     await Promise.all([service.input_command("send", dup), service.input_command("send", dup)]);
     await service.send_message({ text: "三" });
     await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
+    // 全局切换模型不影响已产生对话的工程；仅本工程显式切换在下一轮生效。
     select_agent_model("next");
+    await service.select_model({ entry_id: "next" });
     fake_state.mode = "success";
     fake_state.release_pending?.();
     await wait_for_idle(service);
@@ -1432,6 +1458,43 @@ describe("AgentService", () => {
     }
   });
 
+  it("空对话跟随全局模型，产生对话后独立绑定模型与思考等级，重置后恢复跟随", async () => {
+    const { service, select_agent_model } = await create_service({
+      catalog: next_model_catalog,
+    });
+    expect(service.get_snapshot().model).toBeNull();
+    // 空对话尚无对话记录，拒绝走会话级切模入口。
+    await expect(service.select_model({ entry_id: "next" })).rejects.toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
+    );
+
+    // 首轮发送后固化当时模型与思考等级；外部全局切模不影响后续轮次。
+    await service.send_message({ text: "第一轮" });
+    await wait_for_idle(service);
+    expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
+
+    select_agent_model("next");
+    await service.send_message({ text: "第二轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids).toEqual(["test-model", "test-model"]);
+
+    // 仅本工程显式切模才更新会话绑定（含独立思考等级），且不改写全局默认。
+    await service.select_model({ entry_id: "next", thinking_level: "OFF" });
+    expect(service.get_snapshot().model).toEqual({ id: "next", thinkingLevel: "OFF" });
+    await service.send_message({ text: "第三轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids).toEqual(["test-model", "test-model", "next-model"]);
+
+    // 重置对话清空绑定，恢复跟随全局默认。
+    await service.reset();
+    expect(service.get_snapshot().model).toBeNull();
+    select_agent_model("active");
+    await service.send_message({ text: "重置后首轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids.at(-1)).toBe("test-model");
+    expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
+  });
+
   async function create_service({
     acp,
     batch_translation,
@@ -1463,6 +1526,8 @@ describe("AgentService", () => {
     let app_language: AppLanguage = initial_app_language;
     let personality: string | null = null;
     let approval_mode: AgentApprovalMode = "manual";
+    let search_selection: string | null = null;
+    let search_models: Array<{ id: string; api_key: string }> = [];
     const settings = {
       read_setting: () => ({
         app_language,
@@ -1471,8 +1536,10 @@ describe("AgentService", () => {
         model_selection: {
           agent: agent_model_id,
           agent_batch_translation: batch_model_id,
+          agent_search: search_selection,
           agent_media: media_model_id,
         },
+        search_models,
         providers: [
           {
             id: "prov-media",
@@ -1608,11 +1675,12 @@ describe("AgentService", () => {
     const service = await AgentService.open({
       projectId: "test-project",
       projectPath: "test.lg",
-      directories: new AgentWorkspaceDirectories(
-        `${skill_test_fixture.app_root}/workspaces`,
-        default_native_fs,
-        () => {},
-      ),
+      directories: {
+        create: async (preferred_id) => preferred_id ?? "chat",
+        claim: async (id) => id,
+        remove: async () => undefined,
+        schedule_prune: () => undefined,
+      },
       protectedChatIds: new Set(),
       workspace,
       batchRequests: batch_requests ?? {
@@ -1672,6 +1740,10 @@ describe("AgentService", () => {
       },
       set_approval_mode: (value: AgentApprovalMode) => {
         approval_mode = value;
+      },
+      set_search_model: (id: string | null, api_key = "") => {
+        search_selection = id;
+        search_models = id === null ? [] : [{ id, api_key }];
       },
     };
   }

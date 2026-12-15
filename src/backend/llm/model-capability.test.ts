@@ -3,11 +3,7 @@ import { describe, expect, it } from "vitest";
 import { normalize_model_config, type ModelConfig, type ModelProtocol } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { providers } from "../../test/model-provider-fixture";
-import {
-  adjust_model_thinking_level,
-  resolve_model_capability,
-  resolve_pi_thinking_level,
-} from "./model-capability";
+import { resolve_model_capability, resolve_pi_thinking_level } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 
 function create_model(
@@ -65,12 +61,12 @@ describe("统一模型能力", () => {
       resolve_model_capability(vertex_model, create_pi_model_index([developer]), providers),
     ).toMatchObject({ reasoning: false, context_window: 128_000 });
 
-    // 2. 本供应商精确项优先、跨供应商原厂优先，容量跨全量取最大，compat 仅取本供应商同协议
+    // 2. 本供应商精确项优先、跨供应商原厂优先，上下文与输出上限分别取自不同供应商，compat 仅取本供应商同协议
     const first_party = create_entry("Fixture", {
       provider: "openai",
       api: "openai-completions",
       contextWindow: 272_000,
-      maxTokens: 64_000,
+      maxTokens: 128_000,
       thinkingLevelMap: { low: null, max: "max" },
       compat: { thinkingFormat: "deepseek" },
     });
@@ -78,7 +74,7 @@ describe("统一模型能力", () => {
       provider: "openrouter",
       api: "openai-completions",
       contextWindow: 1_050_000,
-      maxTokens: 128_000,
+      maxTokens: 64_000,
       thinkingLevelMap: {
         off: null,
         low: "low",
@@ -168,7 +164,7 @@ describe("统一模型能力", () => {
     ).toEqual(["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH"]);
   });
 
-  it("手动容量保留压缩预留，ACP 托管窗口忽略手动值，思考等级失效按规则降级", () => {
+  it("手动容量保留压缩预留，ACP 托管窗口忽略手动值", () => {
     const manual = resolve_model_capability(
       create_model("openai-completions", "deepseek-flash", {
         context_window: 100_000,
@@ -206,18 +202,9 @@ describe("统一模型能力", () => {
         agent_limits: { context_window, max_output_tokens },
       });
     }
-
-    expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT", "LOW", "MEDIUM", "HIGH"])).toBe(
-      "MEDIUM",
-    );
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MEDIUM"])).toBe("MEDIUM");
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MAX"])).toBe("LOW");
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT"])).toBe("DEFAULT");
-    expect(adjust_model_thinking_level("MAX", ["OFF", "LOW", "HIGH"])).toBe("HIGH");
-    expect(adjust_model_thinking_level("LOW", ["HIGH", "MAX"])).toBe("HIGH");
   });
 
-  it("专用翻译模型禁用思考档位，Index-Translate 仅官方域名附带专用 UA", () => {
+  it("专用翻译模型不继承同名云端模型的容量和思考档位", () => {
     const index = create_pi_model_index([
       create_entry("fixture-model", { contextWindow: 128_000 }),
     ]);
@@ -226,35 +213,12 @@ describe("统一模型能力", () => {
       index,
       providers,
     );
-    expect(sakura).toMatchObject({ reasoning: false, available_thinking_levels: ["DEFAULT"] });
+    expect(sakura).toMatchObject({
+      context_window: null,
+      reasoning: false,
+      available_thinking_levels: ["DEFAULT"],
+    });
     expect(resolve_pi_thinking_level("HIGH", sakura.available_thinking_levels)).toBe("off");
-
-    const local_idx = resolve_model_capability(
-      {
-        ...create_model("openai-completions", "fixture-model"),
-        provider: "index-translate",
-        api_url: "http://127.0.0.1:8000/v1",
-      },
-      index,
-      providers,
-    );
-    expect(local_idx.request).toEqual({
-      default_body: { chat_template_kwargs: { enable_thinking: false } },
-    });
-
-    const official_idx = resolve_model_capability(
-      {
-        ...create_model("openai-completions", "fixture-model"),
-        provider: "index-translate",
-        api_url: "https://index-translate.bilibili.com/v1",
-      },
-      index,
-      providers,
-    );
-    expect(official_idx.request).toEqual({
-      user_agent: "Index-Translate-Client/1.0",
-      default_body: { chat_template_kwargs: { enable_thinking: false } },
-    });
   });
 
   it("按供应商、协议和型号叠加本地规则且不依赖接口地址", () => {
@@ -266,7 +230,7 @@ describe("统一模型能力", () => {
           reasoning: true,
           context_window: 120_000,
           thinking_level_map: { low: "low", high: "high" },
-          request: { responses_audio_format: "audio_url" },
+          request: { responses_audio_format: "data_uri" },
         },
         {
           match: { protocol: "openai-responses", model: "alias.*-flash" },
@@ -288,7 +252,10 @@ describe("统一模型能力", () => {
       context_window: 160_000,
       max_tokens: 12_000,
       available_thinking_levels: ["DEFAULT", "OFF", "MEDIUM", "HIGH"],
-      request: { responses_audio_format: "audio_url", supports_reasoning_summary: false },
+      request: {
+        responses_audio_format: "data_uri",
+        supports_reasoning_summary: false,
+      },
     });
     expect(res.compat).toBeUndefined();
     expect(

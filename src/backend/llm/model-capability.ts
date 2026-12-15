@@ -22,6 +22,8 @@ import {
   type ModelAgentConfig,
   type ModelAgentLimits,
 } from "../../domain/model-agent";
+import type { JsonValue } from "../../domain/json";
+import type { ModelRequestSnapshot } from "./llm-request";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { PiCatalogModel, PiModelIndex } from "./pi-model-index";
 import { is_first_party_pi_provider } from "./pi-providers";
@@ -90,22 +92,39 @@ type ModelCapabilityInput = Pick<
   "provider" | "protocol" | "api_url" | "model_id" | "agent"
 >;
 
-/** 设置、OneShot 和 Agent 共用同一次目录匹配得到的容量与请求能力。 */
+/** 按配置查询能力，设置页允许端点尚未填写完整。 */
 export function resolve_model_capability(
   model: ModelCapabilityInput,
   catalog: PiModelIndex,
   providers: Pick<ModelProviderCatalogReader, "resolve" | "overrides">,
   acp?: AcpCapabilityReader,
 ): ResolvedModelCapability {
-  const is_acp = model.protocol === "antigravity-acp";
-  const cached = is_acp ? acp?.get_cached_model_capability(model.model_id) : undefined;
-  const rule = providers.resolve(model.provider);
-  const endpoint = resolve_model_endpoint(model.api_url, model.protocol, model.model_id, rule.auth);
-  const model_id = endpoint.model_id;
-  const provider_id_pi = rule.provider_id_pi;
+  const { provider, protocol, api_url, model_id, agent } = model;
+  const { auth, provider_id_pi } = providers.resolve(provider);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, auth);
+  return resolve_connection_capability(
+    { provider, protocol, provider_id_pi, endpoint },
+    agent,
+    catalog,
+    providers.overrides,
+    acp,
+  );
+}
+
+/** 能力匹配只需要供应商、协议和端点，不读取认证信息。 */
+export function resolve_connection_capability(
+  model: Pick<ModelRequestSnapshot, "provider" | "protocol" | "provider_id_pi" | "endpoint">,
+  agent_config: JsonValue | undefined,
+  catalog: PiModelIndex,
+  overrides: readonly ModelCapabilityOverrideRule[],
+  acp?: AcpCapabilityReader,
+): ResolvedModelCapability {
+  const { protocol, endpoint, provider_id_pi } = model;
+  const model_id = endpoint.model_id; // Vertex 按短名匹配，ACP 保留配置中的模型 ID。
+  const is_acp = protocol === "antigravity-acp";
+  const cached = is_acp ? acp?.get_cached_model_capability(model_id) : undefined;
   const matches =
     is_acp || is_dedicated_translation_model(model) ? [] : catalog.match_models(model_id); // 专用翻译模型不继承同名云端规格。
-  const protocol = model.protocol;
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
   const own_entry = provider_id_pi
     ? matches.find((item) => item.provider === provider_id_pi && item.id === model_id)
@@ -132,7 +151,7 @@ export function resolve_model_capability(
   const match_id = model_id.toLowerCase();
   const match_provider = model.provider.toLowerCase();
   const match_host = URL.parse(endpoint.base_url)?.hostname.toLowerCase() ?? "";
-  for (const override of providers.overrides) {
+  for (const override of overrides) {
     const { match } = override;
     if (
       (match.provider && match.provider.trim().toLowerCase() !== match_provider) ||
@@ -161,6 +180,7 @@ export function resolve_model_capability(
       };
     }
   }
+  // ACP 容量由应用托管，在 Pi Durable 对端静默压缩前为可写入 `.lg` 的摘要留出余量。
   const automatic_agent_limits = resolve_automatic_agent_limits(
     is_acp
       ? Math.min(context_window ?? ACP_MANAGED_CONTEXT_WINDOW, ACP_MANAGED_CONTEXT_WINDOW)
@@ -168,7 +188,7 @@ export function resolve_model_capability(
     max_tokens ?? (is_acp ? LARGE_AUTOMATIC_OUTPUT_LIMIT : null),
   );
   const agent = resolve_agent_limits(
-    is_acp ? DEFAULT_MODEL_AGENT_CONFIG : model.agent,
+    is_acp ? DEFAULT_MODEL_AGENT_CONFIG : agent_config,
     automatic_agent_limits,
   );
   return {
@@ -219,21 +239,6 @@ function match_wildcard(pattern: string, value: string): boolean {
     offset = found + part.length;
   }
   return offset <= value.length - suffix.length;
-}
-
-/** 配置归一化时修正失效等级；请求阶段不再隐式调整等级。 */
-export function adjust_model_thinking_level(
-  current_level: ModelThinkingLevel,
-  available_levels: readonly ModelThinkingLevel[],
-): ModelThinkingLevel {
-  if (available_levels.includes(current_level)) return current_level;
-  const requested_index = MODEL_THINKING_LEVELS.indexOf(current_level);
-  for (let index = requested_index - 1; index > 0; index -= 1) {
-    const candidate = MODEL_THINKING_LEVELS[index];
-    if (candidate !== undefined && candidate !== "OFF" && available_levels.includes(candidate))
-      return candidate;
-  }
-  return available_levels.find((level) => level !== "DEFAULT" && level !== "OFF") ?? "DEFAULT";
 }
 
 /** 只把可用且被产品暴露的等级投影为 Pi 值。 */
@@ -347,7 +352,7 @@ function resolve_automatic_agent_limits(
 
 /** 合并用户显式 Agent 容量与自动容量，并确保压缩预留始终可用。 */
 function resolve_agent_limits(
-  value: ModelAgentConfig,
+  value: JsonValue | undefined,
   automatic: ModelAgentLimits,
 ): { config: ModelAgentConfig; limits: ModelAgentLimits } {
   const parsed_config = normalize_model_agent_config(value).config;

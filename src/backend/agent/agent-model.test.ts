@@ -12,6 +12,7 @@ import {
   register_agent_model,
   resolve_agent_batch_model,
   resolve_agent_model,
+  resolve_agent_model_binding,
 } from "./agent-model";
 
 const catalog = create_pi_model_catalog_fixture([
@@ -31,9 +32,6 @@ const api_mocks = vi.hoisted(() => ({
 }));
 vi.mock("@earendil-works/pi-ai/api/openai-completions.lazy", () => ({
   openAICompletionsApi: () => ({ streamSimple: api_mocks.streamSimple }),
-}));
-vi.mock("@earendil-works/pi-ai/api/openai-responses.lazy", () => ({
-  openAIResponsesApi: () => ({ streamSimple: api_mocks.streamSimple }),
 }));
 
 const UA = "LinguaGacha/Test";
@@ -206,6 +204,7 @@ describe("Agent 模型注册与适配器", () => {
 
     const rt = createModels();
     let token = "t1";
+    const resolve = vi.fn(async () => ({ apiKey: token }));
     const res = register_agent_model(
       rt,
       build_config("openai-responses", {
@@ -217,7 +216,7 @@ describe("Agent 模型注册与适配器", () => {
       providers,
       {
         bind: () => "bound",
-        resolve: async () => ({ apiKey: token }),
+        resolve,
       },
     );
     const bodies: Record<string, unknown>[] = [];
@@ -286,6 +285,7 @@ describe("Agent 模型注册与适配器", () => {
       )
       .result();
     expect(headers.map((h) => h.get("authorization"))).toEqual(["Bearer t1", "Bearer t2"]);
+    expect(resolve).toHaveBeenCalledTimes(2);
     expect(bodies[1]?.["input"]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "function_call", namespace: "linguagacha" }),
@@ -412,6 +412,93 @@ describe("Agent 模型注册与适配器", () => {
     expect(fetch).toHaveBeenCalledOnce();
     const headers = new Request(...fetch.mock.calls[0]!).headers;
     expect(headers.get("x-opencode-session")).toBe("agent-session");
+  });
+  it("对话保留模型与等级，连接和容量取最新配置，条目删除后回退全局主控", () => {
+    const config = {
+      model_selection: { agent: "global-model" },
+      providers: [
+        {
+          id: "prov-1",
+          provider: "openai",
+          name: "OpenAI",
+          protocol: "openai-responses",
+          api_url: "https://updated.example.test",
+          api_key: "fresh-key",
+          models: [
+            {
+              id: "bound-model",
+              model_id: "fixture-model",
+              agent: { context_window: 192_000, max_output_tokens: 24_000 },
+              thinking: { level: "HIGH" },
+            },
+            {
+              id: "global-model",
+              model_id: "global-fixture",
+              thinking: { level: "OFF" },
+            },
+          ],
+        },
+      ],
+    };
+
+    const bound = register_agent_model(
+      createModels(),
+      config,
+      ID,
+      catalog,
+      providers,
+      undefined,
+      undefined,
+      { id: "bound-model", thinkingLevel: "LOW" },
+    );
+    expect(bound.model).toMatchObject({ contextWindow: 192_000, maxTokens: 24_000 });
+    expect(bound.model_config).toMatchObject({
+      id: "bound-model",
+      api_url: "https://updated.example.test",
+      api_key: "fresh-key",
+      thinking: { level: "LOW" },
+    });
+
+    // 绑定模型已删除时回退全局默认主控模型，未知模型按能力表校正思考等级。
+    const fallback = register_agent_model(
+      createModels(),
+      config,
+      ID,
+      catalog,
+      providers,
+      undefined,
+      undefined,
+      { id: "deleted-model", thinkingLevel: "HIGH" },
+    );
+    expect(fallback.model_config.id).toBe("global-model");
+    expect(fallback.model_config.thinking.level).toBe("DEFAULT");
+
+    // 绑定请求：点选当前已绑模型且省略等级时保留当前对话等级；换模型省略等级则取目标默认并按能力表裁剪。
+    const same = resolve_agent_model_binding(
+      { entry_id: "bound-model" },
+      config,
+      catalog.read(),
+      providers,
+      { id: "bound-model", thinkingLevel: "LOW" },
+    );
+    expect(same.binding).toEqual({ id: "bound-model", thinkingLevel: "LOW" });
+    const switched = resolve_agent_model_binding(
+      { entry_id: "global-model" },
+      config,
+      catalog.read(),
+      providers,
+      { id: "bound-model", thinkingLevel: "LOW" },
+    );
+    expect(switched.binding).toEqual({ id: "global-model", thinkingLevel: "DEFAULT" });
+    expect(() =>
+      resolve_agent_model_binding(
+        { entry_id: "global-model", thinking_level: "HIGH" },
+        config,
+        catalog.read(),
+        providers,
+        null,
+      ),
+    ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
   });
 });
 

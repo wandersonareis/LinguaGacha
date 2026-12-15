@@ -10,16 +10,25 @@ import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import {
+  adjust_model_thinking_level,
+  is_model_thinking_level,
   type ModelConfig,
   type ModelProtocol,
+  type ModelThinkingLevel,
   NO_KEY_REQUIRED,
   normalize_model_selection,
   type AgentModelUsage,
 } from "../../domain/model";
+import type { AgentChatModelBinding } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
-import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
+import {
+  build_model_request_snapshot,
+  read_request_connection,
+  type ModelRequestIdentity,
+} from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
 import {
+  resolve_connection_capability,
   resolve_model_capability,
   resolve_pi_thinking_level,
   type ModelProviderCatalogReader,
@@ -76,6 +85,74 @@ export function resolve_agent_batch_model(
   return { ...model, thinking: { level } };
 }
 
+/** 校验并解析对话级主控模型选择请求；点选当前已绑模型且未传等级时沿用当前对话等级。 */
+export function resolve_agent_model_binding(
+  request: JsonRecord,
+  config: JsonRecord,
+  catalog: PiModelIndex,
+  providers: ModelProviderCatalogReader,
+  current: AgentChatModelBinding | null,
+  acp?: AcpCapabilityReader,
+): {
+  binding: AgentChatModelBinding;
+  protocol: ModelProtocol;
+} {
+  const raw_id = request["entry_id"];
+  if (typeof raw_id !== "string" || raw_id.trim() === "") {
+    throw new AppErrors.AppError("request.validation_failed");
+  }
+  let requested_level: ModelThinkingLevel | undefined;
+  if (Object.hasOwn(request, "thinking_level")) {
+    const level = request["thinking_level"];
+    if (!is_model_thinking_level(level)) throw new AppErrors.AppError("request.validation_failed");
+    requested_level = level;
+  }
+  const model = find_runtime_model_by_id(config, raw_id.trim(), providers);
+  if (model === null) throw new AppErrors.AppError("model.not_found");
+  const capability = resolve_model_capability(model, catalog, providers, acp);
+  if (
+    requested_level !== undefined &&
+    !capability.available_thinking_levels.includes(requested_level)
+  ) {
+    throw new AppErrors.AppError("request.validation_failed");
+  }
+  const base_level = current?.id === model.id ? current.thinkingLevel : model.thinking.level; // 切回当前已选模型且未显式指定等级时保留对话原等级
+  const thinkingLevel =
+    requested_level ??
+    adjust_model_thinking_level(base_level, capability.available_thinking_levels);
+  return {
+    binding: { id: model.id, thinkingLevel },
+    protocol: model.protocol,
+  };
+}
+
+/** 按对话绑定解析主控模型，连接与参数实时取自最新配置；绑定缺失或已删除时回退全局默认。 */
+function resolve_agent_primary_model(
+  config: JsonRecord,
+  binding: AgentChatModelBinding | null,
+  catalog: PiModelIndex,
+  providers: ModelProviderCatalogReader,
+  acp?: AcpCapabilityReader,
+) {
+  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers);
+  const base = bound ?? resolve_model_for_usage(config, "agent", providers);
+  if (base === null) throw new AppErrors.AppError("model.not_found");
+  const connection = read_request_connection(base, providers.resolve(base.provider));
+  const capability = resolve_connection_capability(
+    connection,
+    base.agent,
+    catalog,
+    providers.overrides,
+    acp,
+  );
+  // 已删除的绑定不能把对话等级带给回退模型。
+  const level = adjust_model_thinking_level(
+    bound && binding ? binding.thinkingLevel : base.thinking.level,
+    capability.available_thinking_levels,
+  );
+  return { model: { ...base, thinking: { level } }, capability, connection };
+}
+
 /** 把当前统一请求快照注册到 Pi 模型集合。 */
 export function register_agent_model(
   models: MutableModels,
@@ -85,27 +162,20 @@ export function register_agent_model(
   providers: ModelProviderCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
   acp?: { service: AcpService; chat_id: string; read_history_boundary: () => symbol },
+  binding: AgentChatModelBinding | null = null,
 ): {
   model: PiModel<ModelProtocol>;
   thinkingLevel: PiModelThinkingLevel;
   model_config: ModelConfig;
 } {
-  const configured_model = resolve_model_for_usage(config, "agent", providers);
-  if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(
-    configured_model,
-    catalog.read(),
-    providers,
-    acp?.service,
-  );
-  const snapshot = read_model_request_snapshot(
-    configured_model,
-    {
-      user_agent: capability.request?.user_agent ?? identity.user_agent,
-    },
-    providers.resolve(configured_model.provider),
-  );
-  const api_key = snapshot.api_key || NO_KEY_REQUIRED;
+  const {
+    model: configured_model,
+    capability,
+    connection,
+  } = resolve_agent_primary_model(config, binding, catalog.read(), providers, acp?.service);
+  const snapshot = build_model_request_snapshot(configured_model, connection, {
+    user_agent: capability.request?.user_agent ?? identity.user_agent,
+  });
   if (snapshot.protocol === "antigravity-acp") {
     if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
     // ACP 由本机 Antigravity CLI 托管执行，注册轻量本地模型对象与占位认证。
@@ -236,11 +306,8 @@ export function register_agent_model(
           apiKey: {
             name: "ChatGPT",
             check: async () => ({ type: "oauth", source: "ChatGPT" }),
-            // 请求派发时由应用认证服务解析凭据，SDK 传入的旧 apiKey 不参与解析。
-            resolve: async ({ signal }) => ({
-              auth: await auth.resolve(session_id, signal),
-              source: "ChatGPT",
-            }),
+            // 实际凭据在 `authenticated_stream` 派发点统一解析并覆盖旧 `apiKey`，避免每次请求重复解析两次。
+            resolve: async () => ({ auth: {}, source: "ChatGPT" }),
           },
         },
         api: {
@@ -250,6 +317,7 @@ export function register_agent_model(
       }),
     );
   } else {
+    const api_key = snapshot.api_key || NO_KEY_REQUIRED;
     const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
       pi.streamSimple(active_model, context, {
         ...options,

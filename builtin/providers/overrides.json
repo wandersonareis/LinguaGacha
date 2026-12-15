@@ -10,12 +10,25 @@
   },
   {
     "match": {
-      "provider": "volcengine",
-      "protocol": "openai-responses"
+      "provider": "volcengine"
     },
     "request": {
-      "responses_audio_format": "audio_url",
       "supports_reasoning_summary": false
+    }
+  },
+  {
+    "match": {
+      "model": ["*gpt-5.6-luna*", "*gpt-6-luna*"]
+    },
+    "reasoning": true,
+    "thinking_level_map": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
     }
   },
   {
