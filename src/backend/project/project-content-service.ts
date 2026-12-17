@@ -43,6 +43,7 @@ import {
 } from "../../domain/json";
 import { ProjectDatabase, type ProjectAssetRecord } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
+import type { FormatPluginService } from "../plugin";
 import {
   SourceFileParsePipeline,
   type SourceFileParseResult,
@@ -65,6 +66,7 @@ import {
 } from "../../domain/item";
 import { is_json_record } from "../../domain/json";
 import {
+  PROJECT_STORAGE_KEYS,
   parse_project_settings_patch,
   read_project_language_settings,
   read_project_settings,
@@ -131,6 +133,7 @@ export class ProjectContentService {
     native_fs: NativeFs = default_native_fs,
     log_manager: Pick<LogWriter, "warning"> | null = null,
     private readonly game_prepare_execution?: GamePrepareExecution,
+    private readonly plugin_service?: FormatPluginService,
   ) {
     this.database = database;
     this.runtime_gate = runtime_gate;
@@ -841,12 +844,19 @@ export class ProjectContentService {
         settings.source_language !== current.source_language ||
         settings.mtool_optimizer_enable !== current.mtool_optimizer_enable;
       if (!prefilter_changed) {
-        return settings.target_language === current.target_language
+        const meta_patch: JsonRecord = {};
+        if (settings.target_language !== current.target_language)
+          meta_patch["target_language"] = settings.target_language;
+        // 存储字段只写本次提交的键，未提交的键保持原值。
+        for (const key of PROJECT_STORAGE_KEYS) {
+          if (Object.hasOwn(patch, key)) meta_patch[key] = settings[key];
+        }
+        return Object.keys(meta_patch).length === 0
           ? { accepted: true, changes: [] }
           : await this.write_store.apply_project_settings_meta({
               projectPath: project_path,
               source: PROJECT_SETTINGS_UPDATE_SOURCE,
-              meta: { target_language: settings.target_language },
+              meta: meta_patch,
             });
       }
       const snapshot = await this.read_project_write_snapshot(project_path);
@@ -1017,6 +1027,7 @@ export class ProjectContentService {
       },
       this.native_fs,
       this.game_prepare_execution,
+      this.plugin_service,
     );
   }
 

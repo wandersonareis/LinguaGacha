@@ -3,6 +3,7 @@ import {
   collect_foreign_residue_fragments,
   has_translation_similarity_issue,
   is_translation_text_similar,
+  is_translation_text_similar_for_target,
 } from "./translation-quality-rules";
 
 describe("translation-quality-rules", () => {
@@ -66,4 +67,24 @@ describe("translation-quality-rules", () => {
       ).toBe(expected);
     }
   });
+  it("保护段占位空白和标点不参与相似度字符集合", () => {
+    expect(is_translation_text_similar("   hello world   ", "   olá mundo   ")).toBe(false);
+    expect(is_translation_text_similar("hello, world!", "hello world")).toBe(true);
+  });
+
+  it.each([
+    ["EN", "PT", "Hello world", "Olá mundo", false],
+    ["EN", "PT", "Hello world", "Hello world", true],
+    ["EN", "PT", "Use elevator commands.", "Usar os comandos do elevador.", false],
+    ["EN", "PT", "Mascot", "Mascote", false],
+    ["EN", "PT", "Double Attack", "Double Attack", true],
+    ["JA", "ZH", "東京", "東京あ", true],
+  ] as const)(
+    "按目标语言选择相似度口径：%s -> %s，%s / %s",
+    (_source, target, src, dst, expected) => {
+      expect(is_translation_text_similar_for_target({ src, dst, targetLanguage: target })).toBe(
+        expected,
+      );
+    },
+  );
 });

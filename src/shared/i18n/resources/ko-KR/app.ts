@@ -120,6 +120,32 @@ export const ko_kr_app = {
         "MTool 텍스트 번역 시 <emphasis>번역 시간과 Token 사용량을 최대 40% 줄일 수 있습니다</emphasis>.\n기본적으로 사용합니다.",
     },
   },
+  project_storage: {
+    title: "프로젝트 저장소",
+    description:
+      "이 프로젝트의 번역문과 백업 저장 위치를 설정합니다. 비워 두면 앱 기본값을 따릅니다.",
+    mode: {
+      title: "번역문 출력 위치",
+      description: "프로젝트 설정이 앱 기본값보다 우선합니다.",
+      inherit: "앱 기본값 따르기",
+      project: "프로젝트 폴더",
+      fixed: "고정 폴더",
+      manual: "내보낼 때 선택",
+    },
+    fixed_path: {
+      title: "고정 폴더",
+      description: "고정 모드에서 번역문을 저장할 폴더입니다.",
+      unset: "선택한 폴더가 없습니다",
+    },
+    backup_directory: {
+      title: "백업 폴더",
+      description: "프로젝트 백업을 이 폴더에 저장합니다. 비워 두면 기본 백업 폴더를 사용합니다.",
+      unset: "기본 백업 폴더 사용 중",
+    },
+    action: { choose: "폴더 선택" },
+    reset: "앱 기본값 사용",
+    saved: "프로젝트 저장소 설정을 저장했습니다",
+  },
   close_confirm: {
     description: "앱을 종료할까요 …?",
   },
@@ -317,6 +343,7 @@ export const ko_kr_app = {
     model_response_invalid: "모델이 반환한 데이터가 유효하지 않습니다 …",
     request_failed: "요청 실패: {ERROR} …",
     request_timeout: "네트워크 요청 시간 초과",
+    request_retry_exhausted: "네트워크 응답 없이 {COUNT}회 재시도 후 요청을 종료했습니다",
     batch_translation_ended: "일괄 번역 작업이 종료되었습니다 …",
     batch_request_ended: "일괄 요청 작업이 종료되었습니다 …",
     api_test_timeout: "요청 시간 초과({SECONDS}초)",

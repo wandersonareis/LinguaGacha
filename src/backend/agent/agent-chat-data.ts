@@ -52,12 +52,13 @@ export type AgentInputRecord = {
   message: AgentMessageInput;
   delivery: "round" | "steer" | "hidden";
 };
-/** 一轮用户意图可跨多次 SDK 生成，统一保存终态与修订切点。 */
+/** 一轮用户意图可跨多次 SDK 生成，统一保存终态、修订切点与本轮模型。 */
 export type AgentRoundRecord = {
   status: AgentEntryStatus;
   checkpoint: EntryId;
   endedAt: number | null;
   averageTokensPerSecond: number | null;
+  modelId?: string | null; // 本轮提交时固定的模型，旧记录没有该事实时为 null
 };
 
 /** 产品命令记录受理事实，SDK submission 持有执行终态；保留历史 `cancelled` 类型以兼容旧工程文件。 */
@@ -101,10 +102,24 @@ export const AgentChatDoc = defineDocFamily<AgentChatData, null>({
       throw new AppError("file.invalid_structure");
     // 旧版 v1 缺少压缩起始时间索引，v1/v2 包含已废弃的 `seeded` 字段，v1..v3 缺少对话级模型绑定。
     const { seeded: _seeded, ...rest } = value as Record<string, unknown>;
-    return {
+    const rounds = rest["rounds"];
+    // v1/v2 的旧轮次没有模型事实，统一补 null；v1..v3 缺少对话级模型绑定，统一补 null。
+    const migrated = {
       ...rest,
       ...(fromVersion === 1 ? { compactionStartedAt: {} } : {}),
       model: null,
-    } as AgentChatData;
+      rounds:
+        typeof rounds === "object" && rounds !== null && !Array.isArray(rounds)
+          ? Object.fromEntries(
+              Object.entries(rounds).map(([id, round]) => [
+                id,
+                typeof round === "object" && round !== null && !Array.isArray(round)
+                  ? { modelId: null, ...round }
+                  : round,
+              ]),
+            )
+          : rounds,
+    };
+    return migrated as unknown as AgentChatData;
   },
 });

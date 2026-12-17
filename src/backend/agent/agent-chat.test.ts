@@ -648,6 +648,15 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
   }
 });
 
+it("新轮次固定本次使用的模型标识", async () => {
+  const { chat, provider } = await create_chat();
+  provider.setResponses([fauxAssistantMessage("ok")]);
+  await talk(chat, "hello");
+  const round = chat.entries.find(
+    (entry) => entry.kind === "user_message" && entry.delivery === "round",
+  );
+  expect(round).toMatchObject({ modelId: provider.getModel().id });
+});
 it("model 系统提示段仅对非 ACP 且非默认占位型号注入，并随切换做最小补丁", async () => {
   const { chat, provider } = await create_chat();
   const placeholder = fauxProvider({

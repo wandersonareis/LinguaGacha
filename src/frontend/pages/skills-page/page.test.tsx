@@ -184,6 +184,31 @@ describe("知识页面的技能分组", () => {
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Error));
   });
 
+  it("窗口获得焦点时重新读取技能列表", async () => {
+    mocks.api.mockResolvedValue({ skills: [skill("sample", "user")] });
+    await render();
+    const reads = mocks.api.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mocks.api).toHaveBeenCalledTimes(reads + 1);
+    expect(mocks.api.mock.calls.at(-1)?.[0]).toBe("/api/skills/snapshot");
+  });
+
+  it("详情打开时窗口焦点不重复读取列表", async () => {
+    mocks.api.mockResolvedValue({ skills: [skill("sample", "user")] });
+    await render();
+    const entry = container.querySelector<HTMLButtonElement>(
+      'button.document-list__open[aria-label="sample"]',
+    )!;
+    await act(async () => entry.click());
+    const reads = mocks.api.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mocks.api).toHaveBeenCalledTimes(reads);
+  });
+
   it("Agent 占用时禁用开关和拖拽但保留详情，安装指南携带占位选区跳转", async () => {
     mocks.owner = "agent";
     mocks.api.mockResolvedValue({ skills: [skill("sample", "user")] });

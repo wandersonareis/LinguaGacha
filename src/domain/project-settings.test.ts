@@ -3,8 +3,12 @@ import {
   build_project_execution_settings,
   parse_project_language_patch,
   parse_project_settings_patch,
+  read_configured_backup_directory,
+  read_configured_translation_path,
   read_project_language_settings,
   read_project_settings,
+  read_project_storage_settings,
+  resolve_translation_save_mode,
 } from "./project-settings";
 
 describe("项目设置", () => {
@@ -27,7 +31,14 @@ describe("项目设置", () => {
         mtool_optimizer_enable: false,
         prefilter_config: { mtool_optimizer_enable: true },
       }),
-    ).toEqual({ source_language: "JA", target_language: "ZH", mtool_optimizer_enable: false });
+    ).toEqual({
+      source_language: "JA",
+      target_language: "ZH",
+      mtool_optimizer_enable: false,
+      translation_save_mode: null,
+      translation_fixed_path: "",
+      project_backup_directory: "",
+    });
 
     expect(
       build_project_execution_settings(
@@ -53,5 +64,63 @@ describe("项目设置", () => {
     ]) {
       expect(() => parse_project_settings_patch(bad)).toThrow();
     }
+  });
+
+  it("读取工程存储覆盖，空值和损坏值回退应用默认", () => {
+    expect(
+      read_project_storage_settings({
+        translation_save_mode: "FIXED",
+        translation_fixed_path: " E:/out ",
+        project_backup_directory: " E:/bak ",
+      }),
+    ).toEqual({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: "E:/out",
+      project_backup_directory: "E:/bak",
+    });
+    expect(
+      read_project_storage_settings({
+        translation_save_mode: "BAD",
+        translation_fixed_path: 1,
+        project_backup_directory: null,
+      }),
+    ).toEqual({
+      translation_save_mode: null,
+      translation_fixed_path: "",
+      project_backup_directory: "",
+    });
+    expect(
+      resolve_translation_save_mode(
+        { translation_save_mode: null },
+        { translation_save_mode: "FIXED" },
+      ),
+    ).toBe("FIXED");
+    expect(
+      read_configured_translation_path(
+        { translation_fixed_path: "" },
+        { translation_fixed_path: "E:/app" },
+      ),
+    ).toBe("E:/app");
+    expect(read_configured_backup_directory({ project_backup_directory: "" })).toBe("");
+  });
+
+  it("工程设置补丁接受存储字段并拒绝非法值", () => {
+    expect(
+      parse_project_settings_patch({
+        translation_save_mode: null,
+        translation_fixed_path: " E:/out ",
+        project_backup_directory: " E:/bak ",
+      }),
+    ).toEqual({
+      translation_save_mode: null,
+      translation_fixed_path: "E:/out",
+      project_backup_directory: "E:/bak",
+    });
+    expect(parse_project_settings_patch({ translation_save_mode: "MANUAL" })).toEqual({
+      translation_save_mode: "MANUAL",
+    });
+    expect(() => parse_project_settings_patch({ translation_save_mode: "BAD" })).toThrow();
+    expect(() => parse_project_settings_patch({ project_backup_directory: 1 })).toThrow();
+    expect(() => parse_project_language_patch({ translation_fixed_path: "E:/out" })).toThrow();
   });
 });

@@ -32,6 +32,7 @@ type RenderEditorOptions = Partial<
     | "presentation"
     | "role"
     | "on_cancel"
+    | "on_mention_open"
     | "skills"
     | "instructions"
     | "input_state"
@@ -121,6 +122,7 @@ function EditorFixture({
         instructions={options.instructions}
         input_state={options.input_state}
         on_submit={options.on_submit ?? vi.fn()}
+        on_mention_open={options.on_mention_open}
         on_cancel={options.on_cancel}
         render_actions={({ has_content, uploads_pending }, add_file, open_instructions) => {
           const can_submit = !options.read_only && has_content && !uploads_pending;
@@ -418,6 +420,19 @@ describe("AgentMessageEditor", () => {
     expect(on_cancel).toHaveBeenCalledOnce();
     await render_editor({ presentation: "inline", on_cancel, read_only: true });
     expect((await press_key(editor.contentDOM, "Escape")).defaultPrevented).toBe(false);
+  });
+
+  it("打开引用菜单时只通知一次", async () => {
+    const on_mention_open = vi.fn();
+    const view = await render_editor({ on_mention_open });
+    const editor = get_editor(view);
+    await set_doc(editor, "@");
+    expect(on_mention_open).toHaveBeenCalledOnce();
+    await set_doc(editor, "@g");
+    expect(on_mention_open).toHaveBeenCalledOnce();
+    await press_key(editor.contentDOM, "Escape");
+    await set_doc(editor, "@gx");
+    expect(on_mention_open).toHaveBeenCalledTimes(2);
   });
 
   it("引用块整块删除且技能更新保撤销历史；批注与 append_draft 支持光标插入、原位编辑与撤销", async () => {

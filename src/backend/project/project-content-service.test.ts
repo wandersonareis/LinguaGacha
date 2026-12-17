@@ -21,6 +21,7 @@ import { FileFormatService } from "../file/file-format-service";
 import { ImageFormat } from "../file/image/image-format";
 import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
 import type { LogManager } from "../log/log-manager";
+import type { FormatPluginService } from "../plugin";
 import { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ComputeWorkerClient } from "../worker/compute-worker-client";
 import { ProjectContentService } from "./project-content-service";
@@ -65,6 +66,7 @@ function create_persistent_item(overrides: JsonRecord = {}): JsonRecord {
 async function create_service(
   publisher?: ProjectChangePublisher | null,
   log_manager: Pick<LogManager, "warning"> | null = { warning: vi.fn() },
+  plugin_service?: FormatPluginService,
 ) {
   const database = new ProjectDatabase("1.0.0");
   open_dbs.push(database);
@@ -87,6 +89,8 @@ async function create_service(
     { read_app_language: () => "ZH" },
     undefined,
     log_manager,
+    undefined,
+    plugin_service,
   );
   return { database, service, runtime_gate, lg_path, publish, log_manager };
 }
@@ -117,6 +121,25 @@ afterEach(async () => {
 });
 
 describe("ProjectContentService", () => {
+  it("现有工程的来源检查接收插件扩展名", async () => {
+    const plugins = {
+      reload: async () => {},
+      known_extensions: () => [".po"],
+    } as unknown as FormatPluginService;
+    const { service } = await create_service(undefined, null, plugins);
+    const source = project_path("battle.po");
+    fs.writeFileSync(source, 'msgid "Hello"\nmsgstr "Olá"\n');
+
+    await expect(service.inspect_sources([source])).resolves.toEqual([
+      {
+        source_path: source,
+        files: [{ path: source, file_path: "battle.po", kind: "file", file_type: null }],
+        godot_packs: [],
+        failures: [],
+      },
+    ]);
+  });
+
   it("工作台全链路：预览、导入、缓存查询、重置、重排、改名与删除保持空格路径与空资产语义", async () => {
     const { database, service, lg_path, publish } = await create_service();
     await database.transaction(lg_path, (w) =>
@@ -992,6 +1015,32 @@ describe("ProjectContentService", () => {
       expect(await database.get_all_meta(lg_path)).toEqual(before_meta);
     },
   );
+
+  it("只修改工程存储设置时写入 meta 并保持条目", async () => {
+    const { database, service, lg_path } = await create_service();
+    await database.transaction(lg_path, (writer) =>
+      writer.set_items(lg_path, [create_persistent_item({ status: "PROCESSED", dst: "译文" })]),
+    );
+    const before = await database.get_all_items(lg_path);
+
+    const ack = await service.update_project_settings({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: " E:/out ",
+      project_backup_directory: "",
+    });
+
+    expect(ack).toMatchObject({
+      accepted: true,
+      changes: [{ source: "project_settings_update", updatedSections: ["project"] }],
+    });
+    expect(await database.get_all_meta(lg_path)).toMatchObject({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: "E:/out",
+      project_backup_directory: "",
+    });
+    expect(await database.get_all_items(lg_path)).toEqual(before);
+    await database.close();
+  });
 
   it("工程设置更新：目标语言仅推 project，源语言与预过滤开关同事务重算条目，无变化跳过提交", async () => {
     const { database, service, lg_path, publish } = await create_service();

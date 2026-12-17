@@ -7,9 +7,13 @@ node_modules
 __pycache__
 .ruff_cache
 
+# Generated plugins
+/builtin/plugins/
+
 # app
 /.claude
 /.agents
+/.kilo
 /log
 /tmp
 /input

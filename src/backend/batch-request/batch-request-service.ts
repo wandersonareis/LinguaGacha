@@ -6,7 +6,7 @@ import { build_batch_request_result_log } from "./batch-request-log";
 import { create_text_resolver } from "../../shared/i18n";
 import { resolve_app_locale } from "../../domain/app-language";
 import type { LogWriter } from "../log/log-manager";
-import { AppError } from "../../shared/error";
+import { AppError, log_error_from_message } from "../../shared/error";
 import path from "node:path";
 import { Type } from "typebox";
 import { is_json_record, type JsonRecord } from "../../domain/json";
@@ -311,6 +311,9 @@ export class BatchRequestService {
             on_state: (state) => this.tasks.update_request_state(handle, state),
             on_failure: (error) =>
               log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, error, t),
+            timeout_error: () => log_error_from_message(t("app.log.request_timeout")),
+            retry_exhausted_message: (attempts) =>
+              t("app.log.request_retry_exhausted", { COUNT: String(attempts) }),
           });
           /** 单项正文错误单独结算，文件发布错误交给整批收尾。 */
           const run_one = async (index: number) => {
@@ -327,6 +330,7 @@ export class BatchRequestService {
                 level: failure === null ? "info" : "error",
                 content: build_batch_request_result_log({
                   request_id: entry.id,
+                  model_id: config.model_id,
                   started_at,
                   payload,
                   result,

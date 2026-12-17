@@ -108,6 +108,7 @@ type AgentMessageEditorProps = {
   placeholder?: string | undefined; // 主输入由页面提供工程提示，原位编辑沿用角色文案。
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[] | undefined;
+  on_mention_open?: (() => void) | undefined;
   input_state: AgentInputState;
   on_submit: (message: AgentMessageInput) => void;
   on_cancel?: (() => void) | undefined;
@@ -144,6 +145,7 @@ const REFERENCE_HOVER_DELAY_MS = 120; // 与全局 TooltipProvider 保持一致�
 export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element {
   const { locale, t } = useI18n();
   const { resolved_theme } = useAppearance();
+  const on_mention_open = props.on_mention_open;
   const inline = props.presentation === "inline";
   const assistant_editing = props.role === "assistant";
   const placeholder_text =
@@ -172,6 +174,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     props.input_state.draft.read,
   );
   const [mention_query, set_mention_query] = useState<MentionQuery | null>(null);
+  const mention_open_ref = useRef(false); // 只在菜单由关到开时通知调用方。
   const uploads_pending = draft.pending_uploads > 0;
   const [menu_index_override, set_menu_index_override] = useState<number | null>(null); // 用户键盘或悬停选中的候选项索引，查询变化时清空
   const [instruction_menu_default, set_instruction_menu_default] = useState(false); // 指令入口刚打开时默认定位到指令组起点
@@ -182,6 +185,11 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     node: HTMLElement;
     reference: AgentReference;
   } | null>(null); // 右键引用块弹出菜单的屏幕坐标与目标锚点
+  useEffect(() => {
+    const open = mention_query !== null && !menu_suppressed;
+    if (open && !mention_open_ref.current) on_mention_open?.();
+    mention_open_ref.current = open;
+  }, [mention_query, menu_suppressed, on_mention_open]);
   const [annotation, set_annotation] = useState<{
     node: HTMLElement;
     reference: Extract<AgentReference, { kind: "annotation" }>;

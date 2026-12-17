@@ -1,5 +1,7 @@
 import { vi_vn_knowledge_page } from "./knowledge-page";
 import { vi_vn_project_knowledge } from "./project-knowledge";
+import { vi_vn_backups_page } from "./backups-page";
+import { vi_vn_plugins_page } from "./plugins-page";
 import { vi_vn_game_font_page } from "./game-font-page";
 import { vi_vn_translation_transfer_page } from "./translation-transfer-page";
 import { vi_vn_toolbox_page } from "./toolbox-page";
@@ -28,6 +30,8 @@ import type { LocaleMessageSchema } from "../../types";
 export const vi_vn_messages = {
   knowledge_page: vi_vn_knowledge_page,
   project_knowledge: vi_vn_project_knowledge,
+  backups_page: vi_vn_backups_page,
+  plugins_page: vi_vn_plugins_page,
   agent_page: vi_vn_agent_page,
   agent_runtime: vi_vn_agent_runtime,
   app: vi_vn_app,

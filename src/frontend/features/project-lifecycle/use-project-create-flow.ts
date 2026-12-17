@@ -7,6 +7,9 @@ import { extract_parent_dir } from "@frontend/app/desktop/path";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { save_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
+import { AppError } from "@shared/error";
+import { is_portable_file_name } from "@shared/utils/file-name";
+import { build_project_file_name, normalize_project_name } from "./project-file-name";
 import { request_temporary_project } from "./request-temporary-project";
 import type { RunProjectLoad } from "./use-project-load";
 
@@ -22,11 +25,11 @@ function join_path(directory_path: string, file_name: string): string {
   return `${normalized_directory}${path_separator}${file_name}`;
 }
 
-/** 有名称时直接使用，空工程使用本地时间生成默认 `.lg` 文件名。 */
+/** 有名称时统一补齐 `.lg`；空工程使用本地时间生成默认名称。 */
 function build_default_project_file_name(project_name: string | undefined): string {
-  if (project_name) return `${project_name}.lg`;
   const timestamp = format_local_timestamp(new Date().toISOString())!;
-  return `lg_project_${timestamp.replace(/[-:]/gu, "").replace(" ", "_")}.lg`;
+  const fallback_name = `lg_project_${timestamp.replace(/[-:]/gu, "").replace(" ", "_")}`;
+  return build_project_file_name(project_name ?? "", fallback_name);
 }
 
 /** 默认名称沿用后端对素材路径的判断；无素材时才使用时间戳。 */
@@ -51,7 +54,13 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
     anchor_paths = [],
     custom_name,
   }: ResolveProjectSavePathOptions): Promise<string | null> {
-    const project_name = custom_name ?? (await read_default_project_name(anchor_paths));
+    const project_name =
+      custom_name === undefined
+        ? await read_default_project_name(anchor_paths)
+        : normalize_project_name(custom_name);
+    // 用户输入的名称直接进入文件路径，非法字符与保留名在写入前拒绝；空名称回退默认名。
+    if (project_name !== undefined && project_name !== "" && !is_portable_file_name(project_name))
+      throw new AppError("request.validation_failed", { public_details: { field: "custom_name" } });
     const default_file_name = build_default_project_file_name(project_name);
     const save_mode = settings_snapshot.project_save_mode;
 

@@ -33,12 +33,16 @@ export const ITEM_FILE_TYPES = [
   "IMAGE",
 ] as const;
 
+/** 内置格式身份；插件格式使用同形大写标识并随工程持久化。 */
+export type BuiltinItemFileType = (typeof ITEM_FILE_TYPES)[number];
+/** 格式身份只约束形状；未安装插件的旧工程仍保留原值，避免回写时丢失。 */
+export const ITEM_FILE_TYPE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
 export type ItemManualStatus = (typeof ITEM_MANUAL_STATUSES)[number];
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 export type ItemFileType = (typeof ITEM_FILE_TYPES)[number];
 const ITEM_STATUS_SET = new Set<ItemStatus>(ITEM_STATUSES);
 const ITEM_MANUAL_STATUS_SET = new Set<ItemManualStatus>(ITEM_MANUAL_STATUSES);
-const ITEM_FILE_TYPE_SET = new Set<ItemFileType>(ITEM_FILE_TYPES);
 
 /** 历史条目中的未知状态按未处理条目继续。 */
 export function normalize_item_status(value: unknown): ItemStatus {
@@ -62,9 +66,9 @@ export function is_item_manual_status(value: unknown): value is ItemManualStatus
   return ITEM_MANUAL_STATUS_SET.has(value as ItemManualStatus);
 }
 
-// 文件格式只表示解析来源，不能用它替代文本规则语义
+// 文件格式只表示解析来源，不能用它替代文本规则语义；插件格式按同一形状持久化。
 export function is_item_file_type(value: unknown): value is ItemFileType {
-  return ITEM_FILE_TYPE_SET.has(value as ItemFileType);
+  return typeof value === "string" && ITEM_FILE_TYPE_PATTERN.test(value);
 }
 
 /** 这些资产仍需要 Agent 完成目标格式处理。 */

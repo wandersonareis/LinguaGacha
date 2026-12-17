@@ -67,6 +67,7 @@ npm test -- --project renderer <测试文件路径...>
 
 - 按影响范围选最小集合：单域跑对应 `*.test.ts(x)`，共享契约跑受影响生产/消费者，影响难界定跑全量 `npm test`；单文件覆盖多独立边界时用 `-t <用例名>` 精选。
 - 文档、开发规则、产品技能与视觉变更：核对契约归属、调用入口或设计输入；产品 Agent 技能按行为目标跑合成样例或有界真实样本记录。
+- Fork 特性：工程备份变化运行 `src/backend/backup-kit` 与 `project-backup-adapter.test.ts`（恢复编排或路由变化追加 `backend-services.test.ts` 与 `api-routes.test.ts`）；FFX 格式变化运行 `src/backend/ffx-format`（门面或来源发现接入追加对应测试）；格式插件变化运行 `src/backend/plugin` 并先执行 `npm run build:plugins`（宿主隔离、清单或写回变化追加 FFX 插件集成与安全测试）；工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`（界面变化追加 `project-storage-setting-dialog.test.tsx`）；写入审批预览或风险阈值变化运行 `src/backend/agent-write-preview`、`agent-service.test.ts`、`workspace/service.test.ts` 与 `agent-decision.test.tsx`；轮次模型展示或日志模型标识变化运行 `agent-chat-data.test.ts`、`agent-chat.test.ts`、`agent-runtime-log.test.ts`、`agent-round-footer.test.tsx` 与对应批量日志测试。
 - 仅在低层验证不足且得到用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
 
 ## 🧪 真实环境与发行包验收

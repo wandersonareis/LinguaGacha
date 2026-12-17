@@ -22,6 +22,8 @@ import {
   ShieldCheck,
   X,
   Zap,
+  Archive,
+  HardDrive,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -44,6 +46,7 @@ import { Badge } from "@frontend/widgets/badge/badge";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 import { ProjectPrefilterSettingDialog } from "./project-prefilter-setting-dialog";
+import { ProjectStorageSettingDialog } from "./project-storage-setting-dialog";
 import "@frontend/widgets/inline-action-button.css";
 import "./project-workspace.css";
 
@@ -63,12 +66,19 @@ type WorkspaceToolSettingItem = Readonly<{
   icon: LucideIcon;
 }>;
 
+type WorkspaceToolActionItem = Readonly<{
+  id: "storage";
+  icon: LucideIcon;
+  label_key: LocaleKey;
+}>;
+
 type WorkspaceToolGroupDefinition = Readonly<{
   id: WorkspaceToolGroupId;
   title_key: LocaleKey;
   icon: LucideIcon;
   routeItems: readonly WorkspaceToolRouteItem[];
   settingItems: readonly WorkspaceToolSettingItem[];
+  actionItems: readonly WorkspaceToolActionItem[];
 }>;
 
 /** 在组装菜单时填入快照计数，让两种布局只负责展示。 */
@@ -84,8 +94,10 @@ function get_workspace_tool_groups({
       routeItems: [
         { id: "proofreading", icon: BookOpenCheck, badge: <ProofreadingProgressBadge /> },
         { id: "files", icon: LayoutDashboard, badge: <Badge>{file_count}</Badge> },
+        { id: "backups", icon: Archive },
       ],
       settingItems: [],
+      actionItems: [{ id: "storage", icon: HardDrive, label_key: "app.project_storage.title" }],
     },
     {
       id: "quality",
@@ -112,6 +124,7 @@ function get_workspace_tool_groups({
         { id: "custom-prompt", icon: FilePenLine },
       ],
       settingItems: [{ field: "mtool_optimizer_enable", icon: Zap }],
+      actionItems: [],
     },
   ];
 }
@@ -168,6 +181,7 @@ export function ProjectWorkspace({
   const [tab_host, set_tab_host] = useState<HTMLDivElement | null>(null);
   const [open_group, set_open_group] = useState<WorkspaceToolGroupId | null>(null);
   const [prefilter_field, set_prefilter_field] = useState<ProjectPrefilterSettingKey | null>(null);
+  const [storage_open, set_storage_open] = useState(false);
   const { docked, animated } = useToolsDocked(workspace_ref);
   const FeaturePage = selected === "agent" ? null : SCREEN_REGISTRY[selected].component;
   const { projects } = useRuntimeSnapshot();
@@ -251,6 +265,10 @@ export function ProjectWorkspace({
                 if (!docked) set_open_group(null);
                 set_prefilter_field(field);
               }}
+              on_select_storage={() => {
+                if (!docked) set_open_group(null);
+                set_storage_open(true);
+              }}
             />
           ))}
         </div>
@@ -276,6 +294,13 @@ export function ProjectWorkspace({
           onClose={() => set_prefilter_field(null)}
         />
       ) : null}
+      {storage_open ? (
+        <ProjectStorageSettingDialog
+          settings={project_settings}
+          runtimeLocked={prefilter_locked}
+          onClose={() => set_storage_open(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -293,6 +318,7 @@ function WorkspaceToolGroup({
   on_select_route,
   on_close_route,
   on_select_prefilter,
+  on_select_storage,
 }: {
   group: WorkspaceToolGroupDefinition;
   settings: ProjectSettings;
@@ -305,6 +331,7 @@ function WorkspaceToolGroup({
   on_select_route: (route_id: RouteId) => void;
   on_close_route: () => void;
   on_select_prefilter: (field: ProjectPrefilterSettingKey) => void;
+  on_select_storage: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const expanded = docked || open;
@@ -424,6 +451,21 @@ function WorkspaceToolGroup({
                         </WorkspaceToolItem>
                       );
                     })}
+                  </>
+                ) : null}
+                {group.actionItems.length > 0 ? (
+                  <>
+                    <div className="project-workspace__tools-divider" role="separator" />
+                    {group.actionItems.map((item) => (
+                      <WorkspaceToolItem
+                        key={item.id}
+                        icon={item.icon}
+                        label={t(item.label_key)}
+                        docked={docked}
+                        disabled={prefilter_locked}
+                        on_click={on_select_storage}
+                      />
+                    ))}
                   </>
                 ) : null}
               </div>

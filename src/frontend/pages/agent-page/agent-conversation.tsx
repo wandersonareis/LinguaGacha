@@ -73,6 +73,7 @@ import {
   useAgentEntry,
   useAgentInput,
   useAgentQueue,
+  useAgentRefreshSkills,
   useAgentSkills,
   useAgentTimeline,
 } from "@frontend/app/session/agent/agent-chat-context";
@@ -344,6 +345,7 @@ export function AgentConversation({
   const controls = useAgentControls();
   const { inputQueue } = useAgentQueue();
   const { skills } = useAgentSkills();
+  const refresh_skills = useAgentRefreshSkills();
   const input = useAgentInput();
   const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
@@ -374,6 +376,16 @@ export function AgentConversation({
     if (fork_round_id !== null) set_fork_round_id(null);
     if (pending_thinking_off_action !== null) set_pending_thinking_off_action(null);
   }
+
+  /** 外部放入技能目录后，窗口恢复焦点时更新补全；模型仍按下一轮请求刷新。 */
+  useEffect(() => {
+    if (!active) return;
+    const on_focus = (): void => {
+      void refresh_skills();
+    };
+    window.addEventListener("focus", on_focus);
+    return () => window.removeEventListener("focus", on_focus);
+  }, [active, refresh_skills]);
 
   const persist_reading = useCallback(
     (reading: AgentConversationReadingPosition): void => {
@@ -1032,6 +1044,7 @@ export function AgentConversation({
                 locked={composer_locked}
                 skills={skills}
                 instructions={instructions}
+                on_mention_open={refresh_skills}
                 state={controls.state}
                 stop_disabled={workspace_apply_running}
                 compacting={compacting}

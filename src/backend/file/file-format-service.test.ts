@@ -19,9 +19,37 @@ import { read_renpy_metadata } from "./renpy/item";
 import { read_renpy_format_metadata } from "./renpy/profile";
 import { GAME_METADATA_MEMBER, read_game_container } from "./shared/game/format";
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
+import type { FormatPluginService } from "../plugin";
 
 const create_service = (native?: NativeFs) =>
   new FileFormatService(new GameDirectoryOperations(native), { target_language: "ZH" }, native);
+
+it("导入与导出前重新扫描插件目录", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-plugin-refresh-"));
+  const reload = vi.fn(async () => {});
+  const plugin_service = {
+    reload,
+    known_extensions: () => [".community"],
+  } as unknown as FormatPluginService;
+  const service = new FileFormatService(
+    new GameDirectoryOperations(),
+    { target_language: "ZH" },
+    undefined,
+    undefined,
+    plugin_service,
+  );
+  const source = path.join(temp.path, "sample.community");
+  fs.writeFileSync(source, "text");
+
+  await service.collect_source_file_entries([source]);
+  await service.discover_import_sources([{ source_path: source, file_path: "sample.community" }]);
+  await service.write_items([], {
+    paths: { translated_path: temp.path, bilingual_path: temp.path },
+    source_files: [],
+    asset_reader: () => null,
+  });
+  expect(reload).toHaveBeenCalledTimes(3);
+});
 
 describe("FileFormatService", () => {
   it("按扩展名与 JSON 规则分发解析器，未知扩展名返回空并兼容历史 KVJSON", async () => {

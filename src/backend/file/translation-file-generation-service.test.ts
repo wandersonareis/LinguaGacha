@@ -97,12 +97,13 @@ function create_service(
     setting?: {
       app_language?: string;
       output_folder_open_on_finish?: boolean;
-      translation_save_mode?: "PROJECT" | "FIXED" | "MANUAL";
+      translation_save_mode?: "PROJECT" | "FIXED" | "MANUAL" | null;
       translation_fixed_path?: string;
     };
     opener?: OutputFolderOpener;
     log_collector?: {
       info: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+      warning: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
       error: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
     };
   } = {},
@@ -128,6 +129,51 @@ function create_service(
 }
 
 describe("TranslationFileGenerationService", () => {
+  it("GUI 译文生成只为原生双语格式输出双语，仅单语资产时不创建双语目录", async () => {
+    const project_dir = path.join(temp_dir, "gui");
+    fs.mkdirSync(project_dir);
+    const assets = {
+      "novel.txt": { content: Buffer.from("小说"), file_type: "TXT" },
+      "notes.md": { content: Buffer.from("# Title\n"), file_type: "MD_V2" },
+    };
+    const items = [
+      create_item({
+        file_path: "novel.txt",
+        file_type: "TXT",
+        src: "原文",
+        dst: "译文",
+        status: "PROCESSED",
+      }),
+      create_item({
+        file_path: "notes.md",
+        file_type: "MD_V2",
+        src: "Title",
+        dst: "标题",
+        status: "PROCESSED",
+      }),
+    ];
+    const mixed_project = path.join(project_dir, "mixed.lg");
+    const mixed = await create_service(create_database(items, assets), {
+      project_path: mixed_project,
+    }).generate_files({
+      expected_section_revisions: { files: 0 },
+      project_path: mixed_project,
+    });
+    expect(fs.readdirSync(mixed.output_path).sort()).toEqual(["notes.md", "novel.txt"]);
+    expect(fs.readdirSync(mixed.bilingual_output_path).sort()).toEqual(["novel.txt"]);
+
+    const mono_project = path.join(project_dir, "mono.lg");
+    const mono = await create_service(
+      create_database([items[1]!], { "notes.md": assets["notes.md"]! }),
+      { project_path: mono_project },
+    ).generate_files({
+      expected_section_revisions: { files: 0 },
+      project_path: mono_project,
+    });
+    expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
+    expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
+  });
+
   it("写回型资产在普通与 CLI 生成中被排除，Agent 暂存生成隔离输出各自写回快照", async () => {
     const project_path = path.join(temp_dir, "mixed.lg");
     const book = image_fixture(["completed", "duplicated"]);
@@ -464,7 +510,7 @@ describe("TranslationFileGenerationService", () => {
     ]);
     const read_meta = vi.spyOn(db, "get_all_meta");
     const opener = vi.fn<OutputFolderOpener>().mockResolvedValue(undefined);
-    const log_collector = { info: vi.fn(), error: vi.fn() };
+    const log_collector = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
     const service = create_service(db, {
       project_path,
       setting: { app_language: "DE", output_folder_open_on_finish: true },
@@ -542,7 +588,7 @@ describe("TranslationFileGenerationService", () => {
           translation_fixed_path: fixed,
         },
       });
-      const paths = m_svc.read_output_paths();
+      const paths = await m_svc.read_output_paths();
       expect(paths.manual).toBe(mode === "MANUAL");
       expect(path.dirname(paths.translated_path)).toBe(mode === "FIXED" ? fixed : temp_dir);
       expect(fs.existsSync(paths.translated_path)).toBe(false);
@@ -562,7 +608,7 @@ describe("TranslationFileGenerationService", () => {
       setting: { translation_save_mode: "MANUAL", output_folder_open_on_finish: true },
       opener: cli_opener,
     });
-    const sel = override_svc.read_output_paths(chosen);
+    const sel = await override_svc.read_output_paths(chosen);
     expect(sel.manual).toBe(false);
     expect(
       await override_svc.generate_files({
@@ -601,7 +647,7 @@ describe("TranslationFileGenerationService", () => {
           row: 0,
         },
       ]);
-      const log = { info: vi.fn(), error: vi.fn() };
+      const log = { info: vi.fn(), warning: vi.fn(), error: vi.fn() };
       const err =
         kind === "business-error"
           ? new AppError("file.invalid_structure", { public_details: { file: "book.epub" } })
@@ -644,5 +690,38 @@ describe("TranslationFileGenerationService", () => {
       });
       if (kind === "directory-prepare") expect(write_file).not.toHaveBeenCalled();
     }
+  });
+
+  it("工程存储覆盖优先于应用设置，空值回退应用默认", async () => {
+    const project_path = path.join(temp_dir, "storage-project.lg");
+    const project_fixed = path.join(temp_dir, "project-fixed");
+    const app_fixed = path.join(temp_dir, "app-fixed");
+    fs.mkdirSync(project_fixed);
+    fs.mkdirSync(app_fixed);
+
+    const create = (meta: Record<string, unknown>) =>
+      create_service(
+        create_database([], { "empty.txt": { content: Buffer.alloc(0), file_type: "TXT" } }, meta),
+        {
+          project_path,
+          setting: { translation_save_mode: "FIXED", translation_fixed_path: app_fixed },
+        },
+      );
+
+    const project_paths = await create({
+      translation_save_mode: "FIXED",
+      translation_fixed_path: project_fixed,
+    }).read_output_paths();
+    expect(path.dirname(project_paths.translated_path)).toBe(project_fixed);
+    expect(project_paths.manual).toBe(false);
+
+    const fallback_paths = await create({
+      translation_save_mode: null,
+      translation_fixed_path: "",
+    }).read_output_paths();
+    expect(path.dirname(fallback_paths.translated_path)).toBe(app_fixed);
+
+    const manual_paths = await create({ translation_save_mode: "MANUAL" }).read_output_paths();
+    expect(manual_paths.manual).toBe(true);
   });
 });

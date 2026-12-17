@@ -1,0 +1,308 @@
+import { xxh64_hex } from "./hash";
+import { FfxJsonTool } from "./json-tool";
+import type { FfxFormatPorts } from "./ports";
+import { create_ffx_item, read_ffx_translation, type FfxItem } from "./types";
+import { add_hash_prefix, read_ffx_extra, strip_hash_prefix } from "./ffx-common";
+
+/** Identidade do artefato JSON do FFX Resources. */
+export const FFX_JSON_FILE_TYPE = "FFX_JSON";
+
+type JsonRow = {
+  index: number;
+  key?: string;
+  name?: string;
+  character?: string;
+  kind?: string;
+  hash?: Record<string, string>;
+  text?: Record<string, string>;
+  original?: Record<string, string>;
+  missingInOriginal?: boolean;
+  missingInTranslated?: boolean;
+  divergent?: boolean;
+  source?: string;
+  target?: string;
+};
+
+type JsonEntry = {
+  metadata?: Record<string, unknown>;
+  rows?: JsonRow[];
+};
+
+type JsonDocument = Record<string, JsonEntry>;
+
+type JsonFormat = {
+  version: 1 | 2;
+  source: string;
+  target: string;
+};
+
+type JsonRowLookup = {
+  byIdentity: Map<string, JsonRow>;
+  byIndex: Map<string, JsonRow[]>;
+};
+
+/** FFX JSON tem metadata/rows por file_key. */
+export function is_ffx_json(data: unknown): boolean {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return false;
+  const obj = data as Record<string, unknown>;
+  const firstKey = Object.keys(obj)[0];
+  if (!firstKey) return false;
+  const entry = obj[firstKey];
+  return typeof entry === "object" && entry !== null && "metadata" in entry && "rows" in entry;
+}
+
+/** v1 没有声明版本；v2 由 metadata.format_version 和 par source/target 决定。 */
+function detect_json_format(data: JsonDocument): JsonFormat {
+  let version: 1 | 2 = 1;
+  let source = "us";
+  let target = "br";
+  let sawV1 = false;
+  let sawV2 = false;
+
+  for (const entry of Object.values(data)) {
+    const metadata = entry.metadata ?? {};
+    const rawVersion = metadata["format_version"];
+    if (rawVersion === undefined) {
+      sawV1 = true;
+      continue;
+    }
+    if (rawVersion !== 2) {
+      throw new Error(
+        `FFX JSON: versão de formato ${typeof rawVersion === "number" ? rawVersion : JSON.stringify(rawVersion)} não suportada (máximo 2)`,
+      );
+    }
+    const entrySource = read_language(metadata["source_lang"]);
+    const entryTarget = read_language(metadata["target_lang"]);
+    if (entrySource === "" || entryTarget === "") {
+      throw new Error("FFX JSON v2 sem source_lang/target_lang no metadata");
+    }
+    if (entrySource === entryTarget) {
+      throw new Error(`FFX JSON: source_lang e target_lang são iguais (${entrySource})`);
+    }
+    if (sawV2 && (source !== entrySource || target !== entryTarget)) {
+      throw new Error("FFX JSON: declaração source_lang/target_lang inconsistente entre entradas");
+    }
+    version = 2;
+    source = entrySource;
+    target = entryTarget;
+    sawV2 = true;
+  }
+
+  if (sawV1 && sawV2) throw new Error("FFX JSON: entradas v1 e v2 misturadas");
+  return { version, source, target };
+}
+
+/** Lê o JSON do FFX Resources para itens do projeto. */
+export function read_ffx_json(data: unknown, rel_path: string): FfxItem[] {
+  const document = data as JsonDocument;
+  const format = detect_json_format(document);
+  const source_table = build_source_table(document, format.source);
+  const items: FfxItem[] = [];
+
+  for (const [fileKey, entry] of Object.entries(document)) {
+    if (!entry.rows) continue;
+    for (const row of entry.rows) {
+      const textMap = row.text ?? {};
+      const hashMap = row.hash ?? {};
+      const src = read_source_text(row, format, source_table);
+      const translations: Record<
+        string,
+        { text: string; hash: string; source?: string; target?: string }
+      > = {};
+      const languages = new Set([
+        ...Object.keys(textMap),
+        ...Object.keys(hashMap),
+        format.source,
+        format.target,
+      ]);
+      for (const lang of languages) {
+        const raw = textMap[lang] ?? "";
+        const text =
+          lang === format.source
+            ? src
+            : lang === format.target && format.version === 1
+              ? (row.target ?? raw)
+              : raw;
+        const hash = strip_hash_prefix(hashMap[lang] ?? "");
+        if (text === "" && hash === "" && lang !== format.source && lang !== format.target)
+          continue;
+        translations[lang] = {
+          text,
+          hash,
+          ...(lang === format.source && row.source !== undefined ? { source: row.source } : {}),
+          ...(lang === format.source && row.target !== undefined ? { target: row.target } : {}),
+        };
+      }
+
+      const extraField = {
+        ffx_key: fileKey,
+        ffx_name: row.name ?? "",
+        ffx_row_key: row.key ?? "",
+        ffx_metadata: entry.metadata ?? {},
+        ffx_format_version: format.version,
+        ffx_source_lang: format.source,
+        ffx_target_lang: format.target,
+        ffx_translations: translations,
+        ffx_original: row.original,
+        ffx_missingInOriginal: row.missingInOriginal,
+        ffx_missingInTranslated: row.missingInTranslated,
+        ffx_divergent: row.divergent,
+        ffx_character: row.character,
+        ffx_kind: row.kind,
+      };
+
+      items.push(
+        create_ffx_item({
+          src,
+          dst: "",
+          row: row.index,
+          file_type: FFX_JSON_FILE_TYPE,
+          file_path: rel_path,
+          tag: fileKey,
+          extra_field: FfxJsonTool.stringifyStrict(extraField),
+          status: "NONE",
+        }),
+      );
+    }
+  }
+
+  return items;
+}
+
+/** Atualiza as traduções do JSON original, preservando o restante do arquivo. */
+export function render_ffx_json(items: readonly FfxItem[], original_text: string): string {
+  const originalData = FfxJsonTool.parseStrict(original_text) as JsonDocument;
+  const format = detect_json_format(originalData);
+  const rowLookup = build_json_row_lookup(originalData);
+
+  for (const item of items) {
+    const translation = read_ffx_translation(item);
+    if (translation === undefined) continue;
+    const entry = originalData[item.tag];
+    if (!entry?.rows) continue;
+
+    const extra = read_ffx_extra(item.extra_field);
+    const translations = extra.ffx_translations ?? {};
+    const sourceLang = extra.ffx_source_lang ?? format.source;
+    const targetLang = extra.ffx_target_lang ?? format.target;
+    const source = translations[sourceLang]?.text ?? item.src;
+    const row = find_json_row(rowLookup, item, extra.ffx_row_key, extra.ffx_name);
+    if (row === undefined) continue;
+
+    if (format.version === 1) {
+      row.source = source;
+      row.target = translation;
+      row.hash ??= {};
+      if (row.hash[sourceLang] === undefined && source !== "") {
+        row.hash[sourceLang] = add_hash_prefix(xxh64_hex(source));
+      }
+      continue;
+    }
+
+    row.text ??= {};
+    row.hash ??= {};
+    if (translation === "") {
+      delete row.text[targetLang];
+      delete row.hash[targetLang];
+    } else {
+      row.text[targetLang] = translation;
+      row.hash[targetLang] = add_hash_prefix(xxh64_hex(translation));
+    }
+  }
+
+  return FfxJsonTool.stringifyStrict(originalData, { indent: 2 });
+}
+
+/** Grava o JSON no diretório de tradução; o plugin usa render_ffx_json. */
+export async function write_ffx_json(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original_text: string,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_json(items, original_text));
+}
+
+function read_language(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function build_source_table(document: JsonDocument, sourceLang: string): Map<string, string> {
+  const table = new Map<string, string>();
+  for (const entry of Object.values(document)) {
+    for (const row of entry.rows ?? []) {
+      const hash = strip_hash_prefix(row.hash?.[sourceLang] ?? "");
+      const value = source_text_of_row(row, sourceLang);
+      if (value === "" || hash === "" || is_source_ref(value, hash)) continue;
+      if (!table.has(hash)) table.set(hash, value);
+    }
+  }
+  return table;
+}
+
+function read_source_text(
+  row: JsonRow,
+  format: JsonFormat,
+  sourceTable: ReadonlyMap<string, string>,
+): string {
+  const direct = source_text_of_row(row, format.source);
+  const hash = strip_hash_prefix(row.hash?.[format.source] ?? "");
+  if (is_source_ref(direct, hash)) return sourceTable.get(hash) ?? direct;
+  if (direct !== "") return direct;
+  for (const [lang, text] of Object.entries(row.text ?? {})) {
+    if (lang !== format.target && text !== "") return text;
+  }
+  return "";
+}
+
+function source_text_of_row(row: JsonRow, language: string): string {
+  const inline = row.source ?? "";
+  const literal = row.text?.[language] ?? "";
+  if (is_source_ref(inline, strip_hash_prefix(row.hash?.[language] ?? ""))) return literal;
+  return inline !== "" ? inline : literal;
+}
+
+function is_source_ref(value: string, hash: string): boolean {
+  return value.startsWith("$") && hash !== "" && value.slice(1) === hash;
+}
+
+function build_json_row_lookup(document: JsonDocument): JsonRowLookup {
+  const byIdentity = new Map<string, JsonRow>();
+  const byIndex = new Map<string, JsonRow[]>();
+  for (const [fileKey, entry] of Object.entries(document)) {
+    for (const row of entry.rows ?? []) {
+      byIdentity.set(json_row_identity(fileKey, row.index, row.key, row.name), row);
+      const indexKey = JSON.stringify([fileKey, row.index]);
+      const candidates = byIndex.get(indexKey) ?? [];
+      candidates.push(row);
+      byIndex.set(indexKey, candidates);
+    }
+  }
+  return { byIdentity, byIndex };
+}
+
+function find_json_row(
+  lookup: JsonRowLookup,
+  item: FfxItem,
+  rowKey: string | undefined,
+  name: string | undefined,
+): JsonRow | undefined {
+  if (rowKey !== undefined && rowKey !== "") {
+    return lookup.byIdentity.get(json_row_identity(item.tag, item.row, rowKey, name));
+  }
+  if (name !== undefined) {
+    return lookup.byIdentity.get(json_row_identity(item.tag, item.row, "", name));
+  }
+  const candidates = lookup.byIndex.get(JSON.stringify([item.tag, item.row])) ?? [];
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function json_row_identity(
+  fileKey: string,
+  index: number,
+  rowKey: string | undefined,
+  name: string | undefined,
+): string {
+  return JSON.stringify([fileKey, index, rowKey ?? "", name ?? ""]);
+}

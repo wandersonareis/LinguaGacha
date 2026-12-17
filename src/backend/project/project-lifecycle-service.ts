@@ -20,6 +20,7 @@ import {
 import type { AppSettingService } from "../app/app-setting-service";
 import type { ProjectDatabase } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
+import type { FormatPluginService } from "../plugin";
 import {
   log_source_file_diagnostics,
   source_operation_error,
@@ -77,6 +78,7 @@ export class ProjectLifecycleService {
     private readonly log_manager: Pick<LogWriter, "scope">,
     private readonly native_fs: NativeFs = default_native_fs,
     private readonly game_prepare_execution?: GamePrepareExecution,
+    private readonly plugin_service?: FormatPluginService,
   ) {
     this.default_preset_reader = new ProjectDefaultPresetReader(
       app_setting_service,
@@ -240,6 +242,7 @@ export class ProjectLifecycleService {
       { target_language: project_settings.target_language },
       this.native_fs,
       this.game_prepare_execution,
+      this.plugin_service,
     );
     return format_service.with_source_directories(
       source_paths,

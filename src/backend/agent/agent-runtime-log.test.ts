@@ -28,6 +28,17 @@ const tool_msg = (id: string, extra: Partial<ToolResultMessage> = {}): ToolResul
 describe("AgentRuntimeLog", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("run_start 记录本次模型，缺省为 null", () => {
+    const append = vi.fn<(payload: LogAppendPayload) => void>();
+    const log = new AgentRuntimeLog({ append }, "chat-test");
+    log.begin_run("round", "prompt", "gpt-5");
+    log.flush();
+    expect(append.mock.calls[0]?.[0].content).toMatchObject({
+      event: "run_start",
+      model_id: "gpt-5",
+    });
+  });
+
   it("工具输出规范化脱敏图片字节并保留独有 details；日志按等级路由控制台、去重刷新并隔离 run_id", () => {
     const img = normalize_agent_tool_log_output(
       {

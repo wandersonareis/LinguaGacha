@@ -27,12 +27,14 @@ import {
   type AgentChatEvent,
   type AgentChatModelBinding,
 } from "../../shared/agent";
+import type { AppLanguage } from "../../domain/app-language";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
 import { uploaded_file } from "../../test/agent-upload-fixture";
 import { workspace_execution } from "../../test/agent-workspace-fixture";
 import { providers } from "../../test/model-provider-fixture";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
+import { format_agent_response_language_directive } from "./agent-response-language";
 import { AcpService } from "../acp/acp-service";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import { AgentChatStorage } from "../database/agent-chat-storage";
@@ -667,6 +669,26 @@ describe("AgentService", () => {
     await service.send_message({ text: "启用搜索" });
     await wait_for_idle(service);
     expect(fake_state.system_prompts.at(-1)).toContain("@lg/search");
+  });
+
+  it("回复语言在会话创建时固定，中途切换设置不改变已有会话，新会话才生效", async () => {
+    const first = await create_service({ app_language: "PT" });
+    await first.service.send_message({ text: "继续任务", attachments: [] });
+    await wait_for_idle(first.service);
+    const prompt_pt = fake_state.system_prompts.at(-1)!;
+    expect(prompt_pt).toContain(format_agent_response_language_directive("PT (Português)"));
+
+    first.set_app_language("EN");
+    await first.service.send_message({ text: "再继续任务", attachments: [] });
+    await wait_for_idle(first.service);
+    expect(fake_state.system_prompts.at(-1)).toBe(prompt_pt);
+
+    const second = await create_service({ app_language: "EN" });
+    await second.service.send_message({ text: "新会话", attachments: [] });
+    await wait_for_idle(second.service);
+    expect(fake_state.system_prompts.at(-1)).toContain(
+      format_agent_response_language_directive("EN (English)"),
+    );
   });
 
   it("等待回答时禁止插队，回答后恢复原工具轮次", async () => {
@@ -1430,23 +1452,26 @@ describe("AgentService", () => {
       }),
     },
     catalog = builtin_catalog,
+    app_language: initial_app_language = "ZH",
   }: {
     acp?: AcpService;
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     images?: Parameters<typeof AgentService.open>[0]["images"];
     catalog?: PiModelCatalogReader;
+    app_language?: AppLanguage;
   } = {}) {
     const read_items = vi.fn<() => JsonRecord[]>(() => []);
     let agent_model_id: "active" | "next" = "active";
     let batch_model_id: string | null = null;
     let media_model_id: string | null = null;
+    let app_language: AppLanguage = initial_app_language;
     let personality: string | null = null;
     let search_selection: string | null = null;
     let search_models: Array<{ id: string; api_key: string }> = [];
     const settings = {
       read_setting: () => ({
-        app_language: "ZH" as const,
+        app_language,
         agent_personality: personality,
         model_selection: {
           agent: agent_model_id,
@@ -1626,6 +1651,9 @@ describe("AgentService", () => {
           .filter((p: LogAppendPayload) => p.error !== undefined),
       select_agent_model: (id: "active" | "next") => {
         agent_model_id = id;
+      },
+      set_app_language: (next_app_language: AppLanguage) => {
+        app_language = next_app_language;
       },
       select_media_model: (id: string | null) => {
         media_model_id = id;

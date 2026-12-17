@@ -55,6 +55,7 @@ const api_fetch_mock = vi.hoisted(() =>
   vi.fn<(path: string, body?: Record<string, unknown>) => Promise<unknown>>(),
 );
 const read_reference_skills = vi.hoisted(() => vi.fn<() => Promise<AgentSkillSnapshot[]>>());
+const refresh_skills = vi.hoisted(() => vi.fn(async () => {}));
 const model_thinking_state = vi.hoisted(() => ({
   thinking_level: "OFF" as ModelThinkingLevel,
   available_thinking_levels: [] as ModelThinkingLevel[],
@@ -95,6 +96,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   useAgentControls: (): AgentControlsSlice => page_state.current,
   useAgentQueue: () => ({ inputQueue: page_state.current.inputQueue }),
   useAgentSkills: () => ({ skills: page_state.current.skills }),
+  useAgentRefreshSkills: () => refresh_skills,
   useAgentInput: () => page_state.current.input,
   useAgentQuestionCountdown: () => null,
   useAgentChatActions: () => page_state.current,
@@ -321,6 +323,7 @@ describe("AgentConversation", () => {
     push_toast.mockReset();
     api_fetch_mock.mockReset().mockResolvedValue({});
     read_reference_skills.mockReset().mockResolvedValue([]);
+    refresh_skills.mockReset().mockResolvedValue(undefined);
     navigation.agent_input_request = null;
     navigation.clear_agent_input_request.mockReset();
     model_thinking_state.thinking_level = "OFF";
@@ -379,6 +382,15 @@ describe("AgentConversation", () => {
     });
     await act(async () => target.dispatchEvent(e));
   };
+
+  it("窗口获得焦点时刷新技能补全", async () => {
+    await render_page();
+    expect(refresh_skills).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(refresh_skills).toHaveBeenCalledOnce();
+  });
 
   it("拖入工程文件弹出预览并锁定输入；空白临时工程引导与首图转素材指令，后续按图片上传；各区域拖图均只追加一次", async () => {
     project_state.active_project = {

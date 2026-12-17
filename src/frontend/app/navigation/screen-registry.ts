@@ -16,6 +16,8 @@ import { TextReplacementPage } from "@frontend/pages/text-replacement-page/page"
 import { ToolboxPage } from "@frontend/pages/toolbox-page/page";
 import { TranslationTransferPage } from "@frontend/pages/translation-transfer-page/page";
 import { FilesPage } from "@frontend/pages/files-page/page";
+import { PluginsPage } from "@frontend/pages/plugins-page/page";
+import { BackupsPage } from "@frontend/pages/backups-page/page";
 
 // 将通用替换页面固定为译前替换入口，供路由表直接消费。
 function PreTranslationReplacementScreen(): ReturnType<typeof createElement> {
@@ -30,6 +32,7 @@ function PostTranslationReplacementScreen(): ReturnType<typeof createElement> {
 // 导航 route 到页面组件与标题 key 的唯一映射。
 export const SCREEN_REGISTRY: ScreenRegistry = {
   skills: { component: SkillsPage, title_key: "app.workspace.skills" },
+  plugins: { component: PluginsPage, title_key: "plugins_page.title" },
   "project-knowledge": { component: ProjectKnowledgeEditor, title_key: "knowledge_page.knowledge" },
   model: {
     component: ModelPage,
@@ -47,6 +50,10 @@ export const SCREEN_REGISTRY: ScreenRegistry = {
   files: {
     component: FilesPage,
     title_key: "app.workspace.files",
+  },
+  backups: {
+    component: BackupsPage,
+    title_key: "backups_page.title",
   },
   "function-settings": {
     component: FunctionSettingsPage,

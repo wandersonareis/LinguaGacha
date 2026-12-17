@@ -1,0 +1,84 @@
+import path from "node:path";
+
+import type { Worksheet } from "exceljs";
+
+import type { FfxFormatPorts } from "./ports";
+import { cell_text, read_workbook, write_cell } from "./spreadsheet";
+import {
+  read_tabular_document,
+  read_tabular_items,
+  render_tabular_document,
+  type TabularRecord,
+} from "./tabular";
+import type { FfxItem } from "./types";
+
+/** Identidade do artefato XLSX do FFX Resources. */
+export const FFX_XLSX_FILE_TYPE = "FFX_XLSX";
+
+/** Lê o XLSX do FFX Resources; header desconhecido devolve lista vazia. */
+export async function read_ffx_xlsx(content: Uint8Array, rel_path: string): Promise<FfxItem[]> {
+  const workbook = await read_workbook(content);
+  const sheet = workbook.worksheets[0];
+  if (!sheet) return [];
+  const records = read_sheet_records(sheet);
+  try {
+    read_tabular_document(records);
+  } catch {
+    return []; // Header desconhecido não é artefato FFX.
+  }
+  return read_tabular_items(records, rel_path).map((item) => ({
+    ...item,
+    file_type: FFX_XLSX_FILE_TYPE,
+  }));
+}
+
+/** Renderiza o XLSX preservando o restante da planilha; o plugin devolve estes bytes. */
+export async function render_ffx_xlsx(
+  items: readonly FfxItem[],
+  original: Uint8Array,
+): Promise<Uint8Array> {
+  const workbook = await read_workbook(new Uint8Array(original));
+  const sheet = workbook.worksheets[0];
+  if (!sheet) return new Uint8Array(original);
+  const document = read_tabular_document(read_sheet_records(sheet));
+  const output = render_tabular_document(document, items);
+  write_sheet_records(sheet, [output.header, ...output.rows]);
+  const buffer = await workbook.xlsx.writeBuffer();
+  if (buffer === undefined) throw new Error("ExcelJS returned no workbook bytes.");
+  return new Uint8Array(buffer as ArrayBuffer);
+}
+
+/** Grava o XLSX no diretório de tradução; o plugin usa render_ffx_xlsx. */
+export async function write_ffx_xlsx(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original: Uint8Array,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  await ports.write_binary(
+    path.join(translated_path, rel_path),
+    await render_ffx_xlsx(items, original),
+  );
+}
+
+function read_sheet_records(sheet: Worksheet): TabularRecord[] {
+  const records: TabularRecord[] = [];
+  const columns = Math.max(1, sheet.columnCount);
+  for (let row = 1; row <= sheet.rowCount; row += 1) {
+    records.push(
+      Array.from({ length: columns }, (_, index) =>
+        cell_text(sheet.getCell(row, index + 1).value ?? ""),
+      ),
+    );
+  }
+  return records;
+}
+
+function write_sheet_records(sheet: Worksheet, records: readonly TabularRecord[]): void {
+  for (let row = 1; row <= records.length; row += 1) {
+    for (let column = 1; column <= records[row - 1]!.length; column += 1) {
+      write_cell(sheet, row, column, records[row - 1]![column - 1] ?? "");
+    }
+  }
+}

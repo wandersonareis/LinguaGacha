@@ -801,6 +801,7 @@ export class AgentChat {
             checkpoint,
             endedAt: null,
             averageTokensPerSecond: null,
+            modelId: this.model?.id ?? null,
           };
         }
         const id = await conversation.admit(tx, {
@@ -817,7 +818,11 @@ export class AgentChat {
       agent,
     );
     if (delivery === "round")
-      this.log.begin_run(requestId, queuedId === null ? "prompt" : "queued");
+      this.log.begin_run(
+        requestId,
+        queuedId === null ? "prompt" : "queued",
+        this.model?.id ?? null,
+      );
     this.log.handle_event({
       type: "message_start",
       message: {
@@ -846,11 +851,20 @@ export class AgentChat {
         change,
       });
     }
+    const round_id = execution.roundId;
+    const model_id = this.model?.id ?? null;
     const submission = await this.commit_input(
       conversation,
       execution,
       (tx) => conversation.admit(tx, { type: "continue" }),
-      change,
+      (state) => {
+        // 续跑可能换用当前选择的模型，轮次展示跟随最近一次实际运行。
+        if (round_id !== null) {
+          const round = state.rounds[round_id];
+          if (round !== undefined) round.modelId = model_id;
+        }
+        change(state);
+      },
       agent,
     );
     await this.flush();

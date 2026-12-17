@@ -4,7 +4,7 @@ import { JSON_VALUE_SCHEMA } from "./json-schema";
 import { read_json_record, read_json_integer, read_json_string } from "./json";
 
 import {
-  ITEM_FILE_TYPES,
+  ITEM_FILE_TYPE_PATTERN,
   ITEM_MANUAL_STATUSES,
   ITEM_STATUSES,
   normalize_item_status,
@@ -21,7 +21,7 @@ const ITEM_BUSINESS_SCHEMA = Type.Object({
   name_dst: ITEM_NAME_SCHEMA, // 仅承载参与翻译的当前姓名译文，避免格式结构进入翻译、校对与继承。
   extra_field: JSON_VALUE_SCHEMA, // 随条目持久化的格式私有扩展数据。
   tag: Type.String(), // 格式标签或资产内部定位信息。
-  file_type: Type.Enum(ITEM_FILE_TYPES), // 解析来源格式，决定导出处理器。
+  file_type: Type.String({ pattern: ITEM_FILE_TYPE_PATTERN.source }), // 解析来源格式，决定导出处理器；插件格式同样持久化。
   file_path: Type.String(), // 工程内相对路径，对应原始资产。
   status: Type.Enum(ITEM_STATUSES, {
     description:

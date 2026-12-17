@@ -107,6 +107,20 @@ describe("AgentChatStore", () => {
     return store;
   }
 
+  it("按需刷新技能集合，失败时保留上次结果", async () => {
+    const store = await create_ready_store();
+    api.api_fetch.mockReset();
+    const next = [TEST_SKILLS[0]!];
+    api.api_fetch.mockResolvedValueOnce(next);
+
+    await store.refresh_skills();
+    expect(store.get_skills().skills).toEqual(next);
+
+    api.api_fetch.mockRejectedValueOnce(new Error("offline"));
+    await store.refresh_skills();
+    expect(store.get_skills().skills).toEqual(next);
+  });
+
   it("先订阅后恢复 snapshot，按 revision 丢弃旧帧并在缺口、损坏帧与重连时自愈", async () => {
     const seed = Promise.withResolvers<AgentChatSnapshot>();
     api.api_get

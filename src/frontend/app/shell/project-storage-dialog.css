@@ -1,0 +1,10 @@
+.project-storage-dialog {
+  display: flex;
+  min-width: min(520px, 70vw);
+  flex-direction: column;
+  gap: 12px;
+}
+
+.project-storage-dialog .setting-card-row__description {
+  white-space: pre-line;
+}

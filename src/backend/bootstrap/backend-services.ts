@@ -11,6 +11,13 @@ import { PROJECT_FILE_EXTENSION } from "../../shared/project/project-file";
 import type { SettingsSnapshotResponse } from "../../shared/settings";
 import type { ProjectTaskInput } from "../project/project-task-input";
 import { ProjectRegistry } from "../project/project-registry";
+import { ProjectFileLock } from "../project/project-file-lock";
+import {
+  ProjectBackupAdapter,
+  type ProjectBackupReason,
+} from "../project-backup/project-backup-adapter";
+import { FormatPluginService } from "../plugin";
+import { SOURCE_FILE_TYPES } from "../file/source-discovery";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
@@ -82,6 +89,18 @@ export interface BackendServicesOptions {
   publishEvent: (topic: string, payload: JsonRecord) => void; // 公开事件的传输方式归入口层选择。
   openOutputFolder: OutputFolderOpener; // GUI 专用副作用，CLI 注入空实现
   workerExecution: BackendWorkerExecution; // 入口层注入的 Backend worker 执行配置
+
+  enableProjectBackups?: boolean; // 独立备份模块默认开启，测试或 CLI 可关闭
+  projectBackupIntervalHours?: number; // 定时备份间隔，默认 6 小时
+  projectBackupLimit?: number; // 普通备份保留数量，默认 20
+  projectBackupDirectory?: string; // 自定义备份根目录，默认 userdata/backups/projects
+
+  pluginHostEntry?: string; // 已构建的插件宿主；缺省时尝试 builtin/plugins/plugin-host.mjs
+  pluginRoots?: readonly string[]; // 内置与用户插件根，按顺序优先
+  pluginStatePath?: string; // 插件启停状态文件
+  pluginNodeExecutable?: string; // 宿主进程可执行文件
+  pluginNodeArguments?: readonly string[]; // 权限与内存参数
+  pluginHardening?: boolean; // 默认启用 Node 权限模型
 }
 
 export interface BackendAppServices {
@@ -104,6 +123,7 @@ export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecy
   path: string;
   readonly temporary_baseline: ProjectDataSnapshot["section_revisions"] | undefined; // 仅未命名工程保留创建修订。
   log: LogWriter;
+  lock: ProjectFileLock; // 打开周期内跨实例独占同一 .lg。
   gate: ProjectOperationGate;
   cache: ProjectCache;
   writes: ProjectWriteStore;
@@ -155,6 +175,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly acp: AcpService;
   public readonly model: ModelService;
   public readonly logManager: LogManager;
+  public readonly projectBackups: ProjectBackupAdapter; // 独立备份模块的薄适配层
+  public readonly formatPlugins: FormatPluginService | null; // 格式插件隔离宿主
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
 
   public constructor(private readonly options: BackendServicesOptions) {
@@ -166,6 +188,47 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.publish_event = options.publishEvent;
     const { paths, metadata, database, appSettingService, workerExecution } = options;
     this.logManager = options.logManager;
+    this.projectBackups = new ProjectBackupAdapter({
+      paths,
+      database,
+      metadata,
+      log: this.logManager,
+      enabled: options.enableProjectBackups ?? true,
+      ...(options.projectBackupIntervalHours === undefined
+        ? {}
+        : { interval_ms: options.projectBackupIntervalHours * 60 * 60 * 1000 }),
+      ...(options.projectBackupLimit === undefined ? {} : { limit: options.projectBackupLimit }),
+      ...(options.projectBackupDirectory === undefined
+        ? {}
+        : { root_directory: options.projectBackupDirectory }),
+    });
+    const builtin_plugins = path.join(paths.get_builtin_root(), "plugins");
+    const plugin_host_entry =
+      options.pluginHostEntry ?? path.join(builtin_plugins, "plugin-host.mjs");
+    this.formatPlugins = default_native_fs.exists(plugin_host_entry)
+      ? new FormatPluginService({
+          plugins_roots: options.pluginRoots ?? [
+            builtin_plugins,
+            paths.get_user_data_path("plugins"),
+          ],
+          state_path: options.pluginStatePath ?? paths.get_user_data_path("plugins.json"),
+          host_entry: plugin_host_entry,
+          node_executable: options.pluginNodeExecutable ?? process.execPath,
+          ...(options.pluginNodeArguments === undefined
+            ? {}
+            : { node_arguments: options.pluginNodeArguments }),
+          ...(process.versions.electron === undefined
+            ? {}
+            : { node_env: { ELECTRON_RUN_AS_NODE: "1" } }),
+          hardening: options.pluginHardening ?? true,
+          log: (line) =>
+            this.logManager.info(line, {
+              source: "format-plugin",
+              targets: { console: false },
+            }),
+          reserved_extensions: [...SOURCE_FILE_TYPES.keys()],
+        })
+      : null;
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
     this.modelProviders = new ModelProviderCatalog(
       paths.get_builtin_path("providers"),
@@ -207,6 +270,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.logManager,
       undefined,
       this.game_prepare_worker.run,
+      this.formatPlugins ?? undefined,
     );
     this.translationTransfer = new ProjectTranslationTransferService(
       database,
@@ -253,6 +317,18 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       const project_path = default_native_fs.real_path(body.path);
       let project = this.projects.find(project_path);
       if (project === undefined) {
+        // 用户确认升级时先留保护点；备份失败只告警，不阻断打开。
+        if (body.confirmed_target_app_version !== undefined) {
+          try {
+            await this.projectBackups.create(project_path, "before-project-migration", {
+              protected: true,
+            });
+          } catch (error) {
+            this.logManager
+              .scope({ project_path })
+              .warning("Project backup before migration failed.", { error });
+          }
+        }
         const snapshot = await this.lifecycle.load_project(
           project_path,
           body.confirmed_target_app_version,
@@ -415,6 +491,97 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         projects: Array.from(this.projects.values(), (open) => this.project_snapshot(open)),
       };
     });
+  }
+
+  /** 用户手动备份；导出使用只读一致快照，不占用项目写租约。 */
+  public async create_project_backup(body: JsonRecord): Promise<JsonRecord> {
+    return this.globalGate.run_lifecycle(async () => {
+      const project = this.projects.require(body.projectId);
+      const backup = await this.projectBackups.create(project.path, "manual", {
+        protected: body.protected === true,
+      });
+      return {
+        backup,
+        ...(await this.projectBackups.describe(project.path)),
+        backups: await this.projectBackups.list(project.path),
+      };
+    });
+  }
+
+  public async list_project_backups(body: JsonRecord): Promise<JsonRecord> {
+    const project = this.projects.require(body.projectId);
+    return {
+      ...(await this.projectBackups.describe(project.path)),
+      backups: await this.projectBackups.list(project.path),
+    };
+  }
+
+  /**
+   * 恢复完整备份：先写安全备份，再关闭工程、替换文件并重新安装。
+   * 替换失败时 `replace_project_file` 保留原文件，本方法重新打开原工程。
+   */
+  public async restore_project_backup(body: JsonRecord): Promise<JsonRecord> {
+    return this.globalGate.run_lifecycle(async () => {
+      const project = this.projects.require(body.projectId);
+      if (project.gate.busy) throw new AppError("runtime.busy");
+      const file = body.file;
+      if (typeof file !== "string")
+        throw new AppError("request.validation_failed", { public_details: { field: "file" } });
+
+      const safety = await this.projectBackups.create(project.path, "before-restore", {
+        protected: true,
+        dedup: false,
+      });
+      const materialized = await this.projectBackups.materialize(project.path, file);
+      let disposed = false;
+      try {
+        await this.dispose_project(project);
+        disposed = true;
+        await this.options.database.replace_project_file(materialized.path, project.path);
+        const snapshot = await this.lifecycle.load_project(project.path, undefined);
+        const restored = await this.install_project(project.path, snapshot);
+        return {
+          ...this.project_snapshot(restored),
+          restored: file,
+          safety_backup: safety?.file ?? null,
+        };
+      } catch (error) {
+        // dispose 可能已经移出登记但随后抛错；只要工程已不在登记中就尝试重开。
+        if (disposed || this.projects.find(project.path) === undefined) {
+          await this.reopen_after_failed_restore(project.path);
+        }
+        throw error;
+      } finally {
+        materialized.cleanup();
+      }
+    });
+  }
+
+  /** GUI 定时检查器调用；到期与内容变化判断由 backup-kit 负责。 */
+  public async run_scheduled_backups(): Promise<void> {
+    for (const project of this.projects.values()) {
+      await this.projectBackups.scheduled(project.path);
+    }
+  }
+
+  /** 风险操作前的保护点；同内容复用已有备份，失败由调用方决定是否继续。 */
+  public async create_safety_backup(
+    project_path: string,
+    reason: ProjectBackupReason,
+  ): Promise<void> {
+    await this.projectBackups.create(project_path, reason);
+  }
+
+  /** 恢复失败后尽量恢复原工程；失败只记录，不覆盖原始错误。 */
+  private async reopen_after_failed_restore(project_path: string): Promise<void> {
+    try {
+      const snapshot = await this.lifecycle.load_project(project_path, undefined);
+      await this.install_project(project_path, snapshot);
+    } catch (error) {
+      this.logManager
+        .scope({ project_path })
+        .warning("Project reopen after failed restore failed.", { error });
+    }
   }
 
   /** 已打开工程改名结束旧打开周期。文件与最近记录一同提交。 */
@@ -601,7 +768,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     });
   }
 
-  /** 先完成工程持有的服务装配，再对外登记新的打开周期。 */
+  /** 先取得跨实例独占，再装配工程服务；装配失败时释放尚未接管的锁。 */
   private async install_project(
     project_path: string,
     snapshot: ProjectDataSnapshot,
@@ -612,6 +779,36 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       last_agent_round_started_at?: number | undefined;
       temporary_baseline?: OpenProject["temporary_baseline"];
     } = {},
+  ): Promise<OpenProject<Agent>> {
+    const lock = await ProjectFileLock.acquire(project_path, {
+      data_root: this.options.paths.get_user_data_root_dir(),
+      on_compromised: ({ location, error }) =>
+        this.logManager
+          .scope({ project_path })
+          .warning(`Project lock at ${location} was removed; continuing without it.`, { error }),
+    });
+    try {
+      return await this.build_project(
+        project_path,
+        snapshot,
+        lock,
+        last_agent_round_started_at,
+        temporary_baseline,
+      );
+    } catch (error) {
+      // 装配失败不进入打开周期，锁不能留到进程退出。
+      await lock.release().catch(() => {});
+      throw error;
+    }
+  }
+
+  /** 装配工程持有的服务，锁由调用方取得并交给打开周期。 */
+  private async build_project(
+    project_path: string,
+    snapshot: ProjectDataSnapshot,
+    lock: ProjectFileLock,
+    last_agent_round_started_at?: number,
+    temporary_baseline?: OpenProject["temporary_baseline"],
   ): Promise<OpenProject<Agent>> {
     const id = randomUUID();
     const project_log = this.logManager.scope({ project_path });
@@ -658,6 +855,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       path: project_path,
       temporary_baseline,
       log: project_log,
+      lock,
       gate,
       cache,
       writes,
@@ -673,6 +871,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         undefined,
         project_log,
         this.game_prepare_worker.run,
+        this.formatPlugins ?? undefined,
       ),
       proofreading: {
         query: new ProofreadingQueryService({
@@ -704,6 +903,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         this.options.fontsDirectory,
         openOutputFolder,
         project_log,
+        undefined,
+        this.formatPlugins ?? undefined,
       ),
       batchTasks: tasks,
       batchRequests: new BatchRequestService(
@@ -779,6 +980,11 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     try {
       await this.options.database.close_project(project.path);
     } finally {
+      try {
+        await project.lock.release();
+      } catch (error) {
+        project.log.warning("Failed to release the project lock.", { error });
+      }
       this.projects.remove(project);
       this.publish_runtime();
     }
@@ -822,6 +1028,45 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /**
    * 组合根释放运行态资源。Bootstrap 关闭数据库和日志。
    */
+  /** 插件页只消费公开快照；读取前重新扫描插件根，使新插件无需重启即可出现。 */
+  public async formatPluginSnapshot(): Promise<JsonRecord> {
+    if (this.formatPlugins === null) return { available: false, plugins: [], diagnostics: [] };
+    await this.formatPlugins.reload();
+    return this.pluginSnapshotRecord();
+  }
+  /** 页面刷新要求入口代码也重新加载；旧宿主等待在途调用后释放。 */
+  public async reloadFormatPlugins(): Promise<JsonRecord> {
+    if (this.formatPlugins === null) return { available: false, plugins: [], diagnostics: [] };
+    await this.formatPlugins.reload({ force: true });
+    return this.pluginSnapshotRecord();
+  }
+
+  /** 启停只改变插件目录解释；被关闭插件的宿主会立即释放。 */
+  public async setFormatPluginEnabled(body: JsonRecord): Promise<JsonRecord> {
+    if (this.formatPlugins === null) throw new AppError("runtime.internal_invariant");
+    const id = body["id"];
+    const enabled = body["enabled"];
+    if (typeof id !== "string" || id === "" || typeof enabled !== "boolean")
+      throw new AppError("request.validation_failed", { public_details: { field: "id" } });
+    await this.formatPlugins.set_enabled(id, enabled);
+    return this.formatPluginSnapshot();
+  }
+
+  /** 列表与诊断的公开投影；目录扫描由调用方按需触发。 */
+  private pluginSnapshotRecord(): JsonRecord {
+    const service = this.formatPlugins;
+    if (service === null) return { available: false, plugins: [], diagnostics: [] };
+    return JSON.parse(JSON.stringify({ available: true, ...service.list() })) as JsonRecord;
+  }
+
+  /** 插件目录由用户维护；打开前创建，避免首次使用时缺失。 */
+  public async openFormatPluginsFolder(): Promise<JsonRecord> {
+    const directory = this.options.paths.get_user_data_path("plugins");
+    default_native_fs.make_dir(directory);
+    await this.options.openOutputFolder(directory);
+    return { opened: true };
+  }
+
   public async dispose(requests_drained?: Promise<void>): Promise<void> {
     const errors: unknown[] = [];
 
@@ -847,6 +1092,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.work_unit_worker_pool.dispose(),
       this.compute_worker_client.dispose(),
       this.game_prepare_worker.dispose(),
+      this.formatPlugins?.dispose() ?? Promise.resolve(),
     ]);
     for (const result of worker_results) {
       if (result.status === "rejected") {

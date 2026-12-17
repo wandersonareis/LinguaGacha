@@ -83,7 +83,7 @@ export function create_agent_workspace_run_tool(options: {
       "### `@lg/project` 接口",
       "",
       `- \`generateFiles(options?)\`：先提交必要译文，再生成暂存产物至 \`${AGENT_WORKSPACE_WORK_ROOT}/\`，返回路径均为本机绝对路径。`,
-      "- `getOutputPaths(directory?)`：计算交付目录；传入 `directory` 时须为本机绝对路径（相对路径报错）。`manual: true` 时仍返回默认建议路径，须先向用户确认再写入。",
+      "- `getOutputPaths(directory?)`：按当前工程设置计算交付目录，不可用时回退到应用默认与工程目录；传入 `directory` 时须为本机绝对路径（相对路径报错），并改用该父目录。`manual: true` 时仍返回默认建议路径，须先向用户确认再写入。返回路径已避开同名目录但不会预先创建，无实际双语产物时不要创建 `bilingual_path`。",
       "",
       "```ts",
       format_project_typescript_api(),

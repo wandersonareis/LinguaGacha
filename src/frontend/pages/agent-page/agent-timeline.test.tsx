@@ -44,6 +44,7 @@ const user_entry = (
   status: AgentEntryStatus = "success",
   createdAt = 0,
   endedAt: number | null = 2_000,
+  modelId?: string | null,
 ): AgentEntry => ({
   kind: "user_message",
   id,
@@ -53,6 +54,7 @@ const user_entry = (
   status,
   createdAt,
   endedAt,
+  ...(modelId === undefined ? {} : { modelId }),
 });
 
 const assistant_parts = (
@@ -431,5 +433,19 @@ describe("AgentTimeline", () => {
     await act(async () => vi.runOnlyPendingTimers());
     expect(thinking().dataset.open).toBe("true");
     expect(h_scroll.top).toBe(40);
+  });
+
+  it("轮次页脚展示服务模型标识，缺失与旧轮次历史值省略", async () => {
+    const view = await render_timeline([
+      user_entry("u-model", "任务", "success", 0, 2_000, "gpt-5"),
+      assistant_entry("a-model", "结果"),
+    ]);
+    expect(view.querySelector(".agent-round-footer__model")?.textContent).toContain("gpt-5");
+
+    await render_timeline([
+      user_entry("u-legacy", "旧任务"),
+      assistant_entry("a-legacy", "旧结果"),
+    ]);
+    expect(view.querySelector(".agent-round-footer__model")).toBeNull();
   });
 });

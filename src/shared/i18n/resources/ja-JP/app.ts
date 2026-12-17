@@ -126,6 +126,33 @@ export const ja_jp_app = {
         "MTool のテキスト翻訳で、<emphasis>翻訳時間と Token 消費を最大 40% 削減できます</emphasis>。\n既定で有効です。",
     },
   },
+  project_storage: {
+    title: "プロジェクトの保存先",
+    description:
+      "このプロジェクトの訳文とバックアップの保存先を設定します。空欄はアプリの既定値に従います。",
+    mode: {
+      title: "訳文の出力先",
+      description: "プロジェクト設定はアプリの既定値より優先されます。",
+      inherit: "アプリの既定値に従う",
+      project: "プロジェクトと同じフォルダー",
+      fixed: "固定フォルダー",
+      manual: "書き出し時に選択",
+    },
+    fixed_path: {
+      title: "固定フォルダー",
+      description: "固定モードで訳文を書き込むフォルダーです。",
+      unset: "フォルダーが未選択です",
+    },
+    backup_directory: {
+      title: "バックアップ先",
+      description:
+        "プロジェクトのバックアップをこのフォルダーに保存します。空欄の場合は既定のバックアップ先を使用します。",
+      unset: "既定のバックアップ先を使用中",
+    },
+    action: { choose: "フォルダーを選択" },
+    reset: "アプリの既定値に戻す",
+    saved: "プロジェクトの保存設定を保存しました",
+  },
   close_confirm: {
     description: "アプリを終了しますか …?",
   },
@@ -329,6 +356,8 @@ export const ja_jp_app = {
     model_response_invalid: "モデルから返されたデータが無効です …",
     request_failed: "リクエストに失敗しました：{ERROR} …",
     request_timeout: "ネットワークリクエストがタイムアウトしました",
+    request_retry_exhausted:
+      "ネットワーク応答のないまま {COUNT} 回再試行したため、リクエストを終了しました",
     batch_translation_ended: "一括翻訳タスクが終了しました …",
     batch_request_ended: "一括リクエストタスクが終了しました …",
     api_test_timeout: "リクエストがタイムアウトしました（{SECONDS} 秒）",

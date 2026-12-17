@@ -17,6 +17,7 @@ import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-des
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
+import { normalize_project_name } from "@frontend/features/project-lifecycle/project-file-name";
 import { is_portable_file_name } from "@shared/utils/file-name";
 import { ValidatedInput } from "@frontend/widgets/validated-input";
 import { useFieldValidation } from "@frontend/widgets/use-field-validation";
@@ -211,24 +212,21 @@ function ProjectRenameDialog(props: {
 }): JSX.Element {
   const { t } = useI18n();
   const title = t("project.rename");
-  const original_name = props.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
-    ? props.name.slice(0, -PROJECT_FILE_EXTENSION.length)
-    : props.name;
+  const original_name = normalize_project_name(props.name);
   const [name, set_name] = useState(props.temporary ? "" : original_name);
-
-  const trimmed = name.trim();
+  const normalized = normalize_project_name(name);
   const validation = useFieldValidation(() =>
-    !trimmed
+    !normalized
       ? t("app.feedback.name_required")
-      : !is_portable_file_name(trimmed)
+      : !is_portable_file_name(normalized)
         ? t("app.feedback.invalid_file_name")
         : null,
   );
   /** 原样确认直接关闭，允许保留旧工程已有的名称。 */
   function submit(): void | Promise<void> {
-    if (trimmed && (name === original_name || trimmed === original_name)) return props.on_close();
+    if (normalized && normalized === original_name) return props.on_close();
     if (!validation.accept()) return;
-    return props.on_submit(trimmed);
+    return props.on_submit(normalized);
   }
 
   return (

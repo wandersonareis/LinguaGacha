@@ -1,5 +1,5 @@
 import type { GodotPackOrder } from "./godot";
-import { ITEM_FILE_TYPES } from "../domain/item";
+import { ITEM_FILE_TYPE_PATTERN } from "../domain/item-kinds";
 import type { ImportInheritanceMode } from "./translation-inheritance";
 import { Type, type Static } from "typebox";
 
@@ -19,9 +19,12 @@ export const SOURCE_INSPECTION_SCHEMA = Type.Object(
           kind: Type.Union([Type.Literal("file"), Type.Literal("game")], {
             description: "`file` 表示单文件，`game` 表示作为整体导入的游戏资产。",
           }),
-          file_type: Type.Union([Type.Enum(ITEM_FILE_TYPES), Type.Null()], {
-            description: "按来源已确定的资产格式；为 `null` 时表示须在解析内容后确定具体格式。",
-          }),
+          file_type: Type.Union(
+            [Type.String({ pattern: ITEM_FILE_TYPE_PATTERN.source }), Type.Null()],
+            {
+              description: "按来源已确定的资产格式；为 `null` 时表示须在解析内容后确定具体格式。",
+            },
+          ),
         },
         { additionalProperties: false },
       ),

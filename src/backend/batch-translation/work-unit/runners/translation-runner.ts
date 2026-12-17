@@ -1,4 +1,4 @@
-import type { JsonValue } from "../../../../domain/json";
+import { read_json_record, type JsonValue } from "../../../../domain/json";
 import { resolve_dedicated_translation_provider } from "../../../../domain/model";
 import {
   read_text_processing_config,
@@ -381,7 +381,9 @@ export class TranslationWorkUnitRunner {
       level = "warning";
       status = this.t(app_language, "app.log.translation_response_partially_invalid");
     }
+    const model_id = read_json_record(context.request.model)["model_id"];
     const summary = [
+      `${this.t(app_language, "app.log.model_id")} - ${typeof model_id === "string" ? model_id : ""}`,
       this.t(app_language, "app.log.task_result", {
         TIME: ((ended_at - context.start_time) / 1000).toFixed(2),
         STATUS: status,

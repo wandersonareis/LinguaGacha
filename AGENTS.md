@@ -26,6 +26,16 @@
 - 未合入 `main` 的变更视为尚未上线，无需兼容这部分变更引入的中间形态。可直接改写或删除，无需为这些中间形态保留迁移、兼容层或旧形态测试。
 - 按当前问题读取实现与测试。理解整体设计意图时查 [ARCHITECTURE](docs/ARCHITECTURE.md)，选择验证时查 [WORKFLOW](docs/WORKFLOW.md)。
 
+### 分支与远程协作
+
+远程分为上游 `origin` 与自有 `fork`。修改与同步围绕固定分支策略展开：
+
+- 不向上游 `origin` 提交 PR 或推送任何分支。
+- `fork` 的 `main` 仅作上游镜像：只接受来自 `origin/main` 的 fast-forward，不写入本地提交，不与其他分支合并。始终保证 `main` 可无冲突 pull。
+- `ffx` 是唯一持续承载修改的分支：插件、备份等 fork 特性与日常提交都在 `ffx` 上演进，并推送至 `fork/ffx`。
+- 需要在干净基线上重做 `ffx` 的修改时，从最新 `main` 创建临时分支完成改动，验证通过后合并回 `ffx`；临时分支不长期保留。
+- 上游发布新版本时，将 `origin/main` 合并入 `ffx` 并保留 fork 特性，同时 fast-forward 同步 `main`。
+
 ## 2. 材料归属与维护
 
 本文件约束开发 Agent 的维护行为。两类 Agent 的含义如下：

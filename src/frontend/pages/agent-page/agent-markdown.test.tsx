@@ -111,7 +111,27 @@ describe("AgentMarkdown", () => {
     await act(async () => view.querySelector('a[href="#section"]')!.dispatchEvent(anchor_click));
     expect(anchor_click.defaultPrevented).toBe(true);
     expect(scroll_into_view).toHaveBeenCalledWith({ block: "start" });
-    expect(target.style.color).toBe("red");
+    // 内联样式属于注入面，渲染时移除；锚点与内容仍原样展示。
+    expect(target.getAttribute("style")).toBeNull();
+  });
+
+  it("移除模型输出中的可执行 HTML，只保留安全内容", async () => {
+    const view = await render_md(
+      [
+        "<script>window.__xss = 1</script>",
+        '<img src="https://example.com/a.png" onerror="window.__xss = 2">',
+        '<iframe src="https://example.com"></iframe>',
+        '<a href="javascript:window.__xss = 3">点击</a>',
+        "<mark>保留</mark>",
+      ].join("\n\n"),
+      false,
+    );
+    expect(view.querySelector("script")).toBeNull();
+    expect(view.querySelector("iframe")).toBeNull();
+    expect(view.querySelector("img")?.getAttribute("onerror")).toBeNull();
+    expect(view.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(view.querySelector("mark")?.textContent).toBe("保留");
+    expect((window as unknown as Record<string, unknown>)["__xss"]).toBeUndefined();
   });
 
   it("本地图片按文档路径打开，读取失败静默降级，位图按像素密度限宽", async () => {

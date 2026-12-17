@@ -1,0 +1,379 @@
+import { Hono } from "hono";
+import { describe, expect, it, vi } from "vitest";
+
+import type { JsonRecord } from "../../domain/json";
+import type { BackendServices } from "../bootstrap/backend-services";
+import type { AgentService } from "../agent/agent-service";
+import { register_api_request, type ApiJsonHandler } from "./api-request";
+import { register_api_routes } from "./api-routes";
+
+describe("register_api_routes", () => {
+  it("注册的公开路由无重复路径，且包含模型条目重排入口", () => {
+    const fixture = create_route_fixture();
+    const get_paths = fixture.app.routes.map((route) => route.path);
+    const post_paths = fixture.post_json.mock.calls.map(([route_path]) => String(route_path));
+    const all_paths = [...get_paths, ...post_paths];
+
+    expect(new Set(all_paths).size).toBe(all_paths.length);
+    expect(post_paths).toContain("/api/models/entries/reorder");
+  });
+
+  it("注册格式插件与工程备份入口", () => {
+    const fixture = create_route_fixture();
+    const post_paths = fixture.post_json.mock.calls.map(([route_path]) => String(route_path));
+
+    expect(post_paths).toEqual(
+      expect.arrayContaining([
+        "/api/plugins/snapshot",
+        "/api/plugins/reload",
+        "/api/plugins/enabled",
+        "/api/plugins/open-folder",
+        "/api/session/project/backup/create",
+        "/api/session/project/backup/list",
+        "/api/session/project/backup/restore",
+      ]),
+    );
+  });
+
+  it("GET 路由返回指定对话、模型选择和目录快照", async () => {
+    const fixture = create_route_fixture();
+    const response = await fixture.app.request("/api/agent/snapshot?projectId=project");
+    expect(await response.json()).toEqual({
+      ok: true,
+      data: {
+        revision: 0,
+        state: "idle",
+        pendingDecision: null,
+        entries: [],
+        skills: [],
+        inputQueue: { paused: false, canSendNow: false, items: [] },
+        doing: null,
+        context: { tokens: null, compactable: false, limits: null },
+      },
+    });
+    expect(await (await fixture.app.request("/api/models/selection")).json()).toEqual({
+      ok: true,
+      data: {
+        model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
+        models: [],
+        providers: [],
+      },
+    });
+    expect(await (await fixture.app.request("/api/models/catalog/snapshot")).json()).toEqual({
+      ok: true,
+      data: fixture.catalog_snapshot,
+    });
+  });
+
+  it("GET /api/agent/tool-image 转交查询参数并下发禁缓存禁嗅探二进制响应", async () => {
+    const fixture = create_route_fixture();
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    fixture.read_tool_image.mockReturnValue({ bytes, mime: "image/png" });
+    const response = await fixture.app.request(
+      "/api/agent/tool-image?chatId=chat-1&entryId=tool%3A1%3Ac1&index=2",
+    );
+
+    expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("tool:1:c1", "2");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("image/png");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("批量任务停止只发送确认的批次，并返回同一工程快照", async () => {
+    const fixture = create_route_fixture();
+    const stop = read_post_handler(fixture.post_json, "/api/batch-task/stop");
+    expect(read_post_handler(fixture.post_json, "/api/batch-task/snapshot")({})).toEqual({
+      batch_tasks: fixture.batch_task_snapshot,
+    });
+    await expect(stop({ run_ids: ["translation", "request"] })).resolves.toEqual({
+      accepted: true,
+      batch_tasks: fixture.batch_task_snapshot,
+    });
+    await expect(stop({ run_ids: ["", 1] })).rejects.toMatchObject({
+      code: "request.validation_failed",
+    });
+    expect(fixture.stop_tasks).toHaveBeenCalledExactlyOnceWith(["translation", "request"]);
+  });
+
+  it("POST 路由把任务与 Agent 命令原样转交组合根", async () => {
+    const fixture = create_route_fixture();
+    expect(await read_post_handler(fixture.post_json, "/api/models/auth/logout")({})).toEqual(
+      fixture.logout_result,
+    );
+    expect(await read_post_handler(fixture.post_json, "/api/models/antigravity/check")({})).toEqual(
+      { snapshot: { status: "connected" } },
+    );
+    const task = { task_type: "translation" };
+    const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
+
+    await expect(
+      read_post_handler(fixture.post_json, "/api/batch-translation/start")(task),
+    ).resolves.toEqual({ accepted: true });
+    expect(fixture.start_task).toHaveBeenCalledWith(task);
+    expect(fixture.create_safety_backup).toHaveBeenCalledWith(
+      "E:/demo.lg",
+      "before-batch-translation",
+    );
+    await expect(
+      read_post_handler(fixture.post_json, "/api/agent/message")(message),
+    ).resolves.toEqual({ revision: 7 });
+    expect(fixture.input_command).toHaveBeenCalledWith("send", message);
+    const question = { id: "question-1", response: { kind: "option", optionId: "safe" } };
+    expect(read_post_handler(fixture.post_json, "/api/agent/question/resolve")(question)).toEqual({
+      revision: 7,
+    });
+    expect(fixture.resolve_question).toHaveBeenCalledWith(question);
+    const queued = { id: "queue-1" };
+    expect(read_post_handler(fixture.post_json, "/api/agent/queue/delete")(queued)).toEqual({
+      revision: 7,
+    });
+    expect(fixture.delete_queued_message).toHaveBeenCalledWith(queued);
+    const update = { id: "queue-1", message: { text: "修改", attachments: [] } };
+    expect(read_post_handler(fixture.post_json, "/api/agent/queue/update")(update)).toEqual({
+      revision: 7,
+    });
+    expect(fixture.update_queued_message).toHaveBeenCalledWith(update);
+    const reorder = { ids: ["queue-2", "queue-1"] };
+    expect(read_post_handler(fixture.post_json, "/api/agent/queue/reorder")(reorder)).toEqual({
+      revision: 7,
+    });
+    expect(fixture.reorder_queued_messages).toHaveBeenCalledWith(reorder);
+    await expect(
+      read_post_handler(fixture.post_json, "/api/agent/queue/send")(queued),
+    ).resolves.toEqual({ revision: 7 });
+    expect(fixture.input_command).toHaveBeenCalledWith("queue_send", queued);
+    const continuation = { message: { text: "继续后追加", attachments: [] } };
+    await expect(
+      read_post_handler(fixture.post_json, "/api/agent/continue")(continuation),
+    ).resolves.toEqual({ revision: 7 });
+    expect(fixture.input_command).toHaveBeenCalledWith("continue", continuation);
+    await expect(
+      read_post_handler(fixture.post_json, "/api/agent/context/compact")({}),
+    ).resolves.toEqual({ revision: 7 });
+    expect(fixture.compact_context).toHaveBeenCalledWith();
+    const revision = { entryId: "assistant-1", message: { text: "修订", attachments: [] } };
+    await expect(
+      read_post_handler(fixture.post_json, "/api/agent/round/revise")(revision),
+    ).resolves.toEqual({ revision: 7 });
+    expect(fixture.input_command).toHaveBeenCalledWith("revise", revision);
+    expect(read_post_handler(fixture.post_json, "/api/agent/stop")({})).toEqual({ revision: 7 });
+    expect(fixture.stop).toHaveBeenCalledWith();
+  });
+
+  it("POST 路由从组合根读取统一运行时快照", () => {
+    const fixture = create_route_fixture();
+
+    expect(read_post_handler(fixture.post_json, "/api/runtime/snapshot")({})).toEqual({
+      runtime: { revision: 0, owner: null },
+    });
+  });
+
+  it("应用设置响应提供快照与空工程回执", () => {
+    const fixture = create_route_fixture();
+
+    expect(
+      read_post_handler(fixture.post_json, "/api/settings/update")({ app_language: "ZH" }),
+    ).toEqual({ settings: { app_language: "ZH" }, accepted: true, changes: [] });
+    expect(fixture.update_settings).toHaveBeenCalledWith({ app_language: "ZH" });
+  });
+
+  it("译文生成路由原样转交工程和输出目录", () => {
+    const fixture = create_route_fixture();
+    const request = { project_path: "E:/demo.lg", output_directory: "E:/output" };
+    read_post_handler(fixture.post_json, "/api/translation/files/generate")(request);
+    expect(fixture.generate_files).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
+  it("备份路由转交工程身份和文件名", () => {
+    const fixture = create_route_fixture();
+    const create_body = { projectId: "p1" };
+    const list_body = { projectId: "p2" };
+    const restore_body = { projectId: "p3", file: "2026-01-01_manual.lg.zip" };
+
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/create")(create_body),
+    ).toEqual({ backup: { file: "manual.lg.zip" }, projectId: "p1" });
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/list")(list_body),
+    ).toEqual({ backups: [], projectId: "p2" });
+    expect(
+      read_post_handler(fixture.post_json, "/api/session/project/backup/restore")(restore_body),
+    ).toEqual({ restored: restore_body.file });
+    expect(fixture.create_project_backup).toHaveBeenCalledWith(create_body);
+    expect(fixture.list_project_backups).toHaveBeenCalledWith(list_body);
+    expect(fixture.restore_project_backup).toHaveBeenCalledWith(restore_body);
+  });
+
+  it("组合选模载荷原样转交唯一选模入口", () => {
+    const fixture = create_route_fixture();
+    const request = { target: "agent_batch_translation", model_id: "a", thinking_level: "HIGH" };
+    expect(read_post_handler(fixture.post_json, "/api/models/select")(request)).toEqual({
+      selected: request,
+    });
+    expect(fixture.select_model).toHaveBeenCalledExactlyOnceWith(request);
+  });
+});
+
+/** 每个行为独立注册一次，避免跨测试共享 mock 调用历史。 */
+function create_route_fixture() {
+  const catalog_snapshot = { instance_id: "catalog", started_at: 100, revision: 1 };
+  const app = new Hono();
+  const post_json = vi.fn();
+  const start_task = vi.fn(() => ({ accepted: true }));
+  const batch_task_snapshot = { revision: 7, activity: null, tasks: [] };
+  const stop_tasks = vi.fn(async () => true);
+  const acknowledgement = { revision: 7 };
+  const input_command = vi.fn(async () => acknowledgement);
+  const input_command_status = vi.fn(() => acknowledgement);
+  const resolve_question = vi.fn(() => acknowledgement);
+  const update_queued_message = vi.fn(() => acknowledgement);
+  const delete_queued_message = vi.fn(() => acknowledgement);
+  const reorder_queued_messages = vi.fn(() => acknowledgement);
+  const compact_context = vi.fn(async () => acknowledgement);
+  const stop = vi.fn(() => acknowledgement);
+  const reset = vi.fn(async () => acknowledgement);
+  const read_tool_image = vi.fn();
+  const update_settings = vi.fn((request: JsonRecord) => ({ settings: request }));
+  const generate_files = vi.fn();
+  const select_model = vi.fn((request: JsonRecord) => ({ selected: request }));
+  const create_project_backup = vi.fn((body: JsonRecord) => ({
+    backup: { file: "manual.lg.zip" },
+    projectId: body.projectId,
+  }));
+  const list_project_backups = vi.fn((body: JsonRecord) => ({
+    backups: [],
+    projectId: body.projectId,
+  }));
+  const restore_project_backup = vi.fn((body: JsonRecord) => ({ restored: body.file }));
+  const create_safety_backup = vi.fn(async () => undefined);
+  const acp = {
+    check_status: vi.fn(async () => ({ status: "connected" })),
+  };
+  const logout_result = { snapshot: { connected: false }, models: { models: [] } };
+  const agent = {
+    read_snapshot: vi.fn(async () => ({
+      revision: 0,
+      state: "idle",
+      pendingDecision: null,
+      entries: [],
+      skills: [],
+      inputQueue: { paused: false, canSendNow: false, items: [] },
+      doing: null,
+      context: { tokens: null, compactable: false, limits: null },
+    })),
+    assert_chat_identity: vi.fn(),
+    read_tool_image,
+    input_command,
+    input_command_status,
+    resolve_question,
+    update_queued_message,
+    delete_queued_message,
+    reorder_queued_messages,
+    compact_context,
+    stop,
+    reset,
+  } as unknown as AgentService;
+  const services = {
+    modelCatalog: { get_snapshot: () => catalog_snapshot },
+    create_project_backup,
+    list_project_backups,
+    restore_project_backup,
+    create_safety_backup,
+    app: { metadata: {}, settings: { update_app_settings: update_settings } },
+    lifecycle: {},
+    projects: {
+      require: (_projectId: string) => ({
+        path: "E:/demo.lg",
+        agent,
+        batchTranslation: { start: start_task },
+        batchTasks: { build_snapshot: () => batch_task_snapshot, request_stop: stop_tasks },
+        generation: { generate_files },
+      }),
+    },
+    proofreading: { query: {}, commands: {} },
+    quality: { statistics: {}, rules: {}, prompts: {} },
+    files: { preview: {}, translationGeneration: { generate_files } },
+    acp,
+    model: {
+      logout_chatgpt: () => logout_result,
+      get_selection_snapshot: vi.fn(() => ({
+        model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
+        models: [],
+        providers: [],
+      })),
+      select_model,
+    },
+    batchTranslation: { start: start_task },
+    runtime: {
+      getSnapshot: vi.fn(() => ({ runtime: { revision: 0, owner: null } })),
+    },
+  } as unknown as BackendServices<AgentService>;
+
+  register_api_routes({
+    app,
+    services,
+    personality: { read: vi.fn(), save: vi.fn() },
+    skills: {
+      delete: vi.fn(),
+      snapshot: vi.fn(),
+      read_reference_skills: vi.fn(),
+      set_enabled: vi.fn(),
+      tree: vi.fn(),
+      read_file: vi.fn(),
+      save_file: vi.fn(),
+      change_file: vi.fn(),
+      reorder: vi.fn(),
+    },
+    postJson: post_json,
+    request: (method, route, handler) =>
+      method === "GET"
+        ? register_api_request(app, method, route, handler, (error) => {
+            throw error;
+          })
+        : post_json(route, handler),
+    createEventStreamResponse: vi.fn(),
+    readLogFiles: vi.fn(),
+    readLogPage: vi.fn(),
+    readLogDetail: vi.fn(),
+    recordRendererError: vi.fn(),
+  });
+  return {
+    catalog_snapshot,
+    app,
+    post_json,
+    compact_context,
+    delete_queued_message,
+    reset,
+    read_tool_image,
+    input_command,
+    input_command_status,
+    resolve_question,
+    reorder_queued_messages,
+    update_queued_message,
+    start_task,
+    batch_task_snapshot,
+    stop_tasks,
+    stop,
+    update_settings,
+    generate_files,
+    select_model,
+    create_project_backup,
+    list_project_backups,
+    restore_project_backup,
+    create_safety_backup,
+    logout_result,
+    acp,
+  };
+}
+
+/** 读取已注册 POST handler，缺失路径立即给出可定位错误。 */
+function read_post_handler(
+  post_json: ReturnType<typeof vi.fn>,
+  route_path: string,
+): ApiJsonHandler {
+  const handler = post_json.mock.calls.find(([candidate]) => candidate === route_path)?.[1];
+  if (typeof handler !== "function") throw new Error(`POST 路由未注册：${route_path}`);
+  return handler as ApiJsonHandler;
+}

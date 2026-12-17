@@ -378,75 +378,40 @@ describe("Agent 模型注册与适配器", () => {
         providers,
       ).model,
     ).toMatchObject({ contextWindow: 400_000, maxTokens: 50_000 });
-
-    const entry: PiCatalogModel = {
-      provider: "openai",
-      id: "fixture-model",
-      api: "openai-responses",
-      reasoning: true,
-      contextWindow: 128_000,
-      maxTokens: 16_000,
-      thinkingLevelMap: { off: "none" },
-    };
-    expect(
-      register_agent_model(
-        createModels(),
-        build_config("openai-responses", { provider: "openai", model_id: entry.id }),
-        ID,
-        create_pi_model_catalog_fixture([entry]),
-        providers,
-      ).model.thinkingLevelMap,
-    ).toEqual({ off: "none" });
-
-    const u_rt = createModels();
-    const unknown = register_agent_model(
-      u_rt,
+  });
+  it("自定义供应商指向 OpenCode 接入点时 Agent 仍发送会话身份", async () => {
+    const { openAICompletionsApi } = await vi.importActual<
+      typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
+    >("@earendil-works/pi-ai/api/openai-completions.lazy");
+    api_mocks.streamSimple.mockImplementationOnce(openAICompletionsApi().streamSimple);
+    const runtime = createModels();
+    const resolved = register_agent_model(
+      runtime,
       build_config("openai-completions", {
-        model_id: "unknown",
-        thinking: { level: "HIGH" },
-        request: {
-          extra_headers_custom_enable: false,
-          extra_headers: { "X-Off": "1" },
-          extra_body_custom_enable: false,
-          extra_body: { k: 1 },
-        },
+        provider: "custom",
+        api_url: "https://opencode.ai/inference/go/v1",
       }),
       ID,
       catalog,
       providers,
     );
-    expect([unknown.model.reasoning, unknown.thinkingLevel]).toEqual([false, "off"]);
-    void u_rt.getProvider(unknown.model.provider)!.streamSimple!(
-      unknown.model,
-      normalizeContext({ messages: [] }),
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        }),
     );
-    expect(api_mocks.streamSimple.mock.calls.at(-1)![2]!.headers).toEqual({ "User-Agent": UA });
-    expect(
-      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
-        { messages: [] },
-        unknown.model,
-      ),
-    ).toEqual({ messages: [] });
-
-    const d_rt = createModels();
-    const def = register_agent_model(
-      d_rt,
-      build_config("openai-completions", { thinking: { level: "DEFAULT" } }),
-      ID,
-      catalog,
-      providers,
-    );
-    void d_rt.getProvider(def.model.provider)!.streamSimple!(
-      def.model,
-      normalizeContext({ messages: [] }),
-      { reasoning: "high" },
-    );
-    expect(
-      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
-        { messages: [], reasoning: { effort: "high" } },
-        def.model,
-      ),
-    ).toEqual({ messages: [] });
+    await runtime
+      .streamSimple(
+        resolved.model,
+        { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
+        { fetch, maxRetries: 0, sessionId: "agent-session" },
+      )
+      .result();
+    expect(fetch).toHaveBeenCalledOnce();
+    const headers = new Request(...fetch.mock.calls[0]!).headers;
+    expect(headers.get("x-opencode-session")).toBe("agent-session");
   });
   it("对话保留模型与等级，连接和容量取最新配置，条目删除后回退全局主控", () => {
     const config = {

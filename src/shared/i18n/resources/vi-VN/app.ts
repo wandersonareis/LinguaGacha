@@ -323,6 +323,8 @@ export const vi_vn_app = {
     model_response_invalid: "Mô hình trả về dữ liệu không hợp lệ …",
     request_failed: "Yêu cầu thất bại: {ERROR} …",
     request_timeout: "Yêu cầu mạng quá thời gian",
+    request_retry_exhausted:
+      "Đã thử lại {COUNT} lần liên tiếp không có phản hồi mạng, đã dừng yêu cầu",
     batch_translation_ended: "Tác vụ dịch hàng loạt đã kết thúc …",
     batch_request_ended: "Tác vụ gửi yêu cầu hàng loạt đã kết thúc …",
     api_test_timeout: "Yêu cầu quá thời gian ({SECONDS} giây)",
@@ -330,4 +332,31 @@ export const vi_vn_app = {
   },
   sort: { ascending: "Tăng dần", descending: "Giảm dần", clear: "Bỏ sắp xếp" },
   language_role: { source: "Ngôn ngữ nguồn", target: "Ngôn ngữ đích" },
+  project_storage: {
+    title: "Lưu trữ dự án",
+    description:
+      "Đặt vị trí bản dịch và sao lưu của dự án hiện tại; để trống là dùng mặc định của ứng dụng.",
+    mode: {
+      title: "Vị trí lưu bản dịch",
+      description: "Thiết lập dự án được ưu tiên hơn mặc định ứng dụng.",
+      inherit: "Theo mặc định ứng dụng",
+      project: "Cùng thư mục với tệp dự án",
+      fixed: "Thư mục cố định",
+      manual: "Chọn thủ công mỗi lần",
+    },
+    fixed_path: {
+      title: "Thư mục cố định",
+      description: "Thư mục chứa bản dịch ở chế độ cố định.",
+      unset: "Chưa chọn thư mục",
+    },
+    backup_directory: {
+      title: "Thư mục sao lưu",
+      description:
+        "Sao lưu dự án được ghi vào thư mục này; để trống sẽ dùng thư mục sao lưu mặc định.",
+      unset: "Dùng thư mục sao lưu mặc định",
+    },
+    action: { choose: "Chọn thư mục" },
+    reset: "Khôi phục mặc định",
+    saved: "Đã lưu thiết lập lưu trữ dự án",
+  },
 } satisfies LocaleMessageSchema<typeof zh_cn_app>;

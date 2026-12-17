@@ -129,9 +129,14 @@ export async function discover_sources(
   source_paths: readonly string[],
   fs: NativeFs,
   signal?: AbortSignal,
+  plugin_extensions: readonly string[] = [],
 ): Promise<DiscoveredSource[]> {
   const entries: DiscoveredSource[] = [],
     visited = new Set<string>();
+  const allowed_extensions = new Set([
+    ...SOURCE_FILE_TYPES.keys(),
+    ...plugin_extensions.map((extension) => extension.toLowerCase()),
+  ]);
   /** 每个物理来源只探测一次，普通目录按稳定顺序展开。 */
   async function visit(source_path: string, source_root: string): Promise<void> {
     signal?.throwIfAborted();
@@ -172,7 +177,7 @@ export async function discover_sources(
         return;
       }
       if (entry.source.kind === "file") {
-        if (!SOURCE_FILE_TYPES.has(path.extname(source_path).toLowerCase())) return;
+        if (!allowed_extensions.has(path.extname(source_path).toLowerCase())) return;
         // 只有普通目录才会递归到子项，沿用入口目录名及其下的路径。
         if (!explicit) entry.file_path = path.relative(path.dirname(source_root), source_path);
       }

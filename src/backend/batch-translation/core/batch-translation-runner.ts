@@ -15,7 +15,7 @@ import type { BatchTranslationOperation } from "../../../domain/batch-translatio
 import type { BatchTranslationProjectStore } from "../batch-translation-project-store";
 import { build_translation_plan } from "../planning/translation-planner";
 import type { TextQualitySnapshot } from "../../../shared/text/text-processing";
-import { AppError } from "../../../shared/error";
+import { AppError, log_error_from_message } from "../../../shared/error";
 import { prepare_translation_targets } from "../planning/translation-targets";
 
 import { PromptBuilder } from "../work-unit/work-unit-prompt-builder";
@@ -142,6 +142,9 @@ export class BatchTranslationRunner {
           ),
         on_state: (state) => this.task_runtime.update_request_state(handle, state),
         on_failure: (error) => log_batch_request_failure(log, "engine", error, t),
+        timeout_error: () => log_error_from_message(t("app.log.request_timeout")),
+        retry_exhausted_message: (attempts) =>
+          t("app.log.request_retry_exhausted", { COUNT: String(attempts) }),
       });
       const pipeline = new TranslationPipeline({
         read_concurrency_limit: () => session.read_concurrency_limit(),
