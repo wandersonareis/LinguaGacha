@@ -26,8 +26,8 @@ const SNAPSHOT = {
   available: true,
   plugins: [
     {
-      id: "ffx",
-      name: "FFX Resources",
+      id: "ff-series",
+      name: "FF Series Resources",
       description: "FFX 文本格式",
       version: "1.0.0",
       api_version: 1,
@@ -92,7 +92,7 @@ describe("PluginsPage", () => {
   it("展示内置与第三方插件及诊断", async () => {
     await render();
     expect(mocks.api_fetch).toHaveBeenCalledWith("/api/plugins/snapshot", {});
-    expect(container.textContent).toContain("FFX Resources");
+    expect(container.textContent).toContain("FF Series Resources");
     expect(container.textContent).toContain(t("plugins_page.builtin"));
     expect(container.textContent).toContain(t("plugins_page.third_party"));
     expect(container.textContent).toContain("E:/plugins/broken");
@@ -110,7 +110,7 @@ describe("PluginsPage", () => {
     await render();
     await act(async () => button(t("plugins_page.action.disable")).click());
     expect(mocks.api_fetch).toHaveBeenCalledWith("/api/plugins/enabled", {
-      id: "ffx",
+      id: "ff-series",
       enabled: false,
     });
     expect(mocks.push_toast).toHaveBeenCalledWith("success", t("plugins_page.feedback.disabled"));
@@ -144,6 +144,6 @@ describe("PluginsPage", () => {
 
     mocks.api_fetch.mockResolvedValueOnce(SNAPSHOT);
     await act(async () => button(t("app.action.retry")).click());
-    expect(container.textContent).toContain("FFX Resources");
+    expect(container.textContent).toContain("FF Series Resources");
   });
 });

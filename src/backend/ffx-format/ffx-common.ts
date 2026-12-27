@@ -18,10 +18,16 @@ export type FfxExtra = {
   ffx_hash?: string;
   ffx_divergent?: boolean;
   ffx_metadata?: Record<string, unknown>;
-  ffx_format_version?: 1 | 2;
+  ffx_format_version?: 1 | 2 | 3 | 4;
   ffx_source_lang?: string;
   ffx_target_lang?: string;
   ffx_translations?: Record<string, FfxTranslation | undefined>;
+  ffx_line_keys?: Record<string, string>;
+  ffx_character?: string;
+  ffx_kind?: string;
+  ffx_original?: Record<string, string>;
+  ffx_missingInOriginal?: boolean;
+  ffx_missingInTranslated?: boolean;
 };
 
 /** Lê o extra_field do item; ausência de valor vira objeto vazio. */

@@ -1,11 +1,12 @@
 import { FfxJsonTool } from "./json-tool";
+import { is_gtk1, parse_gtk1 } from "./textkey";
 import { create_ffx_item, type FfxItem } from "./types";
 
-/** Formato Strings (java-like) do FFX Resources; v1/v2 compartilham a linha. */
+/** Formato Strings (java-like) do FFX Resources; v1-v4 compartilham a linha. */
 export const FFX_STRINGS_FILE_TYPE = "FFX_STRINGS";
 
 // U+2551 BOX DRAWINGS DOUBLE VERTICAL: liga a chave ao hash de identidade.
-export const STRINGS_DELIMITER = "║";
+export const STRINGS_DELIMITER = "\u2551";
 
 // Separa o hash de identidade do valor da linha.
 export const STRINGS_SEPARATOR = " = ";
@@ -14,7 +15,7 @@ export const STRINGS_SEPARATOR = " = ";
 export const STRINGS_SOURCE_MARK = `${STRINGS_DELIMITER}source = `;
 export const STRINGS_TARGET_MARK = `${STRINGS_DELIMITER}target = `;
 
-/** Metadados de um bloco; version/source/target só existem no v2. */
+/** Metadados de um bloco; version/source/target só existem do v2 em diante. */
 export type StringsMetadata = {
   key?: string;
   rowCount?: number;
@@ -35,6 +36,8 @@ export type StringsTranslation = {
 export type StringsExtra = {
   ffx_key?: string;
   ffx_name?: string;
+  ffx_row_key?: string;
+  ffx_line_keys?: Record<string, string>;
   ffx_metadata?: StringsMetadata;
   ffx_translations?: Record<string, StringsTranslation | undefined>;
   ffx_divergent?: boolean;
@@ -45,6 +48,9 @@ export type StringsRow = {
   id: string;
   name: string;
   index: number;
+  row_key: string;
+  line_keys: Map<string, string>;
+  source_text: string;
   translations: Map<string, StringsTranslation>;
 };
 
@@ -81,6 +87,7 @@ type StringsLine = {
   ref: boolean;
   source: string;
   target: string;
+  row_key: string;
 };
 
 /** Reconhece o formato pela presença de um header ou de uma linha de dados. */
@@ -130,10 +137,16 @@ export function scan_strings_blocks(text: string): StringsBlock[] {
       continue;
     }
 
+    const version = metadata.version ?? 1;
     // A linha de conteúdo é parseada sem trim: espaços nas pontas do valor
     // fazem parte do texto (o formato os preserva).
-    const parsed = parse_strings_line(rawLine);
-    if (parsed === null) continue;
+    const parsed = parse_strings_line(rawLine, version);
+    if (parsed === null) {
+      if (version === 4) {
+        throw new Error(`FFX Strings v4: linha inválida sem k=<gtk1>: ${JSON.stringify(line)}`);
+      }
+      continue;
+    }
 
     const block = ensure_block();
     const rowKey = `${parsed.id}\u0000${parsed.name}\u0000${parsed.index}`;
@@ -143,9 +156,25 @@ export function scan_strings_blocks(text: string): StringsBlock[] {
         id: parsed.id,
         name: parsed.name,
         index: parsed.index,
+        row_key: "",
+        line_keys: new Map(),
+        source_text: "",
         translations: new Map(),
       };
       block.rows.set(rowKey, row);
+    }
+
+    // Identidade da row nas gramáticas portáveis (v3/v4), como no ff-resources.
+    if (version === 3 && parsed.row_key !== "") row.row_key = parsed.row_key;
+    if (version >= 4 && parsed.row_key !== "") {
+      if (parsed.lang === metadata.source) {
+        row.row_key = parsed.row_key;
+      } else if (parsed.lang === metadata.target && row.source_text === "") {
+        row.row_key = parsed.row_key;
+      } else if (row.row_key === "" || !is_gtk1(row.row_key)) {
+        row.row_key = parsed.row_key;
+      }
+      row.line_keys.set(parsed.lang, parsed.row_key);
     }
 
     if (parsed.ref) {
@@ -157,6 +186,10 @@ export function scan_strings_blocks(text: string): StringsBlock[] {
         target: parsed.target,
       });
       continue;
+    }
+
+    if (version >= 2 && parsed.lang === metadata.source) {
+      row.source_text = parsed.value;
     }
 
     if (!table.has(parsed.hash)) table.set(parsed.hash, parsed.value);
@@ -186,10 +219,14 @@ export function create_strings_item(
 ): FfxItem {
   const translations: Record<string, StringsTranslation> = {};
   for (const [lang, translation] of row.translations) translations[lang] = translation;
+  const line_keys: Record<string, string> = {};
+  for (const [lang, key] of row.line_keys) line_keys[lang] = key;
 
   const extra: StringsExtra = {
     ffx_key: row.id,
     ...(row.name === "" ? {} : { ffx_name: row.name }),
+    ...(row.row_key === "" ? {} : { ffx_row_key: row.row_key }),
+    ...(Object.keys(line_keys).length === 0 ? {} : { ffx_line_keys: line_keys }),
     ffx_metadata: metadata,
     ffx_translations: translations,
     ffx_divergent: false,
@@ -234,7 +271,7 @@ export function escape_strings_value(value: string): string {
     .replace(/\\/gu, "\\\\")
     .replace(/\r/gu, "\\r")
     .replace(/\n/gu, "\\n")
-    .replace(/║/gu, "\\║");
+    .replaceAll(STRINGS_DELIMITER, `\\${STRINGS_DELIMITER}`);
 }
 
 /** Hash de identidade estável para linhas sem hash (o import usa o texto). */
@@ -285,10 +322,9 @@ function read_strings_metadata(line: string): StringsMetadata {
 
 /**
  * Decompõe uma linha com âncora à direita: último campo = lang,
- * penúltimo = index, prefixo = id ou id:name. Campos futuros crescem pela
- * esquerda, como no ff-resources.
+ * penúltimo = index, prefixo = id[:name][:k=<chave>].
  */
-function parse_strings_line(line: string): StringsLine | null {
+function parse_strings_line(line: string, version: number): StringsLine | null {
   const separatorIndex = line.indexOf(STRINGS_SEPARATOR);
   if (separatorIndex < 0) return null;
   const left = line.slice(0, separatorIndex);
@@ -310,8 +346,29 @@ function parse_strings_line(line: string): StringsLine | null {
   if (lang === "" || !Number.isSafeInteger(index)) return null;
 
   const leftFields = fields.slice(0, -2);
+  let rowKey = "";
+  if (
+    version >= 3 &&
+    leftFields.length > 0 &&
+    leftFields[leftFields.length - 1]!.startsWith("k=")
+  ) {
+    rowKey = leftFields[leftFields.length - 1]!.slice(2);
+    leftFields.pop();
+  }
+  if (version === 4) {
+    if (rowKey === "") {
+      throw new Error(
+        `FFX Strings v4: linha sem o campo k=<gtk1> na chave ${JSON.stringify(keyPart)}`,
+      );
+    }
+    try {
+      parse_gtk1(rowKey);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`FFX Strings v4: k= não é gtk1: ${detail}`);
+    }
+  }
   if (leftFields.length === 0) return null;
-  // Com nome: id:name:index:lang. Sem nome: id:index:lang.
   const name = leftFields.length > 1 ? (leftFields[leftFields.length - 1] ?? "") : "";
   const id =
     leftFields.length > 1 ? (leftFields[leftFields.length - 2] ?? "") : (leftFields[0] ?? "");
@@ -330,6 +387,7 @@ function parse_strings_line(line: string): StringsLine | null {
     ref,
     source: projection.source,
     target: projection.target,
+    row_key: rowKey,
   };
 }
 
@@ -369,7 +427,7 @@ function unescape_strings_value(value: string): string {
   return out.join("");
 }
 
-/** Separa as projeções v1 (`║source = …`, `║target = …`) do valor literal. */
+/** Separa as projeções v1 (`║source = .`, `║target = .`) do valor literal. */
 function split_strings_projection(raw: string): { value: string; source: string; target: string } {
   const sourceIndex = index_unescaped(raw, STRINGS_SOURCE_MARK);
   if (sourceIndex >= 0) {

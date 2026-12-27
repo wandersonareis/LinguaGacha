@@ -6,6 +6,8 @@ import { build } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const plugins_root = path.join(root, "builtin", "plugins");
+const plugin_id = "ff-series";
+const plugin_root = path.join(plugins_root, plugin_id);
 const external = (id) =>
   id.startsWith("node:") || id === "original-fs" || builtinModules.includes(id);
 
@@ -31,23 +33,20 @@ async function bundle(entry, out_dir, file_name) {
   });
 }
 
-await mkdir(path.join(plugins_root, "ffx"), { recursive: true });
+await rm(path.join(plugins_root, "ffx"), { recursive: true, force: true });
+await mkdir(plugin_root, { recursive: true });
 await rm(path.join(plugins_root, "plugin-host.mjs"), { force: true });
-await rm(path.join(plugins_root, "ffx", "index.mjs"), { force: true });
+await rm(path.join(plugin_root, "index.mjs"), { force: true });
 
 await bundle(
   path.join(root, "src", "backend", "plugin", "host-entry.ts"),
   plugins_root,
   "plugin-host.mjs",
 );
-await bundle(
-  path.join(root, "src", "plugins", "ffx", "index.ts"),
-  path.join(plugins_root, "ffx"),
-  "index.mjs",
-);
+await bundle(path.join(root, "src", "plugins", plugin_id, "index.ts"), plugin_root, "index.mjs");
 await cp(
-  path.join(root, "src", "plugins", "ffx", "manifest.json"),
-  path.join(plugins_root, "ffx", "manifest.json"),
+  path.join(root, "src", "plugins", plugin_id, "manifest.json"),
+  path.join(plugin_root, "manifest.json"),
 );
 
-console.log("[plugins] host and ffx plugin built.");
+console.log(`[plugins] host and ${plugin_id} plugin built.`);

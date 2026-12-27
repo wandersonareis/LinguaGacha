@@ -1,5 +1,6 @@
 import { FfxJsonTool } from "./json-tool";
 import type { FfxFormatPorts } from "./ports";
+import { parse_gtk1 } from "./textkey";
 import { create_ffx_item, read_ffx_translation, type FfxItem } from "./types";
 
 /** FFX PO 与其它 FFX 格式共用条目身份，扩展名识别后由内容校验确认。 */
@@ -19,6 +20,7 @@ type PoImportMeta = Readonly<{
   field?: string;
   lang?: string;
   hash?: string;
+  key?: string;
 }>;
 
 type PoEntry = {
@@ -43,6 +45,8 @@ type PoExtraField = {
   ffx_key?: string;
   ffx_po_name?: string;
   ffx_po_field?: string;
+  ffx_row_key?: string;
+  ffx_format_version?: number;
   ffx_metadata?: { key?: string; id?: string };
   ffx_source_lang?: string;
   ffx_target_lang?: string;
@@ -61,6 +65,8 @@ export function is_po_document(text: string): boolean {
 export function read_po_items(text: string, rel_path: string): FfxItem[] {
   const items: FfxItem[] = [];
   const pair = read_po_language_pair(text);
+  const declaredVersion = read_po_format_version(text);
+  const version = declaredVersion >= 1 ? declaredVersion : 1;
   for (const entry of parse_po(text)) {
     if (entry.plural) continue;
     if (entry.msgctxt === "" && entry.msgid === "") continue; // 头部没有条目坐标。
@@ -76,6 +82,15 @@ export function read_po_items(text: string, rel_path: string): FfxItem[] {
       (context.index >= 0 ? context.index : reference.index >= 0 ? reference.index : 0);
     const field = meta?.field ?? context.field;
     const hash = strip_hash_prefix(meta?.hash ?? "");
+    const rowKey = meta?.key ?? "";
+    if (version >= 4 && rowKey !== "") {
+      try {
+        parse_gtk1(rowKey.trim());
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`FFX PO: chave da row ${key}[${index}] não é gtk1 (v4): ${detail}`);
+      }
+    }
     const sourceLang = meta?.lang ?? pair.source;
     const translations: Record<string, PoTranslation> = {
       [sourceLang]: { text: entry.msgid, hash, source: entry.msgid, target: entry.msgstr },
@@ -87,6 +102,8 @@ export function read_po_items(text: string, rel_path: string): FfxItem[] {
       ffx_key: key,
       ffx_po_name: name,
       ...(field === "" ? {} : { ffx_po_field: field }),
+      ...(rowKey === "" ? {} : { ffx_row_key: rowKey }),
+      ffx_format_version: version,
       ffx_metadata: { key, id: name },
       ffx_source_lang: sourceLang,
       ffx_target_lang: pair.target,
@@ -117,6 +134,7 @@ export function render_po(items: readonly FfxItem[], language: string): string {
   const extras = items.map((item) => read_extra_field(item.extra_field));
   const sourceLang = extras.find((extra) => extra.ffx_source_lang)?.ffx_source_lang ?? "us";
   const targetLang = extras.find((extra) => extra.ffx_target_lang)?.ffx_target_lang ?? "br";
+  const version = Math.max(1, ...extras.map((extra) => extra.ffx_format_version ?? 1));
   for (const [index, item] of items.entries()) {
     const extra = extras[index]!;
     const translations = extra.ffx_translations ?? {};
@@ -128,6 +146,7 @@ export function render_po(items: readonly FfxItem[], language: string): string {
     if (key === "") continue;
     const name = extra.ffx_po_name ?? extra.ffx_metadata?.id ?? item.tag;
     const field = extra.ffx_po_field ?? "";
+    const rowKey = extra.ffx_row_key ?? "";
     const meta = {
       file: key,
       name,
@@ -135,6 +154,7 @@ export function render_po(items: readonly FfxItem[], language: string): string {
       ...(field === "" ? {} : { field }),
       lang: sourceLang,
       hash: add_hash_prefix(source_entry?.hash ?? ""),
+      ...(version >= 3 && rowKey !== "" ? { key: rowKey } : {}),
     };
     const lines = [`#. ${IMPORT_PREFIX} ${JSON.stringify(meta)}`];
     for (const [lang, translation] of Object.entries(translations)) {
@@ -147,7 +167,7 @@ export function render_po(items: readonly FfxItem[], language: string): string {
     lines.push(`msgstr "${escape_po(target)}"`);
     blocks.push(lines.join("\n"));
   }
-  return [render_header(language, sourceLang, targetLang), ...blocks].join("\n\n") + "\n";
+  return [render_header(language, sourceLang, targetLang, version), ...blocks].join("\n\n") + "\n";
 }
 
 /** Grava o artefato PO no diretório de tradução. */
@@ -162,7 +182,7 @@ export async function write_ffx_po(
 }
 
 /** 与 FFX Resources 产物同形的 gettext 头，导入时不参与条目构建。 */
-function render_header(language: string, source: string, target: string): string {
+function render_header(language: string, source: string, target: string, version: number): string {
   return [
     'msgid ""',
     'msgstr ""',
@@ -171,6 +191,7 @@ function render_header(language: string, source: string, target: string): string
     '"Content-Type: text/plain; charset=UTF-8\\n"',
     '"Content-Transfer-Encoding: 8bit\\n"',
     `"Language: ${escape_po(language)}\\n"`,
+    ...(version >= 2 ? [`"X-Format-Version: ${version}\\n"`] : []),
     `"X-Source-Language: ${escape_po(source)}\\n"`,
     `"X-Target-Language: ${escape_po(target)}\\n"`,
   ].join("\n");
@@ -180,6 +201,13 @@ function read_po_language_pair(text: string): { source: string; target: string }
   const source = /X-Source-Language:\s*([A-Za-z0-9-]+)/u.exec(text)?.[1]?.toLowerCase();
   const target = /X-Target-Language:\s*([A-Za-z0-9-]+)/u.exec(text)?.[1]?.toLowerCase();
   return { source: source ?? "us", target: target ?? "br" };
+}
+
+function read_po_format_version(text: string): number {
+  const raw = /X-Format-Version:\s*(\d+)/u.exec(text)?.[1];
+  if (raw === undefined) return 0;
+  const version = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(version) && version >= 0 ? version : 0;
 }
 
 function read_extra_field(value: FfxItem["extra_field"]): PoExtraField {
@@ -376,6 +404,7 @@ function read_import_meta(entry: PoEntry): PoImportMeta | null {
       const field = read_text(record["field"]);
       const lang = read_text(record["lang"]);
       const hash = read_text(record["hash"]);
+      const rowKey = read_text(record["key"]);
       return {
         ...(file === undefined ? {} : { file }),
         ...(name === undefined ? {} : { name }),
@@ -383,6 +412,7 @@ function read_import_meta(entry: PoEntry): PoImportMeta | null {
         ...(field === undefined ? {} : { field }),
         ...(lang === undefined ? {} : { lang }),
         ...(hash === undefined ? {} : { hash }),
+        ...(rowKey === undefined ? {} : { key: rowKey }),
       };
     } catch {
       return null;

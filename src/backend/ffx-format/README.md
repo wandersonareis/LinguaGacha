@@ -1,9 +1,10 @@
 # ffx-format
 
-宿主无关的 FFX Resources 文本格式模块。支持 JSON、CSV、XLSX、Strings（v1/v2）和 PO，
-负责识别、读取和写回，不依赖 LinguaGacha 的工程、数据库、日志或设置。JSON 按
-`metadata.format_version` 检测版本，CSV/XLSX 按 header 的列名和顺序检测版本；v1 与 v2
-都可读可写。
+宿主无关的 FFX Resources 文本格式模块。支持 JSON、CSV、XLSX、Strings 和 PO 的
+v1-v4，负责识别、读取和写回，不依赖 LinguaGacha 的工程、数据库、日志或设置。
+JSON 按 `metadata.format_version` 检测版本，CSV/XLSX 按 header 的列名和顺序检测
+版本，Strings 按块 header 检测版本，PO 按 `X-Format-Version` 检测版本；v1、v2、
+v3 与 v4 都可读可写。
 
 ## 边界
 
@@ -33,30 +34,34 @@ await format.write_to_path(items, paths, asset_reader);
 |---|---|
 | `FFXFormat.read_from_stream` | 按扩展名/内容识别并返回 `{ items, file_type }` |
 | `FFXFormat.write_to_path` | 按文件类型分组写回译文目录 |
-| `read_ffx_json` / `write_ffx_json` | JSON（metadata/rows） |
-| `read_ffx_csv` / `write_ffx_csv` | CSV（8 或 10 列） |
-| `read_ffx_xlsx` / `write_ffx_xlsx` | XLSX（8 或 10 列） |
-| `read_ffx_strings` / `write_ffx_strings` | Strings v1/v2，保留引用与转义 |
-| `read_po_items` / `write_ffx_po` | gettext PO，保留注释、上下文和复数结构 |
+| `read_ffx_json` / `write_ffx_json` | JSON（metadata/rows，v1-v4） |
+| `read_ffx_csv` / `write_ffx_csv` | CSV（v1-v3 的 8/10/11 列，v4 的 key/text/divergent） |
+| `read_ffx_xlsx` / `write_ffx_xlsx` | XLSX（同 CSV 的列布局） |
+| `read_ffx_strings` / `write_ffx_strings` | Strings v1-v4，保留引用、转义与 gtk1 |
+| `read_po_items` / `write_ffx_po` | gettext PO v1-v4，保留注释、上下文和语言参考 |
 
 识别规则：
 
 - `.po` 必须包含 gettext `msgid`/`msgstr`。
-- `.json` 必须包含 `metadata`/`rows` 结构，否则交给宿主其它 JSON 处理；v2 必须声明
-  `format_version`、`source_lang` 和 `target_lang`，未知版本或混合版本会拒绝。
-- `.csv` 和 `.strings` 由扩展名进入；`.xlsx` 由表头确认。CSV/XLSX 接受 v1 的 8/10 列和
-  v2 的 10 列；v1 的 8 列没有目标字段，写入时升级为 v1 的 10 列，其余保留原 header/版本。
+- `.json` 必须包含 `metadata`/`rows` 结构，否则交给宿主其它 JSON 处理；v2/v3/v4
+  必须声明 `format_version`、`source_lang` 和 `target_lang`，未知版本或混合版本会拒绝；
+  v4 的 row `key` 非空时必须是 gtk1（空值允许）。
+- `.csv` 和 `.strings` 由扩展名进入；`.xlsx` 由表头确认。CSV/XLSX 接受 v1 的 8/10 列、
+  v2 的 10 列、v3 的 11 列和 v4 的 `key,text,divergent`；v1 的 8 列没有目标字段，
+  写入时升级为 v1 的 10 列，其余保留原 header/版本。
 - 已保存的 `FFX_*` 身份优先于内容推断。
 
 ## 不变式
 
-- v2 的源/目标语言来自产物声明；v1 使用历史默认 `us`/`br`，PO 也保留声明的语言对。
+- v2-v4 的源/目标语言来自产物声明；v1 使用历史默认 `us`/`br`，PO 保留声明的语言对。
 - `target_language` 只影响 PO 的显示头，不改变其它格式的槽位。
 - 译文写回只接受 `PROCESSED` 状态；其余状态保留原资产。
 - 哈希在产物中带 `$` 前缀，在 `extra_field` 中保存纯十六进制；新目标文本使用 XXH64。
 - JSON/CSV/XLSX 只改写原文对应字段或目标语言行，保留未知列、样式、注释和结构。
 - 源文本为空不会中止整个文件；优先使用同 row 的非目标语言参考，绝不把目标译文当源文。
-- Strings 的每个块独立选择 v1/v2；未知版本直接拒绝。
+- v3 保留 legacy SourceKey（JSON `key`、tabular `row_key`、Strings `k=`、PO `key`）；
+  v4 校验并保留 gtk1，新增目标行/行语言键从源键按 locale 派生，目标哈希继承源哈希。
+- Strings 的每个块独立选择 v1-v4；未知版本直接拒绝。
 
 ## 宿主接入
 

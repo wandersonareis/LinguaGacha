@@ -2,13 +2,18 @@ import type { FfxFormatPorts } from "./ports";
 import type { StringsMetadata, StringsWriteBlock, StringsWriteRow } from "./strings-common";
 import { read_strings_extra, scan_strings_blocks } from "./strings-common";
 import { read_strings_v1_block, render_strings_v1 } from "./strings-v1";
-import { read_strings_v2_block, render_strings_v2 } from "./strings-v2";
+import {
+  read_strings_v2_block,
+  render_strings_v2,
+  render_strings_v3,
+  render_strings_v4,
+} from "./strings-v2";
 import { read_ffx_translation, type FfxItem } from "./types";
 
 export { FFX_STRINGS_FILE_TYPE, is_ffx_strings } from "./strings-common";
 
 /**
- * Desligue para parar de aceitar e serializar artefatos v1. O v2 é o formato
+ * Desligue para parar de aceitar e serializar artefatos v1. O v4 é o formato
  * atual do ff-resources; com o v1 desligado, um artefato legado precisa ser
  * re-exportado pelo jogo antes de entrar no projeto.
  */
@@ -19,7 +24,7 @@ export type StringsFormatOptions = {
 };
 
 /** Maior versão conhecida; versões futuras falham em vez de parsear errado. */
-const STRINGS_MAX_VERSION = 2;
+const STRINGS_MAX_VERSION = 4;
 
 /** Versão do bloco: header sem `version` é v1 (compatibilidade). */
 function strings_version(metadata: StringsMetadata): number {
@@ -50,7 +55,9 @@ export function read_ffx_strings(
       continue;
     }
     if (!allowV1) {
-      throw new Error(`FFX Strings: bloco v1 desativado em ${rel_path}; re-exporte no formato v2`);
+      throw new Error(
+        `FFX Strings: bloco v1 desativado em ${rel_path}; re-exporte no formato atual`,
+      );
     }
     items.push(...read_strings_v1_block(block, rel_path));
   }
@@ -88,17 +95,27 @@ export function render_ffx_strings(
 
   const lines: string[] = [];
   for (const [key, group] of groups) {
-    if (strings_version(group.metadata) < 2 && !allowV1) {
+    const version = strings_version(group.metadata);
+    if (version < 2 && !allowV1) {
       throw new Error(`FFX Strings: escrita v1 desativada em ${rel_path}`);
     }
     // SortRows do ff-resources ordena por Index de forma estável.
     const rows = [...group.rows].sort((left, right) => left.index - right.index);
     const block: StringsWriteBlock = { key, metadata: group.metadata, rows };
-    lines.push(
-      ...(strings_version(group.metadata) >= 2
-        ? render_strings_v2(block)
-        : render_strings_v1(block)),
-    );
+    switch (version) {
+      case 1:
+        lines.push(...render_strings_v1(block));
+        break;
+      case 2:
+        lines.push(...render_strings_v2(block));
+        break;
+      case 3:
+        lines.push(...render_strings_v3(block));
+        break;
+      default:
+        lines.push(...render_strings_v4(block));
+        break;
+    }
   }
 
   return lines.join("\n");

@@ -5,11 +5,13 @@ import type { Worksheet } from "exceljs";
 import type { FfxFormatPorts } from "./ports";
 import { cell_text, read_workbook, write_cell } from "./spreadsheet";
 import {
+  detect_tabular_version,
   read_tabular_document,
   read_tabular_items,
   render_tabular_document,
   type TabularRecord,
 } from "./tabular";
+import { read_tabular_v4_items, render_tabular_v4 } from "./tabular-v4";
 import type { FfxItem } from "./types";
 
 /** Identidade do artefato XLSX do FFX Resources. */
@@ -21,12 +23,17 @@ export async function read_ffx_xlsx(content: Uint8Array, rel_path: string): Prom
   const sheet = workbook.worksheets[0];
   if (!sheet) return [];
   const records = read_sheet_records(sheet);
+  let version: ReturnType<typeof detect_tabular_version>;
   try {
-    read_tabular_document(records);
+    version = detect_tabular_version(records[0] ?? []);
   } catch {
     return []; // Header desconhecido não é artefato FFX.
   }
-  return read_tabular_items(records, rel_path).map((item) => ({
+  const items =
+    version === 4
+      ? read_tabular_v4_items(records, rel_path)
+      : read_tabular_items(records, rel_path);
+  return items.map((item) => ({
     ...item,
     file_type: FFX_XLSX_FILE_TYPE,
   }));
@@ -40,9 +47,15 @@ export async function render_ffx_xlsx(
   const workbook = await read_workbook(new Uint8Array(original));
   const sheet = workbook.worksheets[0];
   if (!sheet) return new Uint8Array(original);
-  const document = read_tabular_document(read_sheet_records(sheet));
-  const output = render_tabular_document(document, items);
-  write_sheet_records(sheet, [output.header, ...output.rows]);
+  const records = read_sheet_records(sheet);
+  const version = detect_tabular_version(records[0] ?? []);
+  if (version === 4) {
+    write_sheet_records(sheet, render_tabular_v4(records, items));
+  } else {
+    const document = read_tabular_document(records);
+    const output = render_tabular_document(document, items);
+    write_sheet_records(sheet, [output.header, ...output.rows]);
+  }
   const buffer = await workbook.xlsx.writeBuffer();
   if (buffer === undefined) throw new Error("ExcelJS returned no workbook bytes.");
   return new Uint8Array(buffer as ArrayBuffer);

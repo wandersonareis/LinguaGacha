@@ -99,12 +99,12 @@ describe("FFX Strings v1/v2", () => {
 
   it("recusa versão de formato desconhecida", () => {
     const content = [
-      "/*key=zone/z001/txtres row_count=1 version=3 source=us target=br*/",
+      "/*key=zone/z001/txtres row_count=1 version=5 source=us target=br*/",
       "zone/z001/txtres:0:us║$0000000000000001 = Hello",
     ].join("\n");
 
     expect(() => read_ffx_strings(content, "resources.strings")).toThrow(
-      /versão de formato 3 não suportada/u,
+      /versão de formato 5 não suportada/u,
     );
   });
 

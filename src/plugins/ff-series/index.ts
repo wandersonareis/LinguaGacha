@@ -122,7 +122,7 @@ export async function write(
     case FFX_PO_FILE_TYPE:
       return { translated: render_po(items, context.target_language) };
     default:
-      throw new Error(`FFX plugin does not support file type: ${file_type}`);
+      throw new Error(`FF Series plugin does not support file type: ${file_type}`);
   }
 }
 

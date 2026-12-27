@@ -1,11 +1,14 @@
 import { xxh64_hex } from "./hash";
 import { FfxJsonTool } from "./json-tool";
 import type { FfxFormatPorts } from "./ports";
+import { parse_gtk1 } from "./textkey";
 import { create_ffx_item, read_ffx_translation, type FfxItem } from "./types";
 import { add_hash_prefix, read_ffx_extra, strip_hash_prefix } from "./ffx-common";
 
 /** Identidade do artefato JSON do FFX Resources. */
 export const FFX_JSON_FILE_TYPE = "FFX_JSON";
+
+type JsonFormatVersion = 1 | 2 | 3 | 4;
 
 type JsonRow = {
   index: number;
@@ -31,7 +34,7 @@ type JsonEntry = {
 type JsonDocument = Record<string, JsonEntry>;
 
 type JsonFormat = {
-  version: 1 | 2;
+  version: JsonFormatVersion;
   source: string;
   target: string;
 };
@@ -51,13 +54,13 @@ export function is_ffx_json(data: unknown): boolean {
   return typeof entry === "object" && entry !== null && "metadata" in entry && "rows" in entry;
 }
 
-/** v1 没有声明版本；v2 由 metadata.format_version 和 par source/target 决定。 */
+/** v1 não declara versão; v2/v3/v4 declaram versão e par source/target no metadata. */
 function detect_json_format(data: JsonDocument): JsonFormat {
-  let version: 1 | 2 = 1;
   let source = "us";
   let target = "br";
   let sawV1 = false;
-  let sawV2 = false;
+  let saw_declared = false;
+  const versions = new Set<Exclude<JsonFormatVersion, 1>>();
 
   for (const entry of Object.values(data)) {
     const metadata = entry.metadata ?? {};
@@ -66,30 +69,39 @@ function detect_json_format(data: JsonDocument): JsonFormat {
       sawV1 = true;
       continue;
     }
-    if (rawVersion !== 2) {
+    if (rawVersion !== 2 && rawVersion !== 3 && rawVersion !== 4) {
       throw new Error(
-        `FFX JSON: versão de formato ${typeof rawVersion === "number" ? rawVersion : JSON.stringify(rawVersion)} não suportada (máximo 2)`,
+        `FFX JSON: versão de formato ${typeof rawVersion === "number" ? rawVersion : JSON.stringify(rawVersion)} não suportada (máximo 4)`,
       );
     }
     const entrySource = read_language(metadata["source_lang"]);
     const entryTarget = read_language(metadata["target_lang"]);
     if (entrySource === "" || entryTarget === "") {
-      throw new Error("FFX JSON v2 sem source_lang/target_lang no metadata");
+      throw new Error(`FFX JSON v${rawVersion} sem source_lang/target_lang no metadata`);
     }
     if (entrySource === entryTarget) {
       throw new Error(`FFX JSON: source_lang e target_lang são iguais (${entrySource})`);
     }
-    if (sawV2 && (source !== entrySource || target !== entryTarget)) {
+    versions.add(rawVersion);
+    if (!saw_declared) {
+      source = entrySource;
+      target = entryTarget;
+      saw_declared = true;
+    } else if (source !== entrySource || target !== entryTarget) {
       throw new Error("FFX JSON: declaração source_lang/target_lang inconsistente entre entradas");
     }
-    version = 2;
-    source = entrySource;
-    target = entryTarget;
-    sawV2 = true;
   }
 
-  if (sawV1 && sawV2) throw new Error("FFX JSON: entradas v1 e v2 misturadas");
-  return { version, source, target };
+  if (versions.size === 0) return { version: 1, source, target };
+  const sorted_versions = [...versions].sort((left, right) => left - right);
+  if (sorted_versions.length > 1) {
+    throw new Error(
+      `FFX JSON: entradas v${sorted_versions[0]} e v${sorted_versions[1]} misturadas`,
+    );
+  }
+  const [version] = sorted_versions;
+  if (sawV1) throw new Error(`FFX JSON: entradas v1 e v${version} misturadas`);
+  return { version: version!, source, target };
 }
 
 /** Lê o JSON do FFX Resources para itens do projeto. */
@@ -102,6 +114,10 @@ export function read_ffx_json(data: unknown, rel_path: string): FfxItem[] {
   for (const [fileKey, entry] of Object.entries(document)) {
     if (!entry.rows) continue;
     for (const row of entry.rows) {
+      if (format.version >= 3) {
+        items.push(read_portable_row(fileKey, entry, row, format, rel_path));
+        continue;
+      }
       const textMap = row.text ?? {};
       const hashMap = row.hash ?? {};
       const src = read_source_text(row, format, source_table);
@@ -169,6 +185,86 @@ export function read_ffx_json(data: unknown, rel_path: string): FfxItem[] {
   return items;
 }
 
+function read_portable_row(
+  fileKey: string,
+  entry: JsonEntry,
+  row: JsonRow,
+  format: JsonFormat,
+  rel_path: string,
+): FfxItem {
+  const rowKey = typeof row.key === "string" ? row.key : "";
+  if (format.version === 4 && rowKey.trim() !== "") {
+    try {
+      parse_gtk1(rowKey.trim());
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`FFX JSON: chave da row ${fileKey}[${row.index}] não é gtk1 (v4): ${detail}`);
+    }
+  }
+
+  const textMap = row.text ?? {};
+  const inlineSource = typeof row.source === "string" ? row.source : "";
+  let src = inlineSource;
+  if (src === "") {
+    const sourceText = textMap[format.source] ?? "";
+    if (sourceText !== "") src = sourceText;
+  }
+  if (src === "") {
+    for (const [lang, text] of Object.entries(textMap)) {
+      if (lang !== format.target && text !== "") {
+        src = text;
+        break;
+      }
+    }
+  }
+  const targetText = typeof row.target === "string" ? row.target : "";
+
+  const translations: Record<
+    string,
+    { text: string; hash: string; source?: string; target?: string }
+  > = {};
+  translations[format.source] = {
+    text: src,
+    hash: src === "" ? "" : xxh64_hex(src),
+  };
+  translations[format.target] = {
+    text: targetText,
+    hash: targetText === "" ? "" : xxh64_hex(targetText),
+  };
+  for (const [lang, text] of Object.entries(textMap)) {
+    if (lang === format.source || lang === format.target || text === "") continue;
+    translations[lang] = { text, hash: xxh64_hex(text) };
+  }
+
+  const extraField = {
+    ffx_key: fileKey,
+    ffx_name: row.name ?? "",
+    ffx_row_key: rowKey,
+    ffx_metadata: entry.metadata ?? {},
+    ffx_format_version: format.version,
+    ffx_source_lang: format.source,
+    ffx_target_lang: format.target,
+    ffx_translations: translations,
+    ffx_original: row.original,
+    ffx_missingInOriginal: row.missingInOriginal,
+    ffx_missingInTranslated: row.missingInTranslated,
+    ffx_divergent: row.divergent,
+    ffx_character: row.character,
+    ffx_kind: row.kind,
+  };
+
+  return create_ffx_item({
+    src,
+    dst: "",
+    row: Number.isInteger(row.index) ? row.index : 0,
+    file_type: FFX_JSON_FILE_TYPE,
+    file_path: rel_path,
+    tag: fileKey,
+    extra_field: FfxJsonTool.stringifyStrict(extraField),
+    status: "NONE",
+  });
+}
+
 /** Atualiza as traduções do JSON original, preservando o restante do arquivo. */
 export function render_ffx_json(items: readonly FfxItem[], original_text: string): string {
   const originalData = FfxJsonTool.parseStrict(original_text) as JsonDocument;
@@ -182,12 +278,19 @@ export function render_ffx_json(items: readonly FfxItem[], original_text: string
     if (!entry?.rows) continue;
 
     const extra = read_ffx_extra(item.extra_field);
-    const translations = extra.ffx_translations ?? {};
     const sourceLang = extra.ffx_source_lang ?? format.source;
     const targetLang = extra.ffx_target_lang ?? format.target;
-    const source = translations[sourceLang]?.text ?? item.src;
     const row = find_json_row(rowLookup, item, extra.ffx_row_key, extra.ffx_name);
     if (row === undefined) continue;
+
+    if (format.version >= 3) {
+      if (translation === "") delete row.target;
+      else row.target = translation;
+      continue;
+    }
+
+    const translations = extra.ffx_translations ?? {};
+    const source = translations[sourceLang]?.text ?? item.src;
 
     if (format.version === 1) {
       row.source = source;

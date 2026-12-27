@@ -1,19 +1,23 @@
 import type { FfxFormatPorts } from "./ports";
-import type { FfxItem } from "./types";
 import {
+  detect_tabular_version,
   read_tabular_document,
   read_tabular_items,
   render_tabular_document,
   type TabularRecord,
 } from "./tabular";
+import { read_tabular_v4_items, render_tabular_v4 } from "./tabular-v4";
+import type { FfxItem } from "./types";
 
 /** Identidade do artefato CSV do FFX Resources. */
 export const FFX_CSV_FILE_TYPE = "FFX_CSV";
 
-/** Aceita os headers v1 (8/10 colunas) e v2. */
+/** Aceita os headers v1, v2, v3 e v4. */
 export function is_ffx_csv(text: string): boolean {
   try {
-    read_tabular_document(parse_csv_records(text));
+    const records = parse_csv_records(text);
+    if (records.length === 0) return false;
+    detect_tabular_version(records[0]!);
     return true;
   } catch {
     return false;
@@ -22,15 +26,26 @@ export function is_ffx_csv(text: string): boolean {
 
 /** Lê o CSV do FFX Resources, agrupando as linhas de idioma por identidade. */
 export function read_ffx_csv(text: string, rel_path: string): FfxItem[] {
-  return read_tabular_items(parse_csv_records(text), rel_path).map((item) => ({
+  const records = parse_csv_records(text);
+  const version = detect_tabular_version(records[0] ?? []);
+  const items =
+    version === 4
+      ? read_tabular_v4_items(records, rel_path)
+      : read_tabular_items(records, rel_path);
+  return items.map((item) => ({
     ...item,
     file_type: FFX_CSV_FILE_TYPE,
   }));
 }
 
-/** Grava uma linha por item traduzido no formato atual de 10 colunas. */
+/** Grava o CSV preservando a gramática (v1/v2/v3 legado ou v4 por gtk1). */
 export function render_ffx_csv(items: readonly FfxItem[], original_text: string): string {
-  const document = read_tabular_document(parse_csv_records(original_text));
+  const records = parse_csv_records(original_text);
+  const version = detect_tabular_version(records[0] ?? []);
+  if (version === 4) {
+    return serialize_csv(render_tabular_v4(records, items));
+  }
+  const document = read_tabular_document(records);
   const output = render_tabular_document(document, items);
   return serialize_csv([output.header, ...output.rows]);
 }
@@ -46,7 +61,7 @@ export async function write_ffx_csv(
   await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_csv(items, original_text));
 }
 
-/** RFC 4180：支持引号、转义引号和字段内换行。 */
+/** RFC 4180: campos entre aspas podem conter vírgula, aspas e quebras. */
 function parse_csv_records(text: string): TabularRecord[] {
   const input = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const records: TabularRecord[] = [];
@@ -95,8 +110,8 @@ function serialize_csv(records: readonly TabularRecord[]): string {
 }
 
 /**
- * CSV 没有单元格类型，Excel 导入时会按内容重新解释字段；FFX 产物同时供外部工具消费，
- * 改写以 `=` 开头的值会破坏原稿，因此这里只做 RFC 4180 引号并保持字段原值。
+ * Escapa campo CSV. Texto iniciado por `=` é preservado como está: o CSV do
+ * FFX usa o valor literal e não a fórmula de planilha.
  */
 function escape_csv(field: string): string {
   if (/[",\r\n]/u.test(field)) return '"' + field.replaceAll('"', '""') + '"';

@@ -95,14 +95,14 @@ describe("FFXFormat", () => {
     const future = Buffer.from(
       JSON.stringify({
         battle: {
-          metadata: { format_version: 3, source_lang: "us", target_lang: "br" },
+          metadata: { format_version: 5, source_lang: "us", target_lang: "br" },
           rows: [],
         },
       }),
       "utf8",
     );
     await expect(format.read_from_stream(future, "future.json")).rejects.toThrow(
-      "versão de formato 3 não suportada",
+      "versão de formato 5 não suportada",
     );
 
     const mixed = Buffer.from(

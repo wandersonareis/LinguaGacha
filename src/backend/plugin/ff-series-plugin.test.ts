@@ -13,7 +13,7 @@ import { FormatPluginService } from "./format-plugin-service";
 const root = path.join(process.cwd(), "builtin", "plugins");
 const host = path.join(root, "plugin-host.mjs");
 
-describe.skipIf(!fs.existsSync(host))("FFX plugin", () => {
+describe.skipIf(!fs.existsSync(host))("FF Series plugin", () => {
   it("lê e grava CSV em processo isolado", async () => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-ffx-plugin-"));
     const plugins = new FormatPluginService({
@@ -62,6 +62,53 @@ describe.skipIf(!fs.existsSync(host))("FFX plugin", () => {
       },
     );
     expect(fs.readFileSync(path.join(temp.path, "resources.csv"), "utf8")).toContain(",Poção,");
+    await plugins.dispose();
+  }, 60_000);
+
+  it("lê e grava CSV v4 pelo plugin ff-series", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-ff-series-v4-"));
+    const plugins = new FormatPluginService({
+      plugins_roots: [root],
+      state_path: path.join(temp.path, "plugins.json"),
+      host_entry: host,
+      node_executable: process.execPath,
+      hardening: true,
+      reserved_extensions: [...SOURCE_FILE_TYPES.keys()],
+    });
+    const service = new FileFormatService(
+      new GameDirectoryOperations(),
+      { target_language: "PT" },
+      undefined,
+      undefined,
+      plugins,
+    );
+    const source = Buffer.from(
+      [
+        "key,text,divergent",
+        "gtk1|FFX|ffx|steam||us|ffx/a.bin||000000000000|44bc2cf5ad770999||src=us|dst=br,Hello,false",
+      ].join("\n"),
+    );
+    const parsed = await service.parse_asset("resources.csv", source);
+    expect(parsed).toMatchObject({
+      file_type: "FFX_CSV",
+      items: [{ src: "Hello", tag: "ffx/a.bin" }],
+    });
+    await service.write_items(
+      [
+        create_item({
+          ...parsed.items[0]!,
+          dst: "Oi",
+          status: "PROCESSED",
+        }),
+      ],
+      {
+        paths: { translated_path: temp.path, bilingual_path: temp.path },
+        source_files: [{ path: "resources.csv", file_type: "FFX_CSV" }],
+        asset_reader: () => source,
+      },
+    );
+    const output = fs.readFileSync(path.join(temp.path, "resources.csv"), "utf8");
+    expect(output).toContain(",Oi,false");
     await plugins.dispose();
   }, 60_000);
 

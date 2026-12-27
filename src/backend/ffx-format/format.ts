@@ -66,12 +66,8 @@ export class FFXFormat {
     }
 
     if (ext === ".xlsx") {
-      try {
-        const items = await read_ffx_xlsx(content, rel_path);
-        if (items.length > 0) return { items, file_type: FFX_XLSX_FILE_TYPE };
-      } catch {
-        // XLSX inválido ou de outro formato.
-      }
+      const items = await read_ffx_xlsx(content, rel_path);
+      if (items.length > 0) return { items, file_type: FFX_XLSX_FILE_TYPE };
     }
 
     return { items: [], file_type: "NONE" };
