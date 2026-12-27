@@ -97,18 +97,13 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261215 v0.150.0
-  - Verbesserter Übersetzungsablauf für `Comics (Bilder)` [#1225](../../issues/1225)
-    - Schnellere Verarbeitung
-    - Zuverlässigeres Entfernen von Text
-    - Verbesserter Textsatz mit Unterstützung für `schräg angeordneten` Text und weitere Layouts
-  - Verbesserte Kompatibilität bei der `GPU`-Beschleunigung
-  - Verbesserte Kompatibilität mit `Unity`-Spielen
-  - Die aktualisierte Anwendungsschrift `LGBaseFont` unterstützt Sprachen aus aller Welt
+- 20261227 v0.156.0
+  - Geschwindigkeit und Qualität von `Glossarextraktion` und `Übersetzungsprüfung` durch `Subagenten` deutlich verbessert [#1292](../../issues/1292)
+  - Fehlerbehebungen und Verbesserungen [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\
-  Integrierte Formate wie Textdateien und Untertitel lassen sich im `Arbeitsbereich` oder über die Befehlszeile im Stapel übersetzen. [Anleitung](https://github.com/neavo/LinguaGacha/wiki/FAQ#-可以不使用-agent-翻译吗)
+  Integrierte Formate wie Textdateien und Untertitel lassen sich direkt im `Arbeitsbereich` im Stapel übersetzen.
 
 - Kann ich vorhandene Übersetzungen nach einem Spiel- oder Dateiupdate behalten\
   Wähle im bestehenden Projekt in `AGENT` die Option `Dateien aktualisieren`, um abgeschlossene Übersetzungen zu behalten. Übersetze anschließend neue oder geänderte Inhalte. [Anleitung](https://github.com/neavo/LinguaGacha/wiki/FAQ#-游戏或文件更新后能保留已有译文吗)

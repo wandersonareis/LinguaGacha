@@ -73,7 +73,7 @@ describe("register_api_routes", () => {
       "/api/agent/tool-image?chatId=chat-1&entryId=tool%3A1%3Ac1&index=2",
     );
 
-    expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("tool:1:c1", "2");
+    expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("tool:1:c1", "2", null);
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -314,7 +314,7 @@ function create_route_fixture() {
   register_api_routes({
     app,
     services,
-    personality: { read: vi.fn(), save: vi.fn() },
+    systemSkills: { read: vi.fn(), save: vi.fn() },
     skills: {
       delete: vi.fn(),
       snapshot: vi.fn(),

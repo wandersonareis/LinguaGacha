@@ -1,18 +1,20 @@
-import { access, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import * as generic from "@lg/generic";
 import * as sdk from "@lg/media";
 import { npm } from "@lg/npm";
+import { remove, rename } from "@lg/utils/fs";
 
 import * as pipeline from "./inference.mjs";
 import { inspect } from "./ffmpeg.mjs";
-import { ASR_LANGUAGES } from "./speech.mjs";
+import { ASR_LANGUAGES, normalize_asr_language } from "./speech.mjs";
 
 export { ASR_LANGUAGES, inspect };
 export { describe_package } from "@lg/media";
 export { ffmpeg } from "./ffmpeg.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
+// 平台对应的固定版本 FFmpeg 二进制包。
 export const NPM_DEPENDENCIES = [
   `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
 ];
@@ -29,11 +31,11 @@ export const PIP_DEPENDENCIES = [
 const DURATION_TOLERANCE = 0.05; // 重新指定原文件时允许的时长误差（秒）。
 const CUSTOM_RENDERER = "render.mjs"; // 包内可选的定制渲染。
 export const load = async (file) => JSON.parse(await readFile(file, "utf8")); // 读取工作目录中的 JSON 材料。
-export const read_work_manifest = async (file) => sdk.read_media_work_manifest(await load(file));
+export const read_work_manifest = async (file) => sdk.read_media_work_manifest(await load(file)); // 校验允许分支未结算的工作清单。
 export const read_package_manifest = async (file) =>
-  sdk.read_media_package_manifest(await load(file));
+  sdk.read_media_package_manifest(await load(file)); // 校验全部分支已结算的正式清单。
 export const read_items = async (file, duration, video) =>
-  sdk.read_media_items(await load(file), duration, video);
+  sdk.read_media_items(await load(file), duration, video); // 校验正式媒体条目文件。
 
 /** 旧媒体包只安全展开，字段语义由 Agent 按本技能归一化。 */
 export const unpack = generic.unpack;
@@ -57,7 +59,7 @@ export async function save(file, value) {
     await writeFile(temporary, JSON.stringify(value, null, 2));
     await rename(temporary, file);
   } finally {
-    await rm(temporary, { force: true });
+    await remove(temporary, { force: true });
   }
 }
 
@@ -82,28 +84,34 @@ function validate_device(device) {
   if (device !== "auto" && device !== "cpu") throw new Error("device 只接受 auto、cpu");
 }
 
+/** 先原子落盘再同步内存清单，保证写入失败时不污染内存状态。 */
+async function commit_manifest(file, manifest, fields) {
+  await save(file, { ...manifest, ...fields });
+  Object.assign(manifest, fields);
+}
+
 /**
- * 检测完成后替换裁图，由调用者发布清单；清单失败时恢复旧裁图。
+ * 检测完成后替换裁图并原子发布清单；清单发布失败时恢复旧裁图。
  * 计算失败时保留原有裁图。
  */
-async function detect(source, directory, options, commit) {
+async function detect(source, directory, manifestFile, manifest, options) {
   const staging = path.join(directory, "text.staging");
   const { regions: text, runtime } = await pipeline.scan(source, { out: staging, ...options });
   const crops = path.join(directory, "text");
   const backup = path.join(directory, "text.previous");
   // 清单发布失败时恢复旧裁图，避免原区间编号指向新图片。
-  await rm(backup, { recursive: true, force: true });
+  await remove(backup, { recursive: true, force: true });
   const hadCrops = await exists(crops);
   if (hadCrops) await rename(crops, backup);
   try {
     await rename(staging, crops);
-    await commit({ text });
+    await commit_manifest(manifestFile, manifest, { text });
   } catch (error) {
-    await rm(crops, { recursive: true, force: true });
+    await remove(crops, { recursive: true, force: true });
     if (hadCrops) await rename(backup, crops);
     throw error;
   }
-  await rm(backup, { recursive: true, force: true });
+  await remove(backup, { recursive: true, force: true });
   return runtime;
 }
 
@@ -120,15 +128,10 @@ export async function scan(directory, { device = "auto" } = {}) {
   const manifest = await read_work_manifest(manifestFile);
   if (manifest.video === null) throw new Error("纯音频素材没有画面");
   const source = await locate_source(manifest.source);
-  const runtime = await detect(
-    source,
-    directory,
-    { device, info: await inspect(source) },
-    async (fields) => {
-      await save(manifestFile, { ...manifest, ...fields });
-      Object.assign(manifest, fields);
-    },
-  );
+  const runtime = await detect(source, directory, manifestFile, manifest, {
+    device,
+    info: await inspect(source),
+  });
   return {
     text: manifest.text.length,
     ...(runtime ? { runtime } : {}),
@@ -136,9 +139,9 @@ export async function scan(directory, { device = "auto" } = {}) {
 }
 
 /**
- * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的原文语言。
+ * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的语种，省略默认 `auto`。
  * 来源身份写入 `media.json` 的 `source`，之后按它找回原文件。
- * 音频识别与画面检测同时运行，各自完成后立即保存，中断后用相同参数续跑。
+ * 依次执行对白识别与画面检测，各自完成后立即保存，中断后用相同参数续跑。
  * `device` 可选 `auto`（默认，独显/macOS 自动走 WebGPU 并支持降级）或 `cpu`。
  */
 export async function prepare(
@@ -155,14 +158,10 @@ export async function prepare(
   if (!Number.isInteger(track) || track < 0 || (info.audio.length && track >= info.audio.length))
     throw new Error("音轨不存在");
   if (info.video === null && !info.audio.length) throw new Error("素材没有音视频流");
-  if (info.audio.length && !Object.hasOwn(ASR_LANGUAGES, language))
-    throw new Error(
-      `本地识别只支持 ${Object.keys(ASR_LANGUAGES).join("、")}，当前原文语言为 ${language}`,
-    );
   const identity = {
     ...(await identify(source)),
     track,
-    language: language ?? null,
+    language: info.audio.length ? normalize_asr_language(language) : null,
   };
   const manifestFile = path.join(directory, "media.json");
   let manifest;
@@ -178,52 +177,33 @@ export async function prepare(
     };
     await save(manifestFile, manifest);
   }
-  // 分支只在结果完整后发布，保存排队避免同时覆盖清单。
-  let saving = Promise.resolve();
-  const commit = (fields) =>
-    (saving = saving.then(async () => {
-      await save(manifestFile, { ...manifest, ...fields });
-      Object.assign(manifest, fields);
-    }));
+  // 依次完成对白识别与画面检测，每个分支结算后立即落盘以支持断点续跑。
   const steps = { speech: "reused", text: "reused" };
-  const results = await Promise.allSettled([
-    "asr" in manifest && !rerun.includes("speech")
-      ? null
-      : info.audio.length
-        ? pipeline
-            .listen(source, {
-              track,
-              language,
-              stream: info.audio[track],
-              duration: info.duration,
-            })
-            .then(async (result) => {
-              await commit(result);
-              steps.speech = rerun.includes("speech") ? "rerun" : "executed";
-            })
-        : commit({ speech: null, asr: null }).then(() => {
-            steps.speech = "skipped";
-          }),
-    "text" in manifest && !rerun.includes("text")
-      ? null
-      : info.video
-        ? detect(source, directory, { device, info }, commit).then((runtime) => {
-            steps.text = rerun.includes("text") ? "rerun" : "executed";
-            return runtime;
-          })
-        : commit({ text: null }).then(() => {
-            steps.text = "skipped";
-          }),
-  ]);
-  // 一条支路失败后仍等另一条保存完毕，续跑才能安全复用同一目录。
-  const failures = results
-    .filter((result) => result.status === "rejected")
-    .map((result) => result.reason);
-  // 保留每条失败，关闭错误不能被另一支的设备或文件错误遮蔽。
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1)
-    throw new AggregateError(failures, "媒体并行处理失败，请检查全部分支错误");
-  const runtime = results[1].value; // 只有本次实际执行的画面检测返回设备信息。
+  if (!("asr" in manifest) || rerun.includes("speech")) {
+    if (info.audio.length) {
+      const result = await pipeline.listen(source, {
+        track,
+        language: identity.language,
+        stream: info.audio[track],
+        duration: info.duration,
+      });
+      await commit_manifest(manifestFile, manifest, result);
+      steps.speech = rerun.includes("speech") ? "rerun" : "executed";
+    } else {
+      await commit_manifest(manifestFile, manifest, { speech: null, asr: null });
+      steps.speech = "skipped";
+    }
+  }
+  let runtime; // 只有本次实际执行的画面检测返回设备信息。
+  if (!("text" in manifest) || rerun.includes("text")) {
+    if (info.video) {
+      runtime = await detect(source, directory, manifestFile, manifest, { device, info });
+      steps.text = rerun.includes("text") ? "rerun" : "executed";
+    } else {
+      await commit_manifest(manifestFile, manifest, { text: null });
+      steps.text = "skipped";
+    }
+  }
   const itemsFile = path.join(directory, "items.json");
   const hasItems = await exists(itemsFile); // 续跑保留已编辑的原文，包括有意清空的记录。
   const items = hasItems
@@ -259,7 +239,7 @@ export async function sheets(directory, { ids } = {}) {
   if (!text) throw new Error("没有文字区间");
   const wanted = ids ? new Set(ids) : null;
   const out = path.join(directory, "sheets");
-  await rm(out, { recursive: true, force: true });
+  await remove(out, { recursive: true, force: true });
   return pipeline.sheets(
     text
       .filter((region) => !wanted || wanted.has(region.id))
@@ -375,7 +355,7 @@ export async function pack(directory, output) {
     manifest.video,
   );
   const packageDirectory = path.join(directory, ".package");
-  await rm(packageDirectory, { recursive: true, force: true });
+  await remove(packageDirectory, { recursive: true, force: true });
   try {
     await save(path.join(packageDirectory, "media.json"), manifest);
     await save(path.join(packageDirectory, "items.json"), items);
@@ -387,6 +367,6 @@ export async function pack(directory, output) {
     const result = await generic.pack(packageDirectory, output);
     return { package: result.output_path, items: items.length, members: result.members };
   } finally {
-    await rm(packageDirectory, { recursive: true, force: true });
+    await remove(packageDirectory, { recursive: true, force: true });
   }
 }

@@ -93,7 +93,6 @@ export type AgentMessageEditorHandle = {
   append_draft: (text: string, selection?: Readonly<{ from: number; to: number }>) => boolean;
   add_response_annotation: (annotation: AgentResponseAnnotation) => void;
   insert_files: (files: readonly File[]) => void;
-  insert_file_references: (paths: readonly string[]) => void;
   focus: () => void;
 };
 
@@ -101,10 +100,11 @@ type AgentEditorState = { has_content: boolean; uploads_pending: boolean };
 
 type AgentMessageEditorProps = {
   ref?: Ref<AgentMessageEditorHandle> | undefined;
-  page_handles_file_drop?: boolean; // 主对话在整页接收文件，原位编辑在输入区接收。
+  on_files?: ((files: readonly File[]) => void) | undefined; // 主对话接管文件输入和整页拖放，原位编辑仅在本地插入。
   presentation?: "composer" | "inline" | undefined;
   role?: "user" | "assistant" | undefined;
   read_only: boolean;
+  disabled?: boolean | undefined; // 页面级整块禁用态（如只读子代理视图），沉降表面并阻断编辑区交互
   placeholder?: string | undefined; // 主输入由页面提供工程提示，原位编辑沿用角色文案。
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[] | undefined;
@@ -202,9 +202,18 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   useWindowDeactivation(() => clear_hover_ref.current());
   const reference_action = useAgentReferenceAction();
 
+  const disabled = props.disabled === true; // 整块视觉与交互禁用态，区别于瞬时只读锁
+  const editor_read_only = props.read_only || disabled; // 统一阻断编辑、补全与删除等写操作
+  // 切入整块禁用态时立即收起引用菜单、批注浮层与悬停提示，防止浮层残留到只读视图上。
+  if (disabled) {
+    if (reference_menu !== null) set_reference_menu(null);
+    if (annotation !== null) set_annotation(null);
+    if (hovered_reference !== null) set_hovered_reference(null);
+  }
+
   const mention_query_text = mention_query?.text;
   const file_query = useAgentMentionFiles(
-    !assistant_editing && mention_query_text !== undefined && !props.read_only && !menu_suppressed,
+    !assistant_editing && mention_query_text !== undefined && !editor_read_only && !menu_suppressed,
     uploads_pending,
   );
   const candidate_groups =
@@ -222,7 +231,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const instruction_start = matching_candidates.findIndex(
     (candidate) => candidate.kind === "instruction",
   );
-  const editor_read_only = props.read_only;
   useAgentComposerHighlight(form_ref, !inline && !editor_read_only);
   const menu_open =
     !assistant_editing && mention_query !== null && !editor_read_only && !menu_suppressed;
@@ -241,7 +249,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         type="button"
         size="sm"
         variant="ghost"
-        className="agent-composer__file-trigger"
         disabled={!can_append_files}
         onClick={() => file_input_ref.current?.click()}
       >
@@ -254,7 +261,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         type="button"
         size="sm"
         variant="ghost"
-        className="agent-composer__instructions-trigger"
         disabled={editor_read_only}
         onMouseDown={(event) => event.preventDefault()} // 阻止抢焦点，避免先触发编辑器 blur 再被 click 重开。
         onClick={toggle_instruction_menu}
@@ -630,18 +636,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     view.focus();
   }
 
-  const insert_file_references = (paths: readonly string[]): void => {
-    const view = view_ref.current;
-    if (!can_append_files || view === null || paths.length === 0) return;
-    insert_reference_text(
-      view,
-      paths.map((path) => format_agent_reference({ kind: "file", path })).join(" "),
-    );
-  };
-
   /** 超限批次中的本机图片保留为路径。剪贴板图片只能使用剩余视觉额度。 */
-  const insert_files = (files: Iterable<File>): void => {
-    if (!can_append_files || view_ref.current === null) return;
+  const insert_files = (files: readonly File[]): void => {
+    const view = view_ref.current;
+    if (!can_append_files || view === null) return;
     const images: File[] = [];
     const other_files: File[] = [];
     for (const file of files) {
@@ -672,7 +670,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
           t("agent_page.upload.image_limit", { count: AGENT_IMAGE_MAX_COUNT.toString() }),
         );
     }
-    insert_file_references(normalize_source_paths(paths));
+    const normalized_paths = normalize_source_paths(paths);
+    if (normalized_paths.length > 0) {
+      insert_reference_text(
+        view,
+        normalized_paths.map((path) => format_agent_reference({ kind: "file", path })).join(" "),
+      );
+    }
     void draft.upload_images(uploads, (error) =>
       push_error_toast(t("agent_page.upload.failed"), error),
     );
@@ -681,6 +685,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         description: skipped.join("\n"),
       });
   };
+
+  /** 在重置选择框或结束粘贴事件前取出文件，只读时也禁止触发工程预览。 */
+  function handle_files(files: FileList | null): void {
+    if (!can_append_files || !files?.length) return;
+    const receive = props.on_files ?? insert_files;
+    receive(Array.from(files));
+  }
 
   const menu =
     reference_menu === null
@@ -712,7 +723,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
 
   useImperativeHandle(props.ref, () => ({
     insert_files,
-    insert_file_references,
     /** 预置指令只追加正文。编辑锁阻止写入时返回 `false`，供解锁后重试。 */
     append_draft(text, selection) {
       const view = view_ref.current;
@@ -758,24 +768,26 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     <form
       ref={form_ref}
       className={`agent-operation-surface agent-composer${inline ? " agent-composer--inline" : ""}`}
+      data-disabled={disabled ? "true" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
-      onPaste={(event) => {
+      onPasteCapture={(event) => {
+        // 在 CodeMirror 插入附带文本前接收文件，纯文本仍由编辑器处理。
         if (event.clipboardData.files.length === 0) return;
         event.preventDefault();
-        insert_files(event.clipboardData.files);
+        handle_files(event.clipboardData.files);
       }}
     >
-      {props.page_handles_file_drop ? null : (
+      {props.on_files === undefined ? (
         <FileDropTarget
           label={t("app.drop.release")}
           target_ref={form_ref}
           enabled={can_append_files}
           on_files={insert_files}
         />
-      )}
+      ) : null}
       {menu_open && (
         <div ref={menu_ref} id="agent-mention-menu" className="agent-mention-menu" role="listbox">
           {menu_groups.map((group) => {
@@ -811,7 +823,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             )}
         </div>
       )}
-      <div className="agent-composer__editor">
+      <div className="agent-composer__editor" inert={disabled || undefined}>
         <div ref={host_ref} className="agent-composer__input" />
       </div>
       <AgentReferenceFloatingTooltip
@@ -883,7 +895,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         multiple
         tabIndex={-1}
         onChange={(event) => {
-          insert_files(event.currentTarget.files ?? []);
+          handle_files(event.currentTarget.files);
           event.currentTarget.value = "";
         }}
       />

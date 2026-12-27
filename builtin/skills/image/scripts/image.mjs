@@ -1,10 +1,13 @@
-export { render } from "./render.mjs";
 import path from "node:path";
 
 import * as generic from "@lg/generic";
 import * as sdk from "@lg/image";
 
 import { edit_regions, prepare_book, repartition, set_image_bubble_layout } from "./pages.mjs";
+
+export { render } from "./render.mjs";
+export { prepareRecognize, collectRecognize, buildImportUpdates } from "./recognize.mjs";
+export { planQa, readQaShard, mergeQa, diffQaReports } from "./qa.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
 // 两个技能共用 uv 环境。升级 ORT 或 OCR 时，同步更新 `media/scripts/media.mjs` 中相同包的版本。
@@ -65,19 +68,19 @@ export async function pack(directory, output) {
   };
 }
 
-/** 准备消字补丁与排版掩码，并原子封装为 .image 资产包。 */
+/** 准备图像材料并封包。`readingDirection` 与 `spreadPageIds` 仅调整同页条目顺序。 */
 export async function prepareAndPack(directory, selected, output, archive, options) {
   const prepared = await prepare_book(directory, selected, output, options);
   return { ...prepared, ...(await write_package(prepared.directory, archive)) };
 }
 
-/** 批量执行多边形掩码编辑、按需补消字或漏检区域新建，并原子封装为 .image 资产包。 */
+/** 批量执行多边形掩码编辑、按需补消字或漏检区域新建，并原子封装为 `.image` 资产包。 */
 export async function editRegions(directory, edits, output, archive, options) {
   const edited = await edit_regions(directory, edits, output, options);
   return { ...edited, ...(await write_package(edited.directory, archive)) };
 }
 
-/** 重新划分连体气泡格界，并原子封装为 .image 资产包。 */
+/** 按提交顺序重分格并封包。纯拆分复用原排版掩码与消字补丁。 */
 export async function repartitionAndPack(
   directory,
   correction,

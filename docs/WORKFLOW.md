@@ -12,7 +12,7 @@
 |领域|实现入口|
 |---|---|
 |启动、资源注入与关闭|[产品入口](../src/index.ts)、[后端组合根](../src/backend/bootstrap/)、[GUI 入口](../src/gui/gui-entry.ts)|
-|CLI 入口与任务|[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
+|CLI 入口与任务|[无头宿主](../src/cli/cli-runner.ts)、[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/cli-job-runner.ts)|
 |API、SSE 与错误|[API](../src/backend/api/)、[共享协议](../src/shared/)、[错误定义](../src/shared/error/)|
 |工程、修订、缓存与互斥|[工程服务](../src/backend/project/)、[缓存](../src/backend/cache/)、[运行互斥](../src/backend/runtime-operation-gate.ts)|
 |数据库、迁移与平台 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
@@ -30,7 +30,7 @@
 |启动开发应用|`npm run dev`|
 |构建发行包|`npm run build`|
 |准备资源（独立入口）|`node buildtools/resources/build.mjs [输出根目录] [--development]`|
-|CLI 帮助|Win `.\cli.exe translate --help` / macOS `LinguaGacha --cli translate --help` / Linux `./LinguaGacha.AppImage --cli translate --help`|
+|CLI 帮助|Win `.\cli.exe --help` / macOS `LinguaGacha --cli --help` / Linux `./LinguaGacha.AppImage --cli --help`|
 
 无法从脚本配置直接看出的构建与环境约束：
 
@@ -67,7 +67,7 @@ npm test -- --project renderer <测试文件路径...>
 
 - 按影响范围选最小集合：单域跑对应 `*.test.ts(x)`，共享契约跑受影响生产/消费者，影响难界定跑全量 `npm test`；单文件覆盖多独立边界时用 `-t <用例名>` 精选。
 - 文档、开发规则、产品技能与视觉变更：核对契约归属、调用入口或设计输入；产品 Agent 技能按行为目标跑合成样例或有界真实样本记录。
-- Fork 特性：工程备份变化运行 `src/backend/backup-kit` 与 `project-backup-adapter.test.ts`（恢复编排或路由变化追加 `backend-services.test.ts` 与 `api-routes.test.ts`）；FFX 格式变化运行 `src/backend/ffx-format`（门面或来源发现接入追加对应测试）；格式插件变化运行 `src/backend/plugin` 并先执行 `npm run build:plugins`（宿主隔离、清单或写回变化追加 FFX 插件集成与安全测试）；工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`（界面变化追加 `project-storage-setting-dialog.test.tsx`）；写入审批预览或风险阈值变化运行 `src/backend/agent-write-preview`、`agent-service.test.ts`、`workspace/service.test.ts` 与 `agent-decision.test.tsx`；轮次模型展示或日志模型标识变化运行 `agent-chat-data.test.ts`、`agent-chat.test.ts`、`agent-runtime-log.test.ts`、`agent-round-footer.test.tsx` 与对应批量日志测试。
+- Fork 特性：工程备份变化运行 `src/backend/backup-kit` 与 `project-backup-adapter.test.ts`（恢复编排或路由变化追加 `backend-services.test.ts` 与 `api-routes.test.ts`）；FFX 格式变化运行 `src/backend/ffx-format`（门面或来源发现接入追加对应测试）；格式插件变化运行 `src/backend/plugin` 并先执行 `npm run build:plugins`（宿主隔离、清单或写回变化追加 FFX 插件集成与安全测试）；工程存储设置变化运行 `project-settings.test.ts`、`project-content-service.test.ts`、`translation-file-generation-service.test.ts` 与 `project-backup-adapter.test.ts`（界面变化追加 `project-storage-setting-dialog.test.tsx`）；工程锁变化运行 `project-file-lock.test.ts` 与 `backend-services.test.ts`；回复语言或 Markdown 安全渲染变化运行 `agent-service.test.ts`、`agent-response-language.test.ts` 与 `agent-markdown.test.tsx`；技能聚焦刷新变化运行 `agent-chat-store.test.tsx`、`agent-conversation.test.tsx`、`agent-message-editor.test.tsx` 与 `skills-page/page.test.tsx`；相似度规则变化运行 `translation-quality-rules.test.ts` 与 `proofreading-evaluator.test.ts`；批量重试上限变化运行 `batch-request-pool.test.ts` 与 `batch-request-log.test.ts`；轮次模型展示或日志模型标识变化运行 `agent-chat-data.test.ts`、`agent-chat.test.ts`、`agent-runtime-log.test.ts`、`agent-round-footer.test.tsx` 与对应批量日志测试。
 - 仅在低层验证不足且得到用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
 
 ## 🧪 真实环境与发行包验收
@@ -78,6 +78,7 @@ npm test -- --project renderer <测试文件路径...>
 
 |变化领域|必跑集成 / 专项测试|补充说明|
 |---|---|---|
+|CLI 入口与无头宿主|`src/index.integration.test.ts`、`src/cli/cli-runner.test.ts`|前者验证 ASAR 分包和启动，后者用本地模拟模型验证临时工程、交付和清理。|
 |应用代理|`src/native/app-proxy.integration.test.ts`|验证 Chromium 与 Undici 真实代理路由|
 |启动语言 / 语言包|`src/native/app-locale.integration.test.ts`|验证 Electron 启动语言选取|
 |宿主窗口 / 发行资源|`src/gui/shell/desktop-window-host.integration.test.ts`、`src/native/app-resources.integration.test.ts`|验证 Electron 窗口生命周期与只读资源快照|

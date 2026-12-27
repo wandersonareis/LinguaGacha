@@ -36,6 +36,7 @@ type RenderEditorOptions = Partial<
     | "skills"
     | "instructions"
     | "input_state"
+    | "on_files"
     | "on_submit"
   >
 > & { editor_ref?: RefObject<AgentMessageEditorHandle | null> };
@@ -121,6 +122,7 @@ function EditorFixture({
         skills={options.skills ?? skills}
         instructions={options.instructions}
         input_state={options.input_state}
+        on_files={options.on_files}
         on_submit={options.on_submit ?? vi.fn()}
         on_mention_open={options.on_mention_open}
         on_cancel={options.on_cancel}
@@ -269,8 +271,9 @@ describe("AgentMessageEditor", () => {
       context: { tokens: null, compactable: false },
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       tokenSpeed: null,
-      runOutput: null,
-      exportedRoundId: null,
+      runOutput: {},
+      subagents: [],
+      completedRound: null,
     };
     chat_mocks.api_get.mockReset().mockResolvedValue(snapshot);
     chat_mocks.api_fetch.mockReset().mockResolvedValue({ revision: 0, status: "accepted" });
@@ -391,7 +394,9 @@ describe("AgentMessageEditor", () => {
       ],
     });
     const editor = get_editor(view);
-    const trigger = view.querySelector<HTMLButtonElement>(".agent-composer__instructions-trigger")!;
+    const trigger = [...view.querySelectorAll("button")].find(
+      (button) => button.textContent === "agent_page.action.common_instructions",
+    )!;
 
     await set_doc(editor, "前文");
     await act(async () => trigger.click());
@@ -569,6 +574,15 @@ describe("AgentMessageEditor", () => {
     await render_editor({ input_state, role: "assistant" });
     await add_files(view, [new File(["t"], "notes.txt")], "editor-drop");
     expect(image_mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("只读时选择和粘贴文件都不能触发页面的工程预览", async () => {
+    const on_files = vi.fn();
+    const view = await render_editor({ on_files, read_only: true });
+    const project = new File([], "locked.lg");
+    await add_files(view, [project], "picker");
+    await add_files(view, [project], "paste");
+    expect(on_files).not.toHaveBeenCalled();
   });
 
   it("引用悬停提示路径与图片缩略图并随文档修改关闭；只读仍可打开本机引用、有选区交还原生右键", async () => {

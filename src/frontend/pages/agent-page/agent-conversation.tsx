@@ -4,7 +4,6 @@ import {
   read_file_paths,
 } from "@frontend/app/desktop/source-paths";
 import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
-import { ProjectOpenPreviewDialog } from "@frontend/features/project-lifecycle/project-open-preview-dialog";
 import type { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
@@ -15,6 +14,7 @@ import { find_agent_reference_ranges, format_agent_reference } from "@shared/age
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
 import {
+  Fragment,
   type JSX,
   type RefObject,
   useCallback,
@@ -36,9 +36,11 @@ import {
   Shrink,
   Sparkles,
   Type,
+  WandSparkles,
 } from "lucide-react";
 
 import type { ModelSelectionInput } from "@shared/model-selection";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
   type AgentChatModelBinding,
@@ -46,6 +48,7 @@ import {
   type AgentMessageInput,
   type AgentQueuedInput,
 } from "@shared/agent";
+import type { TextResolver } from "@shared/i18n";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
   read_selected_model,
@@ -60,7 +63,8 @@ import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import {
   format_agent_path_request,
   format_agent_translation_request,
-} from "@frontend/app/navigation/agent-input-steps";
+  format_agent_translation_steps,
+} from "@shared/agent-input-steps";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { get_shortcut_aria_keys } from "@frontend/widgets/interactions/keyboard-shortcuts";
@@ -89,8 +93,10 @@ import { AgentMascot } from "./mascot/agent-mascot";
 import type { MascotTipContext } from "./mascot/lingua-mascot-state";
 import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentReferenceLabel } from "./agent-mention-token";
+import { AgentSubagentViewport } from "./agent-subagent-view";
+import { useAgentSubagentSession } from "./use-agent-subagent";
 import { AgentTimeline } from "./agent-timeline";
-import { useAgentFollowLatest } from "./agent-scroll";
+import { useAgentViewport } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
 import {
   useAgentTimelineWindow,
@@ -99,29 +105,47 @@ import {
 } from "./agent-timeline-window";
 import "./agent-page.css";
 
+/** 空态任务建议配置。未提供 `build_draft` 时按标题与 `skill_names` 拼接草稿。 */
+type AgentEmptySuggestion = Readonly<{
+  label_key: LocaleKey;
+  Icon: typeof Sparkles;
+  skill_names?: readonly string[];
+  build_draft?: (t: TextResolver) => string;
+}>;
+
 /** 空会话任务入口按配置顺序展示，预置指令不依赖已加载技能。 */
-const AGENT_TASK_SUGGESTIONS = [
+const AGENT_EMPTY_SUGGESTIONS: readonly AgentEmptySuggestion[] = [
   {
-    skillName: "roleplay",
-    suggestionKey: "agent_page.empty.suggestions.roleplay",
+    label_key: "agent_page.empty.suggestions.capabilities",
+    Icon: Sparkles,
+  },
+  {
+    label_key: "agent_page.empty.suggestions.roleplay",
     Icon: Drama,
+    skill_names: ["roleplay"],
   },
   {
-    skillName: "glossary",
-    suggestionKey: "agent_page.empty.suggestions.extract_terminology",
+    label_key: "agent_page.empty.suggestions.extract_terminology",
     Icon: BookA,
+    skill_names: ["glossary"],
   },
   {
-    skillName: "translation",
-    suggestionKey: "agent_page.empty.suggestions.translate_full_text",
+    label_key: "agent_page.empty.suggestions.translate_full_text",
     Icon: BookOpenText,
+    skill_names: ["translation"],
   },
   {
-    skillName: "translation",
-    suggestionKey: "agent_page.empty.suggestions.review_translation",
+    label_key: "agent_page.empty.suggestions.review_translation",
     Icon: BookOpenCheck,
+    skill_names: ["translation"],
   },
-] as const;
+  {
+    label_key: "agent_page.empty.suggestions.auto_translate",
+    Icon: WandSparkles,
+    skill_names: ["glossary", "translation"],
+    build_draft: format_agent_translation_steps,
+  },
+];
 /** 同一个系统确认框承接首条发送与已有对话关闭思考两个用户动作。 */
 type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
@@ -129,7 +153,7 @@ type PendingThinkingOffAction =
 
 /** 压缩直接执行会话命令，其余指令在空态与会话态都可预置草稿。 */
 function useAgentInstructions(options: {
-  t: ReturnType<typeof useI18n>["t"];
+  t: TextResolver;
   compactable: boolean | null; // 没有空闲会话时为 null，无法判断是否需要压缩。
   composer_ref: RefObject<AgentComposerHandle | null>;
   on_compact: () => void;
@@ -263,12 +287,22 @@ function collect_effective_anchor_paths(
   );
 }
 
-/** 系统拖放提供本机文件名，只有单个工程文件需要在分流前读取路径。 */
-function read_dropped_project(files: readonly File[]): string | null {
+/** 只有单独添加且能读取本机路径的工程文件才进入预览。 */
+function read_project_file(files: readonly File[]): string | null {
   const [file] = files;
   return files.length === 1 && file?.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
     ? read_file_path(file)
     : null;
+}
+
+/** 按建议配置生成待填入草稿，未自定义时沿用标题并追加对应技能引用。 */
+function format_empty_suggestion_draft(suggestion: AgentEmptySuggestion, t: TextResolver): string {
+  if (suggestion.build_draft) return suggestion.build_draft(t);
+  if (!suggestion.skill_names?.length) return t(suggestion.label_key);
+  const refs = suggestion.skill_names
+    .map((name) => format_agent_reference({ kind: "skill", name }))
+    .join(" ");
+  return `${t(suggestion.label_key)} ${refs}`;
 }
 
 /** 空白对话使用统一工程会话中的任务建议。 */
@@ -285,52 +319,59 @@ function AgentEmptySuggestions({
         <p className="agent-page__empty-message">{t("agent_page.empty.message")}</p>
       </div>
       <div className="agent-page__suggestions">
-        <button
-          type="button"
-          className="agent-page__suggestion"
-          onClick={() => append_draft(t("agent_page.empty.suggestions.capabilities"))}
-        >
-          <Sparkles className="agent-page__suggestion-icon" aria-hidden="true" />
-          <span className="agent-page__suggestion-label">
-            {t("agent_page.empty.suggestions.capabilities")}
-          </span>
-        </button>
-        {AGENT_TASK_SUGGESTIONS.map(({ skillName, suggestionKey, Icon }) => (
-          <button
-            key={suggestionKey}
-            type="button"
-            className="agent-page__suggestion"
-            onClick={() =>
-              append_draft(
-                `${t(suggestionKey)} ${format_agent_reference({ kind: "skill", name: skillName })}`,
-              )
-            }
-          >
-            <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
-            <span className="agent-page__suggestion-label">
-              {t(suggestionKey)}{" "}
-              <span className="agent-mention-token">
-                <AgentReferenceLabel
-                  reference={{ kind: "skill", name: skillName }}
-                  label={skillName}
-                />
+        {AGENT_EMPTY_SUGGESTIONS.map((suggestion) => {
+          const { label_key, Icon, skill_names } = suggestion;
+          return (
+            <button
+              key={label_key}
+              type="button"
+              className="agent-page__suggestion"
+              onClick={() => append_draft(format_empty_suggestion_draft(suggestion, t))}
+            >
+              <Icon className="agent-page__suggestion-icon" aria-hidden="true" />
+              <span className="agent-page__suggestion-label">
+                {t(label_key)}
+                {skill_names?.map((skill_name, index) => (
+                  <Fragment key={skill_name}>
+                    {index === 0 ? (
+                      " "
+                    ) : (
+                      <span className="agent-page__suggestion-separator" aria-hidden="true">
+                        {" → "}
+                      </span>
+                    )}
+                    <span className="agent-mention-token">
+                      <AgentReferenceLabel
+                        reference={{ kind: "skill", name: skill_name }}
+                        label={skill_name}
+                      />
+                    </span>
+                  </Fragment>
+                ))}
               </span>
-            </span>
-          </button>
-        ))}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
 }
 
-/** 会话事实由跨路由 Chat Store 提供，页面组合交互入口并持有原位编辑状态。 */
+/** 会话事实由跨路由 Chat Store 提供，页面统一承接主对话与只读子代理视口并共享单一底栏。 */
 export function AgentConversation({
   active = true,
   chat_id = "",
+  active_subagent_id = null,
+  on_open_subagent,
 }: {
   active?: boolean;
   chat_id?: string;
+  active_subagent_id?: string | null;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 }): JSX.Element {
+  const subagent = useAgentSubagentSession(active ? active_subagent_id : null);
+  const viewing_subagent = subagent !== null;
+  const main_active = active && !viewing_subagent; // 保活的主时间线只在前台接管滚动与快捷键
   const { t } = useI18n();
   const { navigate_to_route } = useAppNavigation();
   const { active_project } = useDesktopState();
@@ -351,20 +392,11 @@ export function AgentConversation({
   const agent_actions = useAgentChatActions();
   const model_selection = useModelSelection(active);
   const page_ref = useRef<HTMLDivElement | null>(null);
-  const conversation_ref = useRef<HTMLElement | null>(null);
-  const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
-  const [dropped_project, set_dropped_project] = useState<string | null>(null);
-  const {
-    following: follow_latest,
-    follow_content: follow_conversation_content,
-    scroll_to_end: scroll_conversation_to_end,
-    scroll_to_top: scroll_conversation_to_top,
-    activate: activate_conversation_follow,
-    deactivate: deactivate_conversation_follow,
-    handle_scroll: handle_conversation_scroll,
-  } = useAgentFollowLatest(initial_reading?.follow_latest ?? true);
-  const [follow_reset_revision, set_follow_reset_revision] = useState(0);
+  const main = useAgentViewport(main_active, initial_reading?.follow_latest ?? true);
+  const child = useAgentViewport(subagent?.load_state === "ready");
+  const { activate: activate_subagent_follow } = child;
+  const viewport = viewing_subagent ? child : main;
   const [fork_round_id, set_fork_round_id] = useState<string | null>(null); // 弹窗绑定轮次身份，提交时由后端重新校验
   const [pending_thinking_off_action, set_pending_thinking_off_action] =
     useState<PendingThinkingOffAction | null>(null);
@@ -372,7 +404,7 @@ export function AgentConversation({
   /** 页面只允许一个历史或队列目标进入原位编辑，普通 Composer 始终保持独立草稿。 */
   const [active_inline_edit, set_active_inline_edit] = useState<AgentInlineEditTarget | null>(null);
 
-  if (!active) {
+  if (!main_active) {
     if (fork_round_id !== null) set_fork_round_id(null);
     if (pending_thinking_off_action !== null) set_pending_thinking_off_action(null);
   }
@@ -387,6 +419,13 @@ export function AgentConversation({
     return () => window.removeEventListener("focus", on_focus);
   }, [active, refresh_skills]);
 
+  // 切入新子会话时清除上一个视口的滚动基线，快照就绪后自动贴底。
+  useLayoutEffect(() => {
+    if (!viewing_subagent) return;
+    activate_subagent_follow(null);
+  }, [active_subagent_id, activate_subagent_follow, viewing_subagent]);
+
+  /** 将当前会话的阅读位置随工程打开周期保存，切回页面时恢复。 */
   const persist_reading = useCallback(
     (reading: AgentConversationReadingPosition): void => {
       if (!chat_id) return;
@@ -399,37 +438,33 @@ export function AgentConversation({
   );
 
   const timeline_window = useAgentTimelineWindow({
-    active,
+    active: main_active,
     initial_reading,
     round_ids: timeline.roundIds,
     round_entry_counts: timeline.roundEntryCounts,
-    conversation_ref,
-    activate_follow: activate_conversation_follow,
-    deactivate_follow: deactivate_conversation_follow,
-    scroll_to_top: scroll_conversation_to_top,
+    conversation_ref: main.conversation_ref,
+    activate_follow: main.activate,
+    deactivate_follow: main.deactivate,
+    scroll_to_top: main.scroll_to_top,
     on_reading_change: persist_reading,
   });
 
-  /** 页面级快捷键与按钮共享同一条跟随切换入口。 */
-  const toggle_follow_latest = useCallback((): void => {
-    if (follow_latest) {
-      deactivate_conversation_follow();
-      timeline_window.pin_current_position();
-      return;
+  const follow_latest_disabled = viewing_subagent && subagent.load_state !== "ready";
+
+  /** 只有主时间线分窗，需要在切换跟随时固定阅读位置或重置窗口。 */
+  function toggle_follow_latest(): void {
+    if (viewport.following) {
+      viewport.deactivate();
+      if (main_active) timeline_window.pin_current_position();
+    } else {
+      if (main_active) timeline_window.reset_to_latest();
+      viewport.resume();
     }
-    set_follow_reset_revision((revision) => revision + 1);
-    timeline_window.reset_to_latest();
-    activate_conversation_follow(conversation_ref.current);
-  }, [
-    activate_conversation_follow,
-    deactivate_conversation_follow,
-    follow_latest,
-    timeline_window,
-  ]);
+  }
 
   useActionShortcut({
     action: "follow_latest",
-    enabled: active,
+    enabled: active && !follow_latest_disabled,
     allow_in_text_editing: true,
     on_trigger: toggle_follow_latest,
   });
@@ -453,11 +488,6 @@ export function AgentConversation({
   const edit_entry = useAgentEntry(
     active_inline_edit?.kind === "entry" ? active_inline_edit.entryId : null,
   );
-  const latest_round = useAgentEntry(timeline.latestRoundId);
-  const completed_round_id =
-    latest_round?.kind === "user_message" && latest_round.status === "success"
-      ? latest_round.id
-      : null; // 仅统计成功结束的最新轮次，排除停止与失败
   // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
   const inline_edit_target_exists =
     active_inline_edit === null
@@ -469,24 +499,6 @@ export function AgentConversation({
     set_active_inline_edit(null);
   }
 
-  /** 开启跟随时在布局阶段归底。后续内容变化由统一观察入口接管。 */
-  useLayoutEffect(() => {
-    const conversation = conversation_ref.current;
-    if (active && conversation !== null && follow_latest) scroll_conversation_to_end(conversation);
-  }, [active, follow_latest, scroll_conversation_to_end]);
-
-  // 外层只有一个显式滚动写入者。图片、详情与流式内容的尺寸变化共用同一观察入口。
-  useLayoutEffect(() => {
-    const conversation = conversation_ref.current;
-    const content = conversation_content_ref.current;
-    if (!active || conversation === null || content === null) return;
-    const observer = new ResizeObserver(() => follow_conversation_content(conversation));
-    observer.observe(conversation);
-    observer.observe(content);
-    follow_conversation_content(conversation);
-    return () => observer.disconnect();
-  }, [active, follow_conversation_content]);
-
   /** 命令失败只投影为页面 Toast，不写回共享会话状态。 */
   const show_command_error = useCallback(
     (error: unknown, fallback_key: LocaleKey): void => {
@@ -495,9 +507,10 @@ export function AgentConversation({
     [t],
   );
 
+  const displayed_model_binding = subagent?.model ?? controls.model;
   const chat_selection = useMemo(
-    () => resolve_chat_selection(model_selection.snapshot, controls.model),
-    [model_selection.snapshot, controls.model],
+    () => resolve_chat_selection(model_selection.snapshot, displayed_model_binding),
+    [model_selection.snapshot, displayed_model_binding],
   );
   const effective_model_selection: ModelSelectionController = {
     ...model_selection,
@@ -516,10 +529,8 @@ export function AgentConversation({
     [search_model_unconfigured, media_model_unconfigured],
   ); // 聚合桌宠小 Tip 适用条件并稳定引用，避免无关重渲染触发 effect
   const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
-  const show_empty_project_placeholder =
-    active_project?.snapshot.temporary === true &&
-    active_project.snapshot.file_count === 0 &&
-    !conversation_started; // 空工程首条消息优先提示拖入翻译素材。
+  const awaiting_initial_project_files =
+    active_project?.snapshot.file_count === 0 && !conversation_started; // 工程尚无文件且未开始对话时，优先引导并预置翻译素材指令。
   const thinking_off_confirmation_required =
     !can_continue_queue &&
     !conversation_started &&
@@ -800,14 +811,19 @@ export function AgentConversation({
   const has_input_queue = inputQueue.items.length > 0;
   const queue_full = inputQueue.items.length >= AGENT_INPUT_QUEUE_LIMIT;
   const pending_question = controls.pendingQuestion;
-  const input_transition = useAgentInputTransition(pending_question, composer_ref, active);
+  const input_transition = useAgentInputTransition(
+    pending_question,
+    composer_ref,
+    active,
+    viewing_subagent,
+  );
 
   const composer_locked =
-    !active ||
+    !main_active ||
     lifecycle.busy ||
+    lifecycle.previewing_project ||
     active_inline_edit !== null ||
-    input_transition.locked ||
-    dropped_project !== null;
+    input_transition.locked;
   useAgentInputRequest(
     composer_ref,
     !composer_locked && controls.transport === "ready" && controls.command === null,
@@ -816,7 +832,7 @@ export function AgentConversation({
   const follow_latest_label = t("agent_page.action.follow_latest");
   const follow_latest_status = t("app.tooltip.value", {
     TITLE: follow_latest_label,
-    VALUE: t(follow_latest ? "app.state.enabled" : "app.state.disabled"),
+    VALUE: t(viewport.following ? "app.state.enabled" : "app.state.disabled"),
   });
   const follow_latest_control = (
     <Tooltip>
@@ -827,8 +843,9 @@ export function AgentConversation({
             className="agent-page__follow-control"
             size="icon-sm"
             variant="outline"
+            disabled={follow_latest_disabled}
             aria-label={follow_latest_label}
-            aria-pressed={follow_latest}
+            aria-pressed={viewport.following}
             aria-keyshortcuts={get_shortcut_aria_keys("follow_latest")}
             onClick={toggle_follow_latest}
           >
@@ -849,23 +866,18 @@ export function AgentConversation({
     unavailable_reason !== null ||
     active_inline_edit !== null;
 
-  const file_drop_enabled = !composer_locked && controls.command === null;
-  /** 整个对话页先识别工程文件，其它文件交给主输入。 */
-  function handle_file_drop(files: readonly File[]): void {
-    const project = read_dropped_project(files);
+  /** 主对话统一处理拖放、选择和粘贴。工程预览优先于草稿编辑。 */
+  function handle_files(files: readonly File[]): void {
+    const project = read_project_file(files);
     if (project !== null) {
-      set_dropped_project(project);
+      lifecycle.request_open(project);
       return;
     }
-    // 未命名空白对话拖入本机素材时直接预填翻译指令。
-    const can_prefill_translation =
-      active_project?.snapshot.temporary === true &&
-      !conversation_started &&
-      input.draft.is_empty() &&
-      files.length > 0;
-    if (can_prefill_translation) {
-      const source_paths = normalize_source_paths(read_file_paths(files).paths);
-      if (source_paths.length === files.length) {
+    if (awaiting_initial_project_files && input.draft.is_empty()) {
+      // 混入无路径的截图时整批交给编辑器，避免预填时丢失附件。重复路径只导入一次。
+      const { paths, skipped } = read_file_paths(files);
+      const source_paths = normalize_source_paths(paths);
+      if (skipped.length === 0 && source_paths.length > 0) {
         composer_ref.current?.append_draft(format_agent_translation_request(t, source_paths).text);
         return;
       }
@@ -878,28 +890,23 @@ export function AgentConversation({
       <FileDropTarget
         label={t("app.drop.release")}
         target_ref={page_ref}
-        enabled={file_drop_enabled}
-        on_files={handle_file_drop}
+        enabled={!composer_locked && controls.command === null}
+        on_files={handle_files}
       />
-      {dropped_project !== null ? (
-        <ProjectOpenPreviewDialog
-          path={dropped_project}
-          on_close={() => set_dropped_project(null)}
-        />
-      ) : null}
       <section
-        ref={conversation_ref}
+        ref={main.conversation_ref}
         className="agent-page__conversation"
         aria-label={t("agent_page.title")}
-        data-following={follow_latest || undefined}
+        hidden={viewing_subagent}
+        data-following={main.following || undefined}
         onScroll={(event) => {
-          if (active) {
-            const following_now = handle_conversation_scroll(event.currentTarget);
+          if (main_active) {
+            const following_now = main.handle_scroll(event.currentTarget);
             timeline_window.handle_scroll(event.currentTarget, following_now);
           }
         }}
       >
-        <div ref={conversation_content_ref} className="agent-page__conversation-content">
+        <div ref={main.content_ref} className="agent-page__conversation-content">
           {controls.transport === "restore_failed" ? (
             <AppContentState status="error" on_retry={agent_actions.reconnect} />
           ) : agent_restoring ? (
@@ -916,11 +923,11 @@ export function AgentConversation({
           ) : (
             <AgentTimeline
               skills={skills}
-              active={active}
+              active={main_active}
               visible_round_ids={timeline_window.visible_round_ids}
               compact_available={compactable === true}
               on_compact={compact_context}
-              follow_reset_revision={follow_reset_revision}
+              follow_reset_revision={main.reset_revision}
               on_continue={is_running || compacting ? undefined : continue_latest_round}
               on_edit={start_edit}
               render_entry_editor={render_entry_editor}
@@ -929,6 +936,7 @@ export function AgentConversation({
               fork_disabled={history_disabled}
               revision_disabled={history_disabled}
               continue_disabled={controls.command !== null || unavailable_reason !== null}
+              on_open_subagent={on_open_subagent}
               annotation_disabled={
                 controls.command !== null ||
                 active_inline_edit !== null ||
@@ -938,11 +946,19 @@ export function AgentConversation({
           )}
         </div>
       </section>
-      {conversation_started ? (
+      {conversation_started && !viewing_subagent ? (
         <AgentRoundNavigator
-          active={active}
-          conversation_ref={conversation_ref}
+          active={main_active}
+          conversation_ref={main.conversation_ref}
           on_jump={timeline_window.jump_to_round}
+        />
+      ) : null}
+      {subagent !== null ? (
+        <AgentSubagentViewport
+          key={`${chat_id}:${subagent.id}`}
+          session={subagent}
+          skills={skills}
+          viewport={child}
         />
       ) : null}
 
@@ -953,12 +969,14 @@ export function AgentConversation({
             className="agent-page__status-zone"
             inert={input_transition.locked || undefined}
           >
-            <AgentTaskStatus doing={controls.doing} running={is_running} />
+            {!viewing_subagent && <AgentTaskStatus doing={controls.doing} running={is_running} />}
+            {/* 队列原位编辑器拥有独立草稿，切到只读详情时隐藏并保留实例。 */}
             {has_input_queue ? (
-              <div className="agent-page__status-queue-row">
+              <div className="agent-page__status-queue-row" hidden={viewing_subagent}>
                 <AgentInputQueue
                   queue={inputQueue}
                   disabled={
+                    !main_active ||
                     controls.command !== null ||
                     active_inline_edit !== null ||
                     unavailable_reason !== null
@@ -997,28 +1015,27 @@ export function AgentConversation({
               active={active}
               agent_running={is_running || compacting}
               chat_running={controls.state === "running"}
-              attention={pending_question !== null}
+              attention={!viewing_subagent && pending_question !== null}
               has_error={
                 controls.transport === "restore_failed" || controls.transport === "disconnected"
               }
               restoring={agent_restoring}
               tip_context={tip_context}
               status_zone_ref={input_transition.status_ref}
-              completed_round_id={completed_round_id}
-              exported_round_id={controls.exportedRoundId}
+              completed_round={controls.completedRound}
               on_open_model_settings={() => navigate_to_route("model")}
             />
             <div
               ref={input_transition.question_ref}
               className="agent-page__question-slot"
-              inert={pending_question === null || undefined}
+              inert={viewing_subagent || pending_question === null || undefined}
             >
-              {input_transition.visible_question === null ? null : (
+              {input_transition.mounted_question === null ? null : (
                 <AgentQuestionCard
-                  key={input_transition.visible_question.id} // 切换问题时丢弃上一题的自定义草稿。
-                  pending={input_transition.visible_question}
+                  key={input_transition.mounted_question.id} // 切换问题时丢弃上一题的自定义草稿。
+                  pending={input_transition.mounted_question}
                   // 离场内容仍挂载，只让前台提问卡片响应 Esc。
-                  active={active && pending_question !== null}
+                  active={main_active && pending_question !== null}
                   title_ref={input_transition.title_ref}
                 />
               )}
@@ -1030,7 +1047,7 @@ export function AgentConversation({
             >
               <AgentComposer
                 placeholder={t(
-                  show_empty_project_placeholder
+                  awaiting_initial_project_files
                     ? "agent_page.input.empty_project_placeholder"
                     : "agent_page.input.placeholder",
                 )}
@@ -1042,6 +1059,7 @@ export function AgentConversation({
                 }
                 ref={composer_ref}
                 locked={composer_locked}
+                disabled={viewing_subagent}
                 skills={skills}
                 instructions={instructions}
                 on_mention_open={refresh_skills}
@@ -1052,10 +1070,11 @@ export function AgentConversation({
                 command={controls.command}
                 can_continue_queue={can_continue_queue}
                 queue_full={queue_full}
-                context={controls.context}
-                usage={controls.usage}
+                context={subagent?.context ?? controls.context}
+                usage={subagent?.usage ?? controls.usage}
                 model_selection={effective_model_selection}
                 input_state={input}
+                on_files={handle_files}
                 on_send={submit_message}
                 on_agent_model_select={change_agent_model_selection}
                 on_stop={stop}

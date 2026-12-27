@@ -1,7 +1,6 @@
 import {
   classify_target_language_grapheme,
   is_cjk_language_code,
-  normalize_language_code,
   type TargetLanguageCode,
 } from "../../domain/language";
 import { check_similarity_by_jaccard } from "../utils/text-tool";
@@ -87,11 +86,7 @@ export function is_translation_text_similar_for_target(args: {
   dst: string;
   targetLanguage: TargetLanguageCode;
 }): boolean {
-  const target_language = normalize_language_code(args.targetLanguage);
-  if (
-    target_language !== null &&
-    (is_cjk_language_code(target_language) || target_language === "TH")
-  ) {
+  if (is_cjk_language_code(args.targetLanguage) || args.targetLanguage === "TH") {
     return is_translation_text_similar(args.src, args.dst);
   }
   const left_words = collect_similarity_words(args.src);
@@ -111,36 +106,26 @@ function collect_similarity_words(text: string): Set<string> {
 }
 
 /**
- * 相似度 issue 是独立质量裁决；日/韩译中文时沿用既有政策，要求同时出现非中文书写证据。
+ * 中文目标允许保留纯汉字同形词，只有同时出现外文残留才报告原译相似。
  */
 export function has_translation_similarity_issue(args: {
   src: string;
   dst: string;
-  sourceLanguage: string;
-  targetLanguage: string;
+  targetLanguage: TargetLanguageCode;
   has_foreign_residue: boolean; // 调用方复用同一译文的外文残留检查结果。
 }): boolean {
-  const target_language = normalize_language_code(args.targetLanguage);
-  const source_language = normalize_language_code(args.sourceLanguage);
-  const similar =
-    target_language === null || target_language === "ALL"
-      ? is_translation_text_similar(args.src, args.dst)
-      : is_translation_text_similar_for_target({
-          src: args.src,
-          dst: args.dst,
-          targetLanguage: target_language,
-        });
-  if (!similar) {
+  if (
+    !is_translation_text_similar_for_target({
+      src: args.src,
+      dst: args.dst,
+      targetLanguage: args.targetLanguage,
+    })
+  ) {
     return false;
   }
 
-  if (target_language !== "ZH" && target_language !== "ZH-HANT") {
-    return true;
-  }
-
-  if (source_language !== "JA" && source_language !== "KO") {
-    return true;
-  }
-
-  return args.has_foreign_residue;
+  // 非中文目标可能与原文共用书写系统，照抄时未必有外文残留。
+  return (
+    (args.targetLanguage !== "ZH" && args.targetLanguage !== "ZH-HANT") || args.has_foreign_residue
+  );
 }

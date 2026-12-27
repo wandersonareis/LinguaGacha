@@ -32,7 +32,7 @@ describe("项目设置", () => {
         prefilter_config: { mtool_optimizer_enable: true },
       }),
     ).toEqual({
-      source_language: "JA",
+      source_language: "ALL",
       target_language: "ZH",
       mtool_optimizer_enable: false,
       translation_save_mode: null,
@@ -43,9 +43,9 @@ describe("项目设置", () => {
     expect(
       build_project_execution_settings(
         { source_language: "KO", request_timeout: 30 },
-        { source_language: "EN", target_language: "DE" },
+        { target_language: "DE" },
       ),
-    ).toMatchObject({ source_language: "EN", target_language: "DE", request_timeout: 30 });
+    ).toMatchObject({ target_language: "DE", request_timeout: 30 });
   });
 
   it("请求补丁边界拒绝未知字段、非法类型与不支持的语言", () => {

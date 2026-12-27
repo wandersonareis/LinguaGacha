@@ -1,16 +1,16 @@
+import { output_name_suffixes } from "../../shared/utils/file-name";
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { AppError, is_app_error } from "../../shared/error";
 import { requires_agent_generation } from "../../domain/item-kinds";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteStore } from "../project/project-write-store";
-import { is_json_record } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import type {
   GenerateFilesOptions,
   TranslationOutputPaths,
   TranslationFileGenerationResult,
 } from "../../shared/translation-generation";
 import path from "node:path";
-import type { JsonRecord } from "../../domain/json";
 
 import type { ProjectDatabase } from "../database/database-operations";
 import type { LogWriter } from "../log/log-manager";
@@ -21,7 +21,6 @@ import { create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
 import {
-  build_project_execution_settings,
   read_project_language_settings,
   read_project_storage_settings,
   resolve_translation_save_mode,
@@ -70,7 +69,7 @@ export class TranslationFileGenerationService {
    */
   public async generate_files(request: unknown): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
-      this.run_generation(async (project_path, setting) => {
+      this.run_generation(async (project_path, config) => {
         // 请求校验先于工程读取，防止目录选择期间切换工程后生成错误的内容。
         if (!is_json_record(request)) {
           throw new Error("Invalid generation request");
@@ -98,28 +97,10 @@ export class TranslationFileGenerationService {
           typeof input.output_directory === "string" ? input.output_directory : undefined;
         if (output_directory !== undefined) this.assert_output_directory(output_directory);
         const meta = await this.database.get_all_meta(project_path);
-        return this.write_files(project_path, setting, meta, {
-          paths: this.resolve_output_paths(project_path, setting, meta, output_directory),
+        return this.write_files(project_path, {
+          paths: this.resolve_output_paths(project_path, config, meta, output_directory),
         });
       }, true),
-    );
-  }
-
-  /** CLI 保留既有目录布局，跳过需 Agent 处理的通用写回。 */
-  public async generate_files_to_directory(
-    output_dir: string,
-  ): Promise<TranslationFileGenerationResult> {
-    return this.runtime_gate.run_project_write(() =>
-      this.run_generation(
-        async (project_path, setting) =>
-          this.write_files(project_path, setting, await this.database.get_all_meta(project_path), {
-            paths: {
-              translated_path: path.resolve(output_dir),
-              bilingual_path: path.resolve(output_dir, "bilingual"),
-            },
-          }),
-        false,
-      ),
     );
   }
 
@@ -130,11 +111,9 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_agent_project_write(() =>
       this.run_generation(
-        async (project_path, setting) =>
+        (project_path) =>
           this.write_files(
             project_path,
-            setting,
-            await this.database.get_all_meta(project_path),
             {
               paths: {
                 translated_path: path.resolve(output_dir, "translated"),
@@ -154,7 +133,7 @@ export class TranslationFileGenerationService {
     const project_path = this.project_path;
     return this.resolve_output_paths(
       project_path,
-      this.app_setting_service.read_setting(),
+      normalize_setting_snapshot(this.app_setting_service.read_setting()),
       await this.database.get_all_meta(project_path),
       directory,
       false,
@@ -164,12 +143,11 @@ export class TranslationFileGenerationService {
   /** GUI 与 Agent 共用设置解释和命名规则，只计算路径，不占用目录。 */
   private resolve_output_paths(
     project_path: string,
-    setting: JsonRecord,
+    config: SettingSnapshot,
     meta: JsonRecord,
     directory?: string,
     log_fallback = true,
   ): TranslationOutputPaths {
-    const config = normalize_setting_snapshot(setting);
     const storage = read_project_storage_settings(meta);
     const mode = resolve_translation_save_mode(storage, config);
     const candidates = [storage.translation_fixed_path, config.translation_fixed_path];
@@ -209,17 +187,19 @@ export class TranslationFileGenerationService {
 
   /** 各入口共用生成结果与错误归属，日志保留原始原因和调用栈。 */
   private async run_generation(
-    write: (project_path: string, setting: JsonRecord) => Promise<TranslationFileGenerationResult>,
+    write: (
+      project_path: string,
+      config: SettingSnapshot,
+    ) => Promise<TranslationFileGenerationResult>,
     open_output_folder: boolean,
   ): Promise<TranslationFileGenerationResult> {
-    const setting = this.app_setting_service.read_setting();
-    const config = normalize_setting_snapshot(setting);
+    const config = normalize_setting_snapshot(this.app_setting_service.read_setting());
     this.log_manager?.info(this.generation_log_text(config, "app.translation_export.log.started"), {
       source: FILE_GENERATION_LOG_SOURCE,
       console_group_end: false,
     });
     try {
-      const result = await write(this.project_path, setting);
+      const result = await write(this.project_path, config);
       this.log_manager?.info(
         `${this.generation_log_text(config, "app.translation_export.log.succeeded")}\n${result.output_path}`,
         { source: FILE_GENERATION_LOG_SOURCE },
@@ -247,12 +227,11 @@ export class TranslationFileGenerationService {
   /** 格式调度按各自类型选择资产。 */
   private async write_files(
     project_path: string,
-    setting: JsonRecord,
-    meta: JsonRecord,
     target: GenerationTarget,
     options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
-    const config = build_project_execution_settings(setting, read_project_language_settings(meta));
+    const meta = await this.database.get_all_meta(project_path);
+    const { target_language } = read_project_language_settings(meta);
     const { paths, writeback_path } = target;
     const all_assets = await this.database.get_all_asset_records(project_path);
     const agent_files = all_assets
@@ -263,7 +242,7 @@ export class TranslationFileGenerationService {
     const excluded = new Set(excluded_files);
     const assets =
       excluded.size === 0 ? all_assets : all_assets.filter((asset) => !excluded.has(asset.path));
-    // 区分“全被排除”与“空工程”，方便 GUI/CLI 引导转交 Agent。
+    // 区分“全被排除”与“空工程”，供 GUI 引导用户转交 Agent。
     if (all_assets.length > 0 && assets.length === 0)
       throw new AppError("project.no_files", {
         public_details: { reason: "no_generatable_files", excluded_files },
@@ -277,7 +256,7 @@ export class TranslationFileGenerationService {
     const format_service = new FileFormatService(
       this.game_directory_operations,
       {
-        target_language: config.target_language,
+        target_language,
         fonts_directory: this.fonts_directory,
         ...options,
       },
@@ -339,32 +318,15 @@ export class TranslationFileGenerationService {
     const stem = path.parse(project_path).name;
     const translated_base = `${stem}_${translated_suffix}`;
     const bilingual_base = `${stem}_${bilingual_suffix}`;
-    let suffix = "";
-    let index = 0;
-    let timestamp = ""; // 同一次生成的重名候选共用时间戳，后续冲突只递增编号。
-    // 单语与双语目录共用同一后缀，任一目标已存在时整体避让。
-    while (
-      this.native_fs.exists(path.join(output_directory, `${translated_base}${suffix}`)) ||
-      this.native_fs.exists(path.join(output_directory, `${bilingual_base}${suffix}`))
-    ) {
-      if (suffix === "") suffix = timestamp = this.timestamp_suffix();
-      else suffix = `${timestamp}_${++index}`;
+    // 任一目录冲突时整组换名，单语与双语始终使用同一后缀。
+    const suffixes = output_name_suffixes();
+    for (;;) {
+      const suffix = suffixes.next().value;
+      const translated_path = path.join(output_directory, translated_base + suffix);
+      const bilingual_path = path.join(output_directory, bilingual_base + suffix);
+      if (!this.native_fs.exists(translated_path) && !this.native_fs.exists(bilingual_path))
+        return { translated_path, bilingual_path };
     }
-    return {
-      translated_path: path.join(output_directory, `${translated_base}${suffix}`),
-      bilingual_path: path.join(output_directory, `${bilingual_base}${suffix}`),
-    };
-  }
-
-  /**
-   * 时间戳使用固定译文生成目录后缀格式
-   */
-  private timestamp_suffix(): string {
-    const now = new Date();
-    const pad = (value: number): string => value.toString().padStart(2, "0");
-    return `_${now.getFullYear().toString()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
-      now.getHours(),
-    )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   }
 
   /**

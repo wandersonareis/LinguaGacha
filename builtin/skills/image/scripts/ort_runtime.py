@@ -1,4 +1,4 @@
-"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和 OCR 契约须同步维护。"""
+"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和检测契约须同步维护。"""
 
 import ctypes
 import importlib.metadata
@@ -13,14 +13,14 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from itertools import groupby
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 
-VISION_THREADS = 4  # 主通道单次推理线程数，WebGPU 未接管的算子也使用此配置。
+VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
+DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 标志时，按专用显存下限（1 GiB）区分独显与核显。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
 
@@ -109,32 +109,52 @@ def _ep_library(library, version, host_dir, cache_dir):
     return target / library.name
 
 
-def _vram(meta):
-    """统一 DXGI 的字节数和带单位的显存值，缺失时保留枚举顺序。"""
+def _vram(meta, platform):
+    """读取专用显存字节数：Windows 取 DXGI 元数据，Linux 按需读 amdgpu sysfs。"""
     match = re.fullmatch(
         r"(\d+(?:\.\d+)?)\s*([KMGT]?)I?B?",
         str(meta.get("DxgiVideoMemory", "")).strip().upper(),
     )
-    if not match:
+    if match:
+        return int(float(match[1]) * 1024 ** ("", "K", "M", "G", "T").index(match[2]))
+    bus = meta.get("pci_bus_id") if platform.startswith("linux") else None
+    if not bus:
         return 0
-    return int(float(match[1]) * 1024 ** ("", "K", "M", "G", "T").index(match[2]))
+    try:
+        return int(Path("/sys/bus/pci/devices", bus, "mem_info_vram_total").read_text())
+    except (OSError, ValueError):  # 非 amdgpu 驱动或容器无 sysfs 时安全回落为未知。
+        return 0
+
+
+def _adapter_index(meta):
+    """解析 Windows 高性能适配器序号，缺失或非负整数以外的值返回 None。"""
+    try:
+        index = int(meta.get("DxgiHighPerformanceIndex"))
+    except (TypeError, ValueError):  # 非 Windows 或元数据缺失时按无序位处理。
+        return None
+    return index if index >= 0 else None
 
 
 def _select_device(devices, platform):
-    """macOS 接受统一内存硬件，其余平台只选独显，同容量优先首张。"""
-    candidates = []
+    """macOS 接受硬件 GPU，其余平台只选独显；按实证标志、显存与高性能序号稳定择优。"""
+    best = best_key = None
     for device in devices:
-        meta = device.device.metadata
-        if platform == "darwin":
-            name = meta.get("Description") or device.device.vendor or ""
-            if meta.get("AdapterType", "").lower() == "cpu" or any(
-                tag in name.lower() for tag in ("software", "llvmpipe", "swiftshader")
-            ):
-                continue
-        elif meta.get("Discrete") != "1":
+        if device.device.type != ort.OrtHardwareDeviceType.GPU:
             continue
-        candidates.append(device)
-    return max(candidates, key=lambda d: _vram(d.device.metadata), default=None)
+        meta = device.device.metadata
+        vram = _vram(meta, platform)
+        discrete = meta.get("Discrete")
+        if platform != "darwin":
+            if discrete == "0":
+                continue
+            if discrete != "1" and vram < DISCRETE_VRAM:
+                continue
+        index = _adapter_index(meta)
+        # 优先 DXCore 实证独显，再比专用显存，同容量取更小的高性能序号以避开虚拟副本与无序枚举漂移。
+        key = (discrete == "1", vram, -(index if index is not None else sys.maxsize))
+        if best_key is None or key > best_key:
+            best, best_key = device, key
+    return best
 
 
 def _probe(host_dir, cache_dir):
@@ -146,15 +166,19 @@ def _probe(host_dir, cache_dir):
     library = _ep_library(Path(ep.get_library_path()), version, host_dir, cache_dir)
     ort.register_execution_provider_library("webgpu", str(library))
     devices = [d for d in ort.get_ep_devices() if d.ep_name == ep.get_ep_name()]
-    _debug(f"devices: {[d.device.metadata for d in devices]}")
+    summary = [
+        {"type": d.device.type.name, "vendor": d.device.vendor, **d.device.metadata}
+        for d in devices
+    ]
+    _debug(f"devices: {summary}")
     device = _select_device(devices, sys.platform)
     if device is None:
         return None
     options = {"powerPreference": "high-performance"}
     if sys.platform == "win32":
         options["dawnBackendType"] = "D3D12"
-        index = device.device.metadata.get("DxgiHighPerformanceIndex")
-        if index not in (None, ""):  # "0" 和 0 都是有效适配器索引。
+        index = _adapter_index(device.device.metadata)
+        if index is not None:  # 0 也是有效适配器索引，与 Dawn 高性能枚举槽位一一对应。
             options["adapterIndex"] = str(index)
     _debug(f"selected: {device.device.metadata} options={options}")
     return device, options
@@ -210,25 +234,26 @@ def _detect(session, data):
 class VisionRuntime:
     """CPU 线程各自缓存会话，WebGPU 会话串行使用。降级直接复用当前线程池。"""
 
-    def __init__(self, *, models, device, host_dir, ep_cache_dir, workers, send):
+    def __init__(
+        self, *, models, device, host_dir, ep_cache_dir, workers, send, fallback=None
+    ):
         """首次主模型请求才探测设备，纯 CPU 任务无需租约。"""
         self.models = models
         self.device = device
+        self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级的回执格式。
         self.host_dir = host_dir
         self.cache_dir = ep_cache_dir
         self.workers = workers
         self.send = send
         self.primary = ThreadPoolExecutor(max_workers=workers)
-        self.light = ThreadPoolExecutor(
-            max_workers=1
-        )  # 动态宽度 OCR 单独执行，避免阻塞检测。
-        self.cpu = threading.local()
+        self.light = ThreadPoolExecutor(max_workers=1)  # 笔画分割独占一个 CPU 线程。
+        self.cpu = threading.local()  # 主通道按线程缓存 CPU 会话。
+        self.light_session = None  # 主通道切换阶段时保留 `text_mask` 会话。
         self.lock = threading.Lock()
-        self.used_primary = self.used_light = (
-            False  # 常驻进程按命令记录实际用过的通道。
-        )
+        self.used_primary = self.used_light = False  # 按命令记录实际使用的通道。
         self.gpu = None
         self.sessions = {}  # WebGPU 会话只在主通道锁内创建和使用。
+        self.primary_stage = None  # 扫描与修复切换时释放主通道的旧会话。
         self.selection = None  # 进程内只选卡一次，降级后不再探测。
 
     def _fallback(self, stage, error):
@@ -240,14 +265,17 @@ class VisionRuntime:
         self.send(event="log", text=f"WebGPU 不可用，已切换至 CPU（{reason}）")
 
     def _select(self):
-        """租约失败属于宿主错误，不能当作设备故障绕过排队或取消。"""
-        reason = "手动指定"
+        """只在探测期间标记 WebGPU。取得租约后由 Node 跟踪，租约失败直接中止。"""
+        reason = "WebGPU 降级" if self.fallback else "手动指定"
         if self.device == "auto":
+            self.send(event="probe_gpu", active=True)
             try:
                 self.gpu = _probe(self.host_dir, self.cache_dir)
-            except Exception as error:  # noqa: BLE001 可选 EP 的原生异常没有公共基类。
+            except Exception as error:  # noqa: BLE001 可选 EP 的异常没有公共基类。
                 self._fallback("probe", error)
                 return
+            finally:
+                self.send(event="probe_gpu", active=False)
             reason = (
                 "未检测到可用 GPU" if sys.platform == "darwin" else "未检测到独立显卡"
             )
@@ -260,25 +288,40 @@ class VisionRuntime:
             meta = self.gpu[0].device.metadata
             name = meta.get("Description") or self.gpu[0].device.vendor or "WebGPU"
             self.selection = {"device": "webgpu", "adapter": name}
-            memory = _vram(meta)
+            memory = _vram(meta, sys.platform)
             suffix = f"，{memory / 1024**3:.1f} GB" if memory else ""
             self.send(event="log", text=f"推理设备：WebGPU（{name}{suffix}）")
         else:
             self.selection = {"device": "cpu"}
+            if self.fallback:
+                self.selection["fallback"] = self.fallback
             text = f"推理设备：CPU（{reason}，{self.workers}×{VISION_THREADS} 并发）"
             _debug(text)
             self.send(event="log", text=text)
 
-    def _cpu(self, kind, run, data, threads):
+    def _cpu(self, kind, run, data):
         """线程池负责分派任务，同一线程逐次复用本模型会话。"""
         sessions = vars(self.cpu)
         if kind not in sessions:
-            sessions[kind] = _session(self.models[kind], threads)
+            sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
+    def _light_cpu(self, data):
+        """轻量单线程懒加载并复用 `text_mask` 会话，避免被主通道阶段切换误清。"""
+        if self.light_session is None:
+            self.light_session = _session(self.models["text_mask"], VISION_THREADS)
+        return _mask(self.light_session, data)
+
     def _run(self, kind, run, data):
-        """锁内完成一次 GPU 推理或切换，排队任务出锁后可并行重试 CPU。"""
+        """锁内完成阶段显存切换与 GPU 推理，排队任务出锁后可并行重试 CPU。"""
         with self.lock:
+            stage = "inpaint" if kind == "inpaint" else "scan"
+            if self.primary_stage and self.primary_stage != stage:
+                # 扫描与修复分属不同阶段；同阶段跨批复用热模型，跨阶段切换时释放旧缓存避免争用显存。
+                self.sessions.clear()
+                self.cpu = threading.local()
+                _debug(f"released {self.primary_stage} sessions")
+            self.primary_stage = stage
             if self.selection is None:
                 if self.gpu:  # 已选卡却未取得租约，宿主已中止本次命令。
                     raise EOFError("GPU lease channel closed")
@@ -296,13 +339,14 @@ class VisionRuntime:
                 self.sessions.clear()
                 self.gpu = None
                 self.send(event="release_gpu")
-        return self._cpu(kind, run, data, VISION_THREADS)
+        return self._cpu(kind, run, data)
 
     def close(self):
         """正常退出由 Node 确认进程结束后归还租约，清理超时交给宿主监管。"""
         self.primary.shutdown()
         self.light.shutdown()
         self.sessions.clear()
+        self.light_session = None
 
     def take_summary(self):
         """只反映本条命令。仅填色或调整版式时不沿用上次扫描的设备。"""
@@ -311,12 +355,6 @@ class VisionRuntime:
             summary = {"device": "cpu"}
         self.used_primary = self.used_light = False
         return summary
-
-    def finish_scan(self):
-        """所有页已结算，释放检测与气泡缓存，避免与下一阶段 LaMa 争用内存。"""
-        self.sessions.clear()
-        self.cpu = threading.local()
-        _debug("released scan sessions")
 
     def submit(self, kind, data):
         """在进入设备重试边界前核对单页输入，轻量模型始终交给独立 CPU 线程。"""
@@ -330,32 +368,11 @@ class VisionRuntime:
             or data.shape[3] % stride
         ):
             raise ValueError(f"Invalid {kind} input: {data.shape}")
-        if kind in ("recognition", "text_mask"):
-            if kind == "recognition" and data.shape[2] != RECOGNITION_HEIGHT:
-                raise ValueError(f"Invalid recognition input: {data.shape}")
-            self.used_light = True  # 不等待主通道，扫描时可与下一页检测重叠。
-            run = self._text if kind == "recognition" else _mask
-            return self.light.submit(self._cpu, kind, run, data, VISION_THREADS)
+        if kind == "text_mask":
+            self.used_light = True  # 不等待主通道，避免阻塞检测与修复。
+            return self.light.submit(self._light_cpu, data)
         self.used_primary = True
         return self.primary.submit(self._run, kind, PRIMARY[kind], data)
-
-    def _text(self, session, data):
-        """仅识别线程读取词典。首尾分别补 blank 和空格，与模型类别逐项对应。"""
-        if not hasattr(self, "vocabulary"):
-            lines = (
-                Path(self.models["dictionary"]).read_text(encoding="utf-8").splitlines()
-            )
-            self.vocabulary = ["", *filter(None, lines), " "]
-        logits = session.run(None, {session.get_inputs()[0].name: data})[0]
-        _, steps, _ = logits.shape
-        if not steps:
-            raise ValueError("Empty recognition output")
-        _check(logits, (1, steps, len(self.vocabulary)))
-        # CTC 先合并连续编号再去 blank，保留被 blank 隔开的同字。
-        tokens = logits[0].argmax(axis=-1).tolist()
-        return "".join(
-            self.vocabulary[token] for token, _ in groupby(tokens) if token
-        ).strip()
 
 
 def _bubble(session, data):
@@ -388,9 +405,7 @@ def _inpaint(session, data):
 INPUTS = {
     "bubble": (3, 32),
     "detection": (3, 1),
-    "recognition": (3, 1),
     "text_mask": (4, 32),
     "inpaint": (4, 64),
 }
-RECOGNITION_HEIGHT = 48
 PRIMARY = {"bubble": _bubble, "detection": _detect, "inpaint": _inpaint}

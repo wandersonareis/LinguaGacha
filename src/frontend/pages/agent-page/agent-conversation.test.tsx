@@ -13,7 +13,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { build_project_translation_stats } from "@shared/project-translation-stats";
+import { format_agent_translation_steps } from "@shared/agent-input-steps";
+import { find_agent_reference_ranges } from "@shared/agent-reference";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
 import {
@@ -24,11 +25,14 @@ import {
 } from "@shared/agent";
 import type {
   AgentChatActions,
+  AgentChatStore,
   AgentControlsSlice,
   AgentInputState,
   AgentQueueSlice,
   AgentSkillsSlice,
 } from "@frontend/app/session/agent/agent-chat-store";
+import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
+import type { AgentSubagentSnapshot } from "@shared/agent-subagent";
 
 type AgentPageState = { entries: AgentEntry[] } & AgentControlsSlice &
   AgentQueueSlice &
@@ -216,10 +220,10 @@ class TestResizeObserver implements ResizeObserver {
 
 const lifecycle: ProjectLifecycle = {
   busy: false,
+  previewing_project: false,
   request_create: vi.fn(),
   save_temporary_project: vi.fn(async () => null),
   request_open: vi.fn(),
-  open_recent_project: vi.fn(),
   remove_recent_project: vi.fn(),
   request_close: vi.fn(),
   request_rename: vi.fn(),
@@ -260,7 +264,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     state: "idle",
     model: null,
     pendingQuestion: null,
-    exportedRoundId: null,
+    completedRound: null,
     entries: [user_entry("user-1", "开始"), assistant_entry("assistant-1", "**变更方案**")],
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
@@ -314,7 +318,9 @@ describe("AgentConversation", () => {
     vi.stubGlobal(
       "desktopApp",
       create_desktop_bridge_api_mock({
-        methods: { getPathForFile: (f: File) => `E:/資料/${f.name}` },
+        methods: {
+          getPathForFile: (f: File) => (f.name === "shot.png" ? "" : `E:/資料/${f.name}`),
+        },
       }),
     );
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -345,6 +351,11 @@ describe("AgentConversation", () => {
   async function render_page(
     overrides: Partial<AgentPageState> = {},
     active = true,
+    extra: {
+      active_subagent_id?: string | null;
+      chat_store?: AgentChatStore | null;
+      lifecycle?: ProjectLifecycle;
+    } = {},
   ): Promise<HTMLDivElement> {
     const prev_input = root ? page_state.current.input : undefined;
     page_state.current = build_state(overrides);
@@ -357,9 +368,14 @@ describe("AgentConversation", () => {
       root?.render(
         <StrictMode>
           <TooltipProvider>
-            <ProjectLifecycleContext value={lifecycle}>
-              <AgentConversation active={active} />
-            </ProjectLifecycleContext>
+            <AgentChatStoreContext value={extra.chat_store ?? null}>
+              <ProjectLifecycleContext value={extra.lifecycle ?? lifecycle}>
+                <AgentConversation
+                  active={active}
+                  active_subagent_id={extra.active_subagent_id ?? null}
+                />
+              </ProjectLifecycleContext>
+            </AgentChatStoreContext>
           </TooltipProvider>
         </StrictMode>,
       ),
@@ -382,6 +398,15 @@ describe("AgentConversation", () => {
     });
     await act(async () => target.dispatchEvent(e));
   };
+  /** 从指定表单所在区域选择文件，区分主输入和原位编辑。 */
+  const pick_files = async (root_el: Element, ...names: string[]) => {
+    const input = root_el.querySelector<HTMLInputElement>(".agent-composer__file-input")!;
+    Object.defineProperty(input, "files", {
+      configurable: true,
+      value: names.map((n) => new File([], n)),
+    });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
 
   it("窗口获得焦点时刷新技能补全", async () => {
     await render_page();
@@ -392,35 +417,88 @@ describe("AgentConversation", () => {
     expect(refresh_skills).toHaveBeenCalledOnce();
   });
 
-  it("拖入工程文件弹出预览并锁定输入；空白临时工程引导与首图转素材指令，后续按图片上传；各区域拖图均只追加一次", async () => {
+  it("粘贴本机文件时忽略附带文本并去重，混入截图时整批按引用和附件处理", async () => {
     project_state.active_project = {
       snapshot: { projectId: "temp", temporary: true, file_count: 0 },
     };
-    const input = build_state().input;
+    const { input } = build_state();
     const view = await render_page({ input, entries: [] });
-    expect(get_editor(view).contentDOM.getAttribute("aria-label")).toBe(
+
+    // 从实际接收粘贴的编辑区派发，让 CodeMirror 也能读到剪贴板文本。
+    async function paste(...names: string[]): Promise<void> {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          types: ["Files", "text/plain"],
+          files: names.map((name) => new File([], name)),
+          getData: () => "clipboard text",
+        },
+      });
+      await act(async () => get_editor(view).contentDOM.dispatchEvent(event));
+    }
+
+    await paste("book.txt", "book.txt");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+    expect(input.draft.read().text.match(/@file\(/gu)).toHaveLength(1);
+
+    await act(async () => input.draft.clear());
+    await paste("book.txt", "shot.png");
+    expect(input.draft.read().text.trim()).toBe(
+      '@file("E:/資料/book.txt") @image("uploads/webp-shot.png.png")',
+    );
+  });
+
+  it("无文件工程在空会话下预填素材指令，已有文件或已开对话按普通文件插入", async () => {
+    project_state.active_project = {
+      snapshot: { projectId: "formal-empty", temporary: false, file_count: 0 },
+    };
+    const { input } = build_state();
+    const view = await render_page({ input, entries: [] });
+
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe(
       "agent_page.input.empty_project_placeholder",
     );
 
-    // 空白临时工程首图转为素材导入指令，非空后转为图片上传
-    await drop_files(view.querySelector(".agent-page")!, "comic.png");
+    await pick_files(view, "comic.png");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
     expect(input.draft.read().text).toContain('@file("E:/資料/comic.png")');
-    await drop_files(view.querySelector(".cm-content")!, "extra.png");
+    expect(lifecycle.save_temporary_project).not.toHaveBeenCalled();
+
+    await drop_files(get_editor(view).contentDOM, "extra.png");
     expect(input.draft.read().text).toContain('@image("uploads/webp-extra.png.png")');
 
-    // 拖入 .lg 工程文件触发预览弹窗并锁定输入，确认后打开工程
-    api_fetch_mock.mockResolvedValue({
-      preview: {
-        file_paths: ["a.txt"],
-        created_at: "2026-11-24T17:23:15",
-        updated_at: "2026-11-24T17:53:28",
-        translation_stats: build_project_translation_stats([]),
-      },
-    } as never);
-    await drop_files(get_editor(view).contentDOM, "已有工程.LG");
-    expect(get_editor(view).state.readOnly).toBe(true);
-    await act(async () => portal_btn("primary-action").click());
+    // 拖入编辑区也应由整页接收，局部接收会绕过预填。
+    await act(async () => input.draft.clear());
+    await drop_files(get_editor(view).contentDOM, "script.txt");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+
+    // 已有工程文件时（哪怕仍是临时工程）不再提示空工程，也不触发预置翻译指令。
+    project_state.active_project = {
+      snapshot: { projectId: "temp-filled", temporary: true, file_count: 1 },
+    };
+    await act(async () => input.draft.clear());
+    await render_page({ input, entries: [] });
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe("agent_page.input.placeholder");
+    await drop_files(get_editor(view).contentDOM, "note.txt");
+    expect(input.draft.read().text.trim()).toBe('@file("E:/資料/note.txt")');
+
+    // 已开始对话后，即使工程尚无文件也不再触发预置翻译指令。
+    project_state.active_project = {
+      snapshot: { projectId: "formal-empty", temporary: false, file_count: 0 },
+    };
+    await act(async () => input.draft.clear());
+    await render_page({ input });
+    expect(view.querySelector(".cm-placeholder")?.textContent).toBe("agent_page.input.placeholder");
+    await drop_files(get_editor(view).contentDOM, "ref.txt");
+    expect(input.draft.read().text.trim()).toBe('@file("E:/資料/ref.txt")');
+  });
+
+  it("选择或拖入单个工程文件交由常驻打开流程且不写入草稿", async () => {
+    const { input } = build_state();
+    const view = await render_page({ input });
+    await pick_files(view, "已有工程.LG");
     expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith("E:/資料/已有工程.LG");
+    expect(input.draft.read().text).toBe("");
   });
 
   it("导航请求等待恢复与输入锁释放后转交选区并仅消费一次；隐藏再显示保活编辑器与选区", async () => {
@@ -433,8 +511,15 @@ describe("AgentConversation", () => {
     const view = await render_page({ input, transport: "restoring", command: "send" });
     expect(navigation.clear_agent_input_request).not.toHaveBeenCalled();
 
+    // 传输恢复后，工程预览仍需阻止编辑器和导航预填写入草稿。
+    await render_page({ input }, true, { lifecycle: { ...lifecycle, previewing_project: true } });
+    expect(get_editor(view).state.readOnly).toBe(true);
+    expect(input.draft.read().text).toBe("原草稿");
+    expect(navigation.clear_agent_input_request).not.toHaveBeenCalled();
+
     await render_page({ input, transport: "ready", command: null });
     const editor = get_editor(view);
+    expect(editor.state.readOnly).toBe(false);
     expect(
       editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to),
     ).toBe("[路径]");
@@ -459,10 +544,18 @@ describe("AgentConversation", () => {
   });
 
   it("空会话建议仅写入草稿；导出换轮关闭旧点星弹窗", async () => {
-    // 1. 空会话建议写入草稿而不直接发送
+    // 1. 空会话建议写入草稿而不直接发送，全自动翻译建议填入四步流程
     const send = vi.fn(async () => undefined);
-    const view = await render_page({ entries: [], send });
-    const suggestion = view.querySelector<HTMLButtonElement>(".agent-page__suggestion")!;
+    const { input } = build_state();
+    const view = await render_page({ input, entries: [], send });
+    const suggestions = [...view.querySelectorAll<HTMLButtonElement>(".agent-page__suggestion")];
+    const auto_translate = suggestions.at(-1)!;
+    await act(async () => auto_translate.click());
+    expect(send).not.toHaveBeenCalled();
+    expect(input.draft.read().text).toBe(format_agent_translation_steps(translate_fn));
+
+    await act(async () => input.draft.clear());
+    const suggestion = suggestions[0]!;
     const text = suggestion.textContent!.trim();
     await act(async () => suggestion.click());
     expect(send).not.toHaveBeenCalled();
@@ -470,12 +563,12 @@ describe("AgentConversation", () => {
     expect(send).toHaveBeenCalledWith({ text });
 
     // 2. 导出换轮关闭上一轮点星弹窗
-    await render_page({ exportedRoundId: "e1" });
+    await render_page({ completedRound: { roundId: "e1", exported: true } });
     await act(async () =>
       view.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!.click(),
     );
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).not.toBeNull();
-    await render_page({ exportedRoundId: "e2" });
+    await render_page({ completedRound: { roundId: "e2", exported: true } });
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).toBeNull();
   });
 
@@ -626,9 +719,11 @@ describe("AgentConversation", () => {
 
     const export_opt = await open_cmd("已有输入\n@export");
     await act(async () => export_opt.click());
-    expect(editor.state.doc.toString()).toContain(
-      'app.translation_export.agent_request @skill("project-operation")',
-    );
+    const exported = editor.state.doc.toString();
+    expect(exported.startsWith("已有输入\n")).toBe(true);
+    expect(
+      find_agent_reference_ranges(exported).some(({ reference }) => reference.kind === "skill"),
+    ).toBe(true);
 
     const update_opt = await open_cmd("@update");
     await act(async () => update_opt.click());
@@ -896,15 +991,17 @@ describe("AgentConversation", () => {
       },
     });
 
-    // 1. 原位编辑 user：隔离外部拖放、内部拖放 .lg 写入引用、保存后更新历史
+    // 1. 原位编辑 user：隔离外部拖放、内部拖放与选择 .lg 仅写入引用、保存后更新历史
     const user_edit = [
       ...view.querySelectorAll<HTMLButtonElement>(
         ".agent-message-frame--user .agent-message-actions button",
       ),
     ].find((b) => b.textContent === "agent_page.action.edit")!;
     await act(async () => user_edit.click());
+    const inline_form = view.querySelector(".agent-composer--inline")!;
     await drop_files(view.querySelector(".agent-page")!, "ignored.png");
-    await drop_files(view.querySelector(".agent-composer--inline")!, "other.lg");
+    await drop_files(inline_form, "other.lg");
+    await pick_files(inline_form, "picked.lg");
     expect(ordinary_input.draft.read().text).toBe("底部草稿");
 
     reviseRound.mockRejectedValueOnce(new Error("offline"));
@@ -921,7 +1018,9 @@ describe("AgentConversation", () => {
     );
     expect(reviseRound).toHaveBeenLastCalledWith(
       "user-1",
-      expect.objectContaining({ text: expect.stringContaining('@file("E:/資料/other.lg")') }),
+      expect.objectContaining({
+        text: expect.stringContaining('@file("E:/資料/other.lg") @file("E:/資料/picked.lg")'),
+      }),
     );
 
     // 2. 队列项原位修改
@@ -949,5 +1048,97 @@ describe("AgentConversation", () => {
     await act(async () => portal_btn("primary-action").click());
     expect(forkRound).toHaveBeenCalledWith("user-1");
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
+  });
+
+  it("查看子代理时保留草稿并显示其模型用量，切回主对话恢复待决策问题", async () => {
+    const read_subagent = vi.fn<(id: string) => Promise<AgentSubagentSnapshot>>(async () => ({
+      chatId: "chat-1",
+      model: { id: "ag-1", thinkingLevel: "HIGH" },
+      context: { tokens: 50_000, compactable: false },
+      usage: { input: 40_000, output: 10_000, cacheRead: 20_000, cacheWrite: 0 },
+      tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 91.25 },
+      entries: [
+        {
+          kind: "user_message",
+          id: "sub:42:prompt",
+          delivery: "round",
+          text: "子代理任务指令",
+          createdAt: 1000,
+          status: "running",
+          endedAt: null,
+          averageTokensPerSecond: null,
+        },
+      ],
+    }));
+    const chat_store = {
+      read_subagent,
+      subscribe_subagent_events: () => () => {},
+    } as unknown as AgentChatStore;
+    const pendingQuestion = {
+      id: "q-1",
+      question: {
+        prompt: "请选择方案",
+        options: [{ id: "opt-1", label: "继续" }] as [{ id: string; label: string }],
+      },
+    };
+    const input = build_state().input;
+    input.draft.write("主对话未发草稿");
+
+    const state = build_state({
+      input,
+      doing: "主对话任务阶段",
+      inputQueue: {
+        paused: false,
+        canSendNow: true,
+        items: [{ id: "q1", text: "排队", status: "queued", createdAt: 1 }],
+      },
+    });
+    const view = await render_page(state, true, { chat_store });
+    await act(async () => get_btn(view, "agent_page.action.edit").click());
+    const queue_editor = () => get_editor(view.querySelector<HTMLElement>(".agent-input-queue")!);
+    await act(async () => queue_editor().dispatch({ changes: { from: 0, insert: "编辑中" } }));
+
+    // 编辑队列时收到提问，两个未提交的输入都属于主会话。
+    const question = { ...state, pendingQuestion };
+    await render_page(question, true, { chat_store });
+    const answer = () => view.querySelector<HTMLInputElement>(".agent-question-custom input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        answer(),
+        "按章节处理",
+      );
+      answer().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await render_page(question, true, { active_subagent_id: "42", chat_store });
+
+    await vi.waitFor(() => {
+      expect(view.textContent).toContain("子代理任务指令");
+    });
+
+    // 子会话复用底栏，主对话和草稿仍保持挂载。
+    expect(view.querySelector(".agent-doing")).toBeNull();
+    const bottom = view.querySelector<HTMLElement>(".agent-page__bottom-region")!;
+    expect(bottom.dataset.question).toBe("false");
+    const composer = view.querySelector<HTMLFormElement>(
+      ".agent-page__composer-slot .agent-composer",
+    )!;
+    expect(composer.querySelector(".agent-composer__editor")?.hasAttribute("inert")).toBe(true);
+    expect(composer.querySelector(".agent-composer__footer button:enabled")).toBeNull();
+    expect(get_editor(composer).state.readOnly).toBe(true);
+    expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
+    const model_trigger = composer.querySelector<HTMLButtonElement>(
+      ".agent-composer__model-trigger",
+    )!;
+    expect(model_trigger.textContent).toContain("Antigravity Model");
+    expect(model_trigger.textContent).toContain("25.0%");
+
+    // 切回来仍要处理原问题。
+    await render_page(question, true, { chat_store });
+    expect(answer().value).toBe("按章节处理");
+    expect(queue_editor().state.doc.toString()).toBe("编辑中排队");
+    expect(view.textContent).not.toContain("子代理任务指令");
+    expect(view.querySelector(".agent-doing")?.textContent).toContain("主对话任务阶段");
+    expect(bottom.dataset.question).toBe("true");
+    expect(get_editor(composer).state.doc.toString()).toBe("主对话未发草稿");
   });
 });

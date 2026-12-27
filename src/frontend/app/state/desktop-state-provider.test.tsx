@@ -34,8 +34,9 @@ const agent_snapshot: AgentChatSnapshot = {
   context: { tokens: null, compactable: false },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   tokenSpeed: null,
-  runOutput: null,
-  exportedRoundId: null,
+  runOutput: {},
+  subagents: [],
+  completedRound: null,
 };
 
 beforeEach(() => vi.stubGlobal("desktopApp", create_desktop_bridge_api_mock()));

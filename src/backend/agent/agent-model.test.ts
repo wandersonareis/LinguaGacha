@@ -294,7 +294,7 @@ describe("Agent 模型注册与适配器", () => {
   });
 
   it("注册统一模型与请求策略：覆盖头转换、容量更新、关闭映射、未知模型禁用扩展与 DEFAULT 清除", async () => {
-    // 1. 真实 adapter 保留 SDK 供应商头并强制应用 User-Agent。
+    // 实际发出的会话头来自当前分支，SDK 注入值不能替换产品身份。
     const { openAICompletionsApi } = await vi.importActual<
       typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
     >("@earendil-works/pi-ai/api/openai-completions.lazy");
@@ -321,7 +321,7 @@ describe("Agent 模型注册与适配器", () => {
           fetch: mock_fetch,
           maxRetries: 0,
           sessionId: "sdk-summary",
-          transformHeaders: () => ({ "x-opencode-session": "sdk-summary", "User-Agent": "pi" }),
+          headers: { "x-opencode-session": "stale", "User-Agent": "pi" },
         },
       )
       .result();
@@ -335,6 +335,7 @@ describe("Agent 模型注册与适配器", () => {
       rt,
       build_config("openai-completions", {
         api_key: " secret-1 ",
+        api_url: "https://opencode.ai/zen/v1",
         model_id: "fixture-model",
         request: {
           extra_headers_custom_enable: true,
@@ -353,13 +354,14 @@ describe("Agent 模型注册与适配器", () => {
       normalizeContext({ messages: [] }),
       {
         reasoning: "high",
+        sessionId: "agent-branch",
         headers: { "X-SDK-Injected": "yes" },
       },
     );
     const opts = api_mocks.streamSimple.mock.calls.at(-1)![2]!;
     expect(opts).toMatchObject({
       apiKey: "secret-1",
-      headers: { "User-Agent": UA, "x-test": "yes" },
+      headers: { "User-Agent": UA, "x-test": "yes", "x-opencode-session": "agent-branch" },
     });
     expect(opts.headers).not.toHaveProperty("X-SDK-Injected");
     expect(opts).not.toHaveProperty("temperature");
@@ -378,40 +380,75 @@ describe("Agent 模型注册与适配器", () => {
         providers,
       ).model,
     ).toMatchObject({ contextWindow: 400_000, maxTokens: 50_000 });
-  });
-  it("自定义供应商指向 OpenCode 接入点时 Agent 仍发送会话身份", async () => {
-    const { openAICompletionsApi } = await vi.importActual<
-      typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
-    >("@earendil-works/pi-ai/api/openai-completions.lazy");
-    api_mocks.streamSimple.mockImplementationOnce(openAICompletionsApi().streamSimple);
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+
+    const entry: PiCatalogModel = {
+      provider: "openai",
+      id: "fixture-model",
+      api: "openai-responses",
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      thinkingLevelMap: { off: "none" },
+    };
+    expect(
+      register_agent_model(
+        createModels(),
+        build_config("openai-responses", { provider: "openai", model_id: entry.id }),
+        ID,
+        create_pi_model_catalog_fixture([entry]),
+        providers,
+      ).model.thinkingLevelMap,
+    ).toEqual({ off: "none" });
+
+    const u_rt = createModels();
+    const unknown = register_agent_model(
+      u_rt,
       build_config("openai-completions", {
-        provider: "custom",
-        api_url: "https://opencode.ai/inference/go/v1",
+        model_id: "unknown",
+        thinking: { level: "HIGH" },
+        request: {
+          extra_headers_custom_enable: false,
+          extra_headers: { "X-Off": "1" },
+          extra_body_custom_enable: false,
+          extra_body: { k: 1 },
+        },
       }),
       ID,
       catalog,
       providers,
     );
-    const fetch = vi.fn<typeof globalThis.fetch>(
-      async () =>
-        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
-          status: 400,
-          headers: { "content-type": "application/json" },
-        }),
+    expect([unknown.model.reasoning, unknown.thinkingLevel]).toEqual([false, "off"]);
+    void u_rt.getProvider(unknown.model.provider)!.streamSimple!(
+      unknown.model,
+      normalizeContext({ messages: [] }),
     );
-    await runtime
-      .streamSimple(
-        resolved.model,
-        { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
-        { fetch, maxRetries: 0, sessionId: "agent-session" },
-      )
-      .result();
-    expect(fetch).toHaveBeenCalledOnce();
-    const headers = new Request(...fetch.mock.calls[0]!).headers;
-    expect(headers.get("x-opencode-session")).toBe("agent-session");
+    expect(api_mocks.streamSimple.mock.calls.at(-1)![2]!.headers).toEqual({ "User-Agent": UA });
+    expect(
+      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
+        { messages: [] },
+        unknown.model,
+      ),
+    ).toEqual({ messages: [] });
+
+    const d_rt = createModels();
+    const def = register_agent_model(
+      d_rt,
+      build_config("openai-completions", { thinking: { level: "DEFAULT" } }),
+      ID,
+      catalog,
+      providers,
+    );
+    void d_rt.getProvider(def.model.provider)!.streamSimple!(
+      def.model,
+      normalizeContext({ messages: [] }),
+      { reasoning: "high" },
+    );
+    expect(
+      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
+        { messages: [], reasoning: { effort: "high" } },
+        def.model,
+      ),
+    ).toEqual({ messages: [] });
   });
   it("对话保留模型与等级，连接和容量取最新配置，条目删除后回退全局主控", () => {
     const config = {
@@ -599,9 +636,74 @@ describe("Agent 用途模型与批量降级解析", () => {
         resolve_agent_batch_model(c, active, usage, empty_catalog.read(), true, providers),
       ).toThrow(expect.objectContaining({ code: "model.not_found" }));
     }
+
+    // `fallback_dedicated_translation` 仅在 `batch_translation` 命中专用翻译模型时回退主控并按主控降级。
+    const dedicated_cfg: JsonRecord = {
+      model_selection: { agent: "a", agent_batch_translation: "sakura-1", agent_media: null },
+      providers: [
+        {
+          id: "prov-sakura",
+          provider: "sakura",
+          name: "Sakura",
+          protocol: "openai-completions",
+          api_url: "http://127.0.0.1:8080/v1",
+          api_key: "",
+          models: [{ id: "sakura-1", model_id: "sakura-14b", thinking: { level: "OFF" } }],
+        },
+        {
+          id: "prov-general",
+          provider: "openai",
+          name: "OpenAI",
+          protocol: "openai-responses",
+          api_url: "https://example.test",
+          api_key: "key",
+          models: [{ id: "general-1", model_id: "fixture-model", thinking: { level: "HIGH" } }],
+        },
+      ],
+    };
+    const fallback_index = create_pi_model_index([c_model(true)]);
+    const fallback_result = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+      undefined,
+      { fallback_dedicated_translation: true },
+    );
+    expect(fallback_result).toMatchObject({
+      id: "a",
+      model_id: "fixture-model",
+      thinking: { level: "OFF" },
+    });
+    // 未开启回退（如 `batch_item_translation`）时保留专用翻译模型不变。
+    const kept_dedicated = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+    );
+    expect(kept_dedicated).toMatchObject({ id: "sakura-1", provider: "sakura" });
+    // 普通翻译子模型开启回退时仍保留翻译槽位并正确降级。
+    (dedicated_cfg["model_selection"] as JsonRecord)["agent_batch_translation"] = "general-1";
+    const kept_general = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+      undefined,
+      { fallback_dedicated_translation: true },
+    );
+    expect(kept_general).toMatchObject({ id: "general-1", thinking: { level: "OFF" } });
   });
 });
 
+/** 将用例参数放回供应商和模型各自的配置层，复用正式解析入口。 */
 function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
   const {
     provider = "custom",

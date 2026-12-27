@@ -22,7 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ocr
 
-IN_FLIGHT = 2  # 每条视觉推理分支的在途批数上限，解码、检测与后处理充分重叠。
+IN_FLIGHT = 2  # 视觉推理分支的最少在途批数，解码、检测与后处理充分重叠；高并发 CPU 时随 worker 数放宽。
 
 SAMPLE_RATE = 16000  # 统一单声道 16 kHz，满足 VAD 与 ASR 模型输入要求。
 PCM_BLOCK = 10 * SAMPLE_RATE  # 解码读块，与 VAD 请求块无关，不构成算法边界。
@@ -64,7 +64,7 @@ REC_VERTICAL_RATIO = 1.5  # 高竖框旋转后再交给共享 Manga 识别前处
 TEXT_DIFFERENCE = 0.25  # 字符编号的编辑距离比例，空识别不能作为内容相同的证据。
 CROP_MARGIN = 0.3  # 裁图四周留出块高的该倍数。
 JPEG_QUALITY = 90  # 裁图缓存质量，供图集拼装与局部复核读取。
-SHEET_WEBP_QUALITY = 75  # 与看图宿主默认 WebP 质量和图片技能 QA 图对齐，图集送入 emitImage 时零重编码直通。
+SHEET_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
 SHEET_EDGE = (
     1280  # 图集边长。画布越大，送进模型前被服务商缩小得越多，同一张裁图反而更模糊。
 )
@@ -94,7 +94,7 @@ def initialize(command):
     else:
         import cv2
 
-        # 预处理在独立线程执行，2 线程兼顾 1080p 缩放吞吐且不争抢并发语音核心。
+        # 预处理在独立线程执行，限制 OpenCV 线程数避免与同进程 ORT 推理超订。
         cv2.setNumThreads(2)
         if command in ("scan", "refine"):
             import pyclipper
@@ -780,6 +780,9 @@ def scan(runtime, ffmpeg, source, width, height, out):
                 if second % 60 == 59:
                     log(f"扫描画面 {second + 1} 秒，文字区间 {len(tracker.regions)} 个")
 
+    inflight_limit = (
+        max(IN_FLIGHT, runtime.workers) - 1
+    )  # 保持至少 IN_FLIGHT 批在途，高并发 CPU 时喂满全部通道。
     thread = threading.Thread(target=decoder, daemon=True)
     thread.start()
     try:
@@ -790,7 +793,7 @@ def scan(runtime, ffmpeg, source, width, height, out):
             if kind == "error":
                 raise payload
             batch_meta, batch_tensor = payload
-            settle(IN_FLIGHT - 1)
+            settle(inflight_limit)
             inflight.append((batch_meta, runtime.submit_detection(batch_tensor)))
         settle(0)
     finally:
@@ -965,9 +968,12 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
                 if remaining[index] == 0:
                     complete(index)
 
+    inflight_limit = (
+        max(IN_FLIGHT, runtime.workers) - 1
+    )  # 保持至少 IN_FLIGHT 批在途，高并发 CPU 时喂满全部通道。
     with closing(refine_frames(ffmpeg, source, size, duration, requests)) as frames:
         for at, frame in frames:
-            settle(IN_FLIGHT - 1)
+            settle(inflight_limit)
             inflight.append(
                 (
                     at,

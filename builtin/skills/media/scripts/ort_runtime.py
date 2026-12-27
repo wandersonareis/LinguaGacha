@@ -19,8 +19,9 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-VISION_THREADS = 4  # 主通道单次推理线程数，WebGPU 未接管的算子也使用此配置。
+VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
+DISCRETE_VRAM = 1024**3  # 缺少 `Discrete` 标志时，按专用显存下限（1 GiB）区分独显与核显。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
 
@@ -109,32 +110,52 @@ def _ep_library(library, version, host_dir, cache_dir):
     return target / library.name
 
 
-def _vram(meta):
-    """统一 DXGI 的字节数和带单位的显存值，缺失时保留枚举顺序。"""
+def _vram(meta, platform):
+    """读取专用显存字节数：Windows 取 DXGI 元数据，Linux 按需读 amdgpu sysfs。"""
     match = re.fullmatch(
         r"(\d+(?:\.\d+)?)\s*([KMGT]?)I?B?",
         str(meta.get("DxgiVideoMemory", "")).strip().upper(),
     )
-    if not match:
+    if match:
+        return int(float(match[1]) * 1024 ** ("", "K", "M", "G", "T").index(match[2]))
+    bus = meta.get("pci_bus_id") if platform.startswith("linux") else None
+    if not bus:
         return 0
-    return int(float(match[1]) * 1024 ** ("", "K", "M", "G", "T").index(match[2]))
+    try:
+        return int(Path("/sys/bus/pci/devices", bus, "mem_info_vram_total").read_text())
+    except (OSError, ValueError):  # 非 amdgpu 驱动或容器无 sysfs 时安全回落为未知。
+        return 0
+
+
+def _adapter_index(meta):
+    """解析 Windows 高性能适配器序号，缺失或非负整数以外的值返回 None。"""
+    try:
+        index = int(meta.get("DxgiHighPerformanceIndex"))
+    except (TypeError, ValueError):  # 非 Windows 或元数据缺失时按无序位处理。
+        return None
+    return index if index >= 0 else None
 
 
 def _select_device(devices, platform):
-    """macOS 接受统一内存硬件，其余平台只选独显，同容量优先首张。"""
-    candidates = []
+    """macOS 接受硬件 GPU，其余平台只选独显；按实证标志、显存与高性能序号稳定择优。"""
+    best = best_key = None
     for device in devices:
-        meta = device.device.metadata
-        if platform == "darwin":
-            name = meta.get("Description") or device.device.vendor or ""
-            if meta.get("AdapterType", "").lower() == "cpu" or any(
-                tag in name.lower() for tag in ("software", "llvmpipe", "swiftshader")
-            ):
-                continue
-        elif meta.get("Discrete") != "1":
+        if device.device.type != ort.OrtHardwareDeviceType.GPU:
             continue
-        candidates.append(device)
-    return max(candidates, key=lambda d: _vram(d.device.metadata), default=None)
+        meta = device.device.metadata
+        vram = _vram(meta, platform)
+        discrete = meta.get("Discrete")
+        if platform != "darwin":
+            if discrete == "0":
+                continue
+            if discrete != "1" and vram < DISCRETE_VRAM:
+                continue
+        index = _adapter_index(meta)
+        # 优先 DXCore 实证独显，再比专用显存，同容量取更小的高性能序号以避开虚拟副本与无序枚举漂移。
+        key = (discrete == "1", vram, -(index if index is not None else sys.maxsize))
+        if best_key is None or key > best_key:
+            best, best_key = device, key
+    return best
 
 
 def _probe(host_dir, cache_dir):
@@ -146,15 +167,19 @@ def _probe(host_dir, cache_dir):
     library = _ep_library(Path(ep.get_library_path()), version, host_dir, cache_dir)
     ort.register_execution_provider_library("webgpu", str(library))
     devices = [d for d in ort.get_ep_devices() if d.ep_name == ep.get_ep_name()]
-    _debug(f"devices: {[d.device.metadata for d in devices]}")
+    summary = [
+        {"type": d.device.type.name, "vendor": d.device.vendor, **d.device.metadata}
+        for d in devices
+    ]
+    _debug(f"devices: {summary}")
     device = _select_device(devices, sys.platform)
     if device is None:
         return None
     options = {"powerPreference": "high-performance"}
     if sys.platform == "win32":
         options["dawnBackendType"] = "D3D12"
-        index = device.device.metadata.get("DxgiHighPerformanceIndex")
-        if index not in (None, ""):  # "0" 和 0 都是有效适配器索引。
+        index = _adapter_index(device.device.metadata)
+        if index is not None:  # 0 也是有效适配器索引，与 Dawn 高性能枚举槽位一一对应。
             options["adapterIndex"] = str(index)
     _debug(f"selected: {device.device.metadata} options={options}")
     return device, options
@@ -225,18 +250,19 @@ def _recognize(session, data, valid_steps=None):
 class VisionRuntime:
     """CPU 线程各自缓存会话，WebGPU 会话串行使用。降级直接复用当前线程池。"""
 
-    def __init__(self, *, models, device, host_dir, ep_cache_dir, workers, send):
+    def __init__(
+        self, *, models, device, host_dir, ep_cache_dir, workers, send, fallback=None
+    ):
         """首次主模型请求才探测设备，纯 CPU 任务无需租约。"""
         self.models = models
         self.device = device
+        self.fallback = fallback  # 原生崩溃后由 Node 传回，沿用进程内降级的回执格式。
         self.host_dir = host_dir
         self.cache_dir = ep_cache_dir
         self.workers = workers
         self.send = send
         self.primary = ThreadPoolExecutor(max_workers=workers)
-        self.light = ThreadPoolExecutor(
-            max_workers=1
-        )  # 动态宽度 OCR 单独执行，避免阻塞检测。
+        self.light = ThreadPoolExecutor(max_workers=1)  # OCR 独占一个 CPU 线程。
         self.cpu = threading.local()
         self.lock = threading.Lock()
         self.gpu = None
@@ -252,14 +278,17 @@ class VisionRuntime:
         self.send(event="log", text=f"WebGPU 不可用，已切换至 CPU（{reason}）")
 
     def _select(self):
-        """租约失败属于宿主错误，不能当作设备故障绕过排队或取消。"""
-        reason = "手动指定"
+        """只在探测期间标记 WebGPU。取得租约后由 Node 跟踪，租约失败直接中止。"""
+        reason = "WebGPU 降级" if self.fallback else "手动指定"
         if self.device == "auto":
+            self.send(event="probe_gpu", active=True)
             try:
                 self.gpu = _probe(self.host_dir, self.cache_dir)
-            except Exception as error:  # noqa: BLE001 可选 EP 的原生异常没有公共基类。
+            except Exception as error:  # noqa: BLE001 可选 EP 的异常没有公共基类。
                 self._fallback("probe", error)
                 return
+            finally:
+                self.send(event="probe_gpu", active=False)
             reason = (
                 "未检测到可用 GPU" if sys.platform == "darwin" else "未检测到独立显卡"
             )
@@ -272,22 +301,24 @@ class VisionRuntime:
             meta = self.gpu[0].device.metadata
             name = meta.get("Description") or self.gpu[0].device.vendor or "WebGPU"
             self.selection = {"device": "webgpu", "adapter": name}
-            memory = _vram(meta)
+            memory = _vram(meta, sys.platform)
             suffix = f"，{memory / 1024**3:.1f} GB" if memory else ""
             self.send(event="log", text=f"画面检测设备：WebGPU（{name}{suffix}）")
         else:
             self.selection = {"device": "cpu"}
+            if self.fallback:
+                self.selection["fallback"] = self.fallback
             text = (
                 f"画面检测设备：CPU（{reason}，{self.workers}×{VISION_THREADS} 并发）"
             )
             _debug(text)
             self.send(event="log", text=text)
 
-    def _cpu(self, kind, run, data, threads):
+    def _cpu(self, kind, run, data):
         """线程池负责分派任务，同一线程逐次复用本模型会话。"""
         sessions = vars(self.cpu)
         if kind not in sessions:
-            sessions[kind] = _session(self.models[kind], threads)
+            sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
     def _run(self, kind, run, data):
@@ -310,7 +341,7 @@ class VisionRuntime:
                 self.sessions.clear()
                 self.gpu = None
                 self.send(event="release_gpu")
-        return self._cpu(kind, run, data, VISION_THREADS)
+        return self._cpu(kind, run, data)
 
     def close(self):
         """正常退出由 Node 确认进程结束后归还租约，清理超时交给宿主监管。"""
@@ -346,11 +377,9 @@ class VisionRuntime:
             "recognition",
             lambda session, batch: _recognize(session, batch, valid_steps),
             data,
-            REC_THREADS,
         )
 
 
-REC_THREADS = 2  # 视觉识别与检测并行，给语音分支留出 CPU。
 RECOGNITION_HEIGHT = 48
 VAD_STATE_SHAPE = (1, 128, 19, 1)  # 每层 FSMN 跨音频块的循环缓存。
 VAD_CACHES = 4
@@ -370,8 +399,9 @@ class SpeechRuntime:
             models["asr_tokenizer"], models["asr_alignment_tokenizer"]
         )
         self.pool = ThreadPoolExecutor(max_workers=workers)
-        self.local = threading.local()
-        self.state = None
+        self.local = threading.local()  # 各工作线程独占的编码器与解码器会话缓存。
+        self.state = None  # FSMN-VAD 四层循环状态缓存，跨音频块传递。
+        self.warmup = None  # VAD 期间提交的首份 ASR 预热任务，首次识别前结算。
 
     def _encoder(self):
         """对齐只用编码器，不加载解码器。"""
@@ -387,8 +417,8 @@ class SpeechRuntime:
         return encoder, self.local.decoder
 
     def warmup_asr(self):
-        """VAD 期间并行加载识别模型，首次识别前检查预热结果。"""
-        self.warmup = [self.pool.submit(self._load_asr) for _ in range(self.workers)]
+        """VAD 期间预热首份识别会话；多批次时其余工作线程按需懒加载。"""
+        self.warmup = self.pool.submit(self._load_asr)
         self.vad = _session(self.models["vad"], 1)
 
     def detect_speech(self, features):
@@ -419,9 +449,9 @@ class SpeechRuntime:
         """将一批时长相近的片段交给下一个空闲线程。"""
         import cohere
 
-        for task in self.warmup:
-            task.result()
-        self.warmup.clear()
+        if self.warmup is not None:
+            self.warmup.result()
+            self.warmup = None
 
         def recognize():
             """在线程池内取得当前线程的会话。"""

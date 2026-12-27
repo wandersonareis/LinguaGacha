@@ -5,6 +5,7 @@ import {
   AGENT_IMAGE_MAX_BYTES,
   AGENT_IMAGE_MAX_PIXELS,
   type AgentImageHost,
+  type AgentImageMimeType,
 } from "../shared/agent-image";
 
 const IMAGE_HOST_TIMEOUT_MS = 30_000; // 单次图片转码超时上限
@@ -35,6 +36,7 @@ export function create_agent_image_host(): AgentImageHost & { dispose: () => Pro
       const request = {
         data: Buffer.from(operation.bytes).toString("base64"),
         mimeType: operation.mimeType,
+        outputMimeType: operation.outputMimeType,
         maxEdge: AGENT_IMAGE_MAX_EDGE,
         maxBytes: AGENT_IMAGE_MAX_BYTES,
         maxPixels: AGENT_IMAGE_MAX_PIXELS,
@@ -58,12 +60,16 @@ export function create_agent_image_host(): AgentImageHost & { dispose: () => Pro
 async function encode_image(request: {
   data: string;
   mimeType: string;
+  outputMimeType: AgentImageMimeType;
   maxEdge: number;
   maxBytes: number;
   maxPixels: number;
 }) {
-  const qualities = [0.75, 0.7, 0.65, 0.6] as const; // 直接列出各档，避免浮点递减跳过末档
+  const output_mime = request.outputMimeType;
+  // 直接列出质量档位，避免浮点递减跳过末档。
+  const qualities = output_mime === "image/jpeg" ? [0.8, 0.75, 0.7, 0.65] : [0.75, 0.7, 0.65, 0.6];
   const resize_factor = 0.95;
+  const checker_size = 16; // 与图片技能 QA 预览保持一致的透明图棋盘格单格像素
   const bytes = Uint8Array.fromBase64(request.data);
   const bitmap = await createImageBitmap(new Blob([bytes], { type: request.mimeType }));
   try {
@@ -72,25 +78,43 @@ async function encode_image(request: {
     const scale = Math.min(1, request.maxEdge / bitmap.width, request.maxEdge / bitmap.height);
     let width = Math.max(1, Math.round(bitmap.width * scale));
     let height = Math.max(1, Math.round(bitmap.height * scale));
-    if (request.mimeType === "image/webp" && scale === 1 && bytes.byteLength <= request.maxBytes)
+    // 输入已是目标格式且满足尺寸与体积上限时原字节直通。
+    if (request.mimeType === output_mime && scale === 1 && bytes.byteLength <= request.maxBytes)
       return { data: request.data, width, height };
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("Image canvas unavailable.");
 
-    // 缩图始终从原图采样，避免多次缩放累积失真。
+    // JPEG 不支持透明度，先生成棋盘格快照，重设画布尺寸后仍能复用。
+    let background: CanvasPattern | null = null;
+    if (output_mime === "image/jpeg") {
+      canvas.width = canvas.height = checker_size * 2;
+      context.fillStyle = "#eeeeee";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "#cccccc";
+      context.fillRect(checker_size, 0, checker_size, checker_size);
+      context.fillRect(0, checker_size, checker_size, checker_size);
+      background = context.createPattern(canvas, "repeat");
+      if (!background) throw new Error("Image background unavailable.");
+    }
+
+    // 每次从原图采样，避免多次缩放累积失真。
     const draw = () => {
       canvas.width = width;
       canvas.height = height;
+      if (background) {
+        context.fillStyle = background;
+        context.fillRect(0, 0, width, height);
+      }
       context.drawImage(bitmap, 0, 0, width, height);
     };
     draw();
     let quality_index = 0;
     while (true) {
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/webp", qualities[quality_index]),
+        canvas.toBlob(resolve, output_mime, qualities[quality_index]),
       );
-      if (blob?.type !== "image/webp") throw new Error("WebP encoder unavailable.");
+      if (blob?.type !== output_mime) throw new Error(`Image encoder unavailable: ${output_mime}`);
       if (blob.size <= request.maxBytes)
         return { data: new Uint8Array(await blob.arrayBuffer()).toBase64(), width, height };
 

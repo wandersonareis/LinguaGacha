@@ -1,15 +1,43 @@
-import { ITEM_STATUSES } from "../../../domain/item";
 import { Type } from "typebox";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import type { AgentBatchTranslationRequest } from "../../../domain/batch-translation";
+import { ITEM_STATUSES, type ItemStatus } from "../../../domain/item";
 import type { BatchTaskResult, BatchTaskStopSource } from "../../../domain/batch-task";
 import { BatchTaskCompletionError } from "../../batch-task/batch-task-runtime";
+import { TRANSLATION_TARGETS_MAX_BYTES } from "../workspace/translation-target-file";
 import {
   define_agent_tool,
   agent_tool_result,
   AgentToolError,
   normalize_agent_tool_error,
 } from "../tool-definition";
+
+/** 供应商要求根 Schema 为普通对象，至少提供其一由调用时校验。 */
+const BATCH_ITEM_TRANSLATION_SCHEMA = Type.Object(
+  {
+    targets_file: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description: "目标清单路径（当前工作区 `work/` 下的相对路径，例如 `work/targets.json`）",
+      }),
+    ),
+    item_statuses: Type.Optional(
+      Type.Array(Type.Enum(ITEM_STATUSES), {
+        minItems: 1,
+        description: '允许翻译的条目状态，仅翻译待译条目时传 `["NONE"]`',
+      }),
+    ),
+    thinking_downgrade: Type.Optional(
+      Type.Boolean({
+        description: "默认 `true`，降低思考等级；供应商明确拒绝降级时设为 `false` 重试",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+/** 经调用前校验收窄后的目标选择，至少包含清单路径或状态筛选之一。 */
+type BatchTranslationToolSelection =
+  | Readonly<{ targets_file: string; item_statuses?: readonly ItemStatus[] }>
+  | Readonly<{ targets_file?: undefined; item_statuses: readonly ItemStatus[] }>;
 
 /** 模型可见的单次调用回执，字段名使用模型易读的业务词。 */
 type AgentBatchTranslationResult = Readonly<{
@@ -45,10 +73,10 @@ function format_batch_translation_result(result: BatchTaskResult): AgentBatchTra
   };
 }
 
-/** 顺序工具等待批量翻译的提交和资源收尾，摘要留在当前 Agent round。 */
+/** 等待批译提交与资源收尾，对话中只返回本次调用的摘要。 */
 export function create_agent_batch_item_translation_tool(
   run: (
-    request: AgentBatchTranslationRequest,
+    request: BatchTranslationToolSelection,
     thinking_downgrade: boolean,
     signal: AbortSignal,
   ) => Promise<BatchTaskResult>,
@@ -56,59 +84,59 @@ export function create_agent_batch_item_translation_tool(
   return define_agent_tool({
     name: "batch_item_translation",
     description: [
-      "批量翻译当前工程的 `items`，成功译文直接提交到工程。",
+      "批量翻译当前工程的 `items`，逐批提交成功译文，失败条目保持原状。",
       "",
-      "### 执行规则",
+      "### 选择目标",
       "",
-      "- 一次传入全部目标，至少提供 `item_ids` 或 `item_statuses`；数组内取并集，两个条件同时提供时取交集。",
-      "- 省略 `item_statuses` 会翻译指定 ID 的全部状态（含已完成、排除与跳过条目）。",
-      "- 工具逐批提交成功译文，失败条目保持原状；下次 `workspace_run` 会自动刷新变动的工程快照。",
-      "- 与同工程的翻译和写入互斥；遇到 `runtime.busy` 时待工程空闲后再发起，或告知用户。",
-      "- 用户停止任一批量工具后，本轮不得再调用 `batch_item_translation` 或 `batch_llm_request`。",
+      "至少提供 `targets_file` 或 `item_statuses` 之一：",
       "",
-      "### 回执结构",
+      "|调用方式|目标范围|",
+      "|---|---|",
+      '|仅 `item_statuses`|按状态选择全工程条目；仅翻译待译条目时传 `["NONE"]`|',
+      "|仅 `targets_file`|翻译清单中的全部条目（含已完成、已排除与已跳过条目）|",
+      "|`targets_file` + `item_statuses`|从清单中筛选匹配状态的条目（取交集）|",
+      "",
+      "### 目标清单",
+      "",
+      `- 用 \`workspace_run\` 在 \`work/\` 下生成 JSON 文件并传入相对路径，上限 ${TRANSLATION_TARGETS_MAX_BYTES / 1024 / 1024} MiB。`,
+      '- 格式：`{"target_language":"ZH","items":[{"item_id":1,"fp":"ab12"}]}`，其中 `target_language` 原样取自 `project_meta`，`item_id` 与 `fp` 原样取自 `items`；`items` 非空，同一 `item_id` 的 `fp` 须一致。',
+      "- 状态过滤前先核对整份清单；任一目标缺失、指纹失配或目标语言变化时返回 `data.revision_conflict` 且不发请求，须用 `workspace_run` 读取最新快照后重新生成清单。",
+      "",
+      "### 回执与恢复",
       "",
       "|字段|说明|",
       "|---|---|",
-      "|`status`|`done`（本轮已结算，不代表全部成功）或 `stopped`（已停止）|",
-      "|`stop_source`|仅停止时出现：`user`（用户停止）、`parent`（上层取消）、`shutdown`（运行环境关闭）|",
-      "|`items`|`{ total, succeeded, failed, unfinished } | null`；按 `failed` 与 `unfinished` 判断是否全部成功|",
-      "|`usage`|`{ elapsed_seconds, input_tokens, reasoning_tokens, output_tokens, total_tokens } | null`|",
+      "|`status`|`done`（本批已结算，不代表全部成功）或 `stopped`（已停止）|",
+      "|`stop_source`|仅停止时出现：`user`（用户停止）、`parent`（上层取消）、`shutdown`（环境关闭）|",
+      "|`items`|条目统计：`total`、`succeeded`、`failed`、`unfinished`；尚无进度时为 `null`|",
+      "|`usage`|消耗统计：`elapsed_seconds`、`input_tokens`、`reasoning_tokens`、`output_tokens`、`total_tokens`；尚无进度时为 `null`|",
       "",
-      "- 批次异常终止时返回工具错误（`isError: true`），顶层包含错误 `code`、原因详情（如供应商 HTTP `status`）以及本轮已结算的 `stop_source`、`items`、`usage`。",
+      "- **错误回执**：异常终止时返回工具错误，顶层含错误 `code`、原因详情与已结算统计。",
+      "- **并发处理**：遇到 `runtime.busy` 时，等当前写入或批译结束后再试，或告知用户。",
+      "- **停止约束**：用户停止任一批量工具后，本轮不得再调用 `batch_item_translation` 或 `batch_llm_request`。",
     ].join("\n"),
-    parameters: Type.Object(
-      {
-        // `Number` 与 `multipleOf` 避免 SDK 的 `Integer` 转换把小数截断为另一个条目 ID。
-        item_ids: Type.Optional(
-          Type.Array(Type.Number({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, multipleOf: 1 }), {
-            minItems: 1,
-            description: "目标对象的 `item_id`",
-          }),
-        ),
-        item_statuses: Type.Optional(
-          Type.Array(Type.Enum(ITEM_STATUSES), {
-            minItems: 1,
-            description: "目标对象的翻译状态 `status`",
-          }),
-        ),
-        thinking_downgrade: Type.Optional(
-          Type.Boolean({
-            description: "默认 `true`，降低思考等级。供应商明确拒绝降低时，设为 `false` 重试。",
-          }),
-        ),
-      },
-      { additionalProperties: false },
-    ),
+    parameters: BATCH_ITEM_TRANSLATION_SCHEMA,
     executionMode: "sequential",
-    execute: async ({ thinking_downgrade = true, ...request }, _api, context) => {
+    execute: async ({ thinking_downgrade = true, targets_file, item_statuses }, _api, context) => {
+      // 至少提供清单路径或状态筛选之一，避免空条件退化为全量重译。
+      let selection: BatchTranslationToolSelection;
+      if (targets_file !== undefined) {
+        selection = { targets_file, ...(item_statuses === undefined ? {} : { item_statuses }) };
+      } else if (item_statuses !== undefined) {
+        selection = { item_statuses };
+      } else {
+        throw new AgentToolError({
+          code: "request.validation_failed",
+          reason: "missing_target_parameters",
+        });
+      }
       try {
         return agent_tool_result(
           format_batch_translation_result(
             await run(
-              request,
+              selection,
               thinking_downgrade,
-              context.abortSignal ?? new AbortController().signal, // 宿主未提供取消信号时使用不会触发的信号
+              context.abortSignal ?? new AbortController().signal, // 宿主未提供取消信号时使用不会触发的信号。
             ),
           ),
         );

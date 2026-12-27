@@ -97,18 +97,13 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261215 v0.150.0
-  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1225](../../issues/1225)
-    - Tăng tốc độ xử lý
-    - Xóa chữ hiệu quả hơn
-    - Cải thiện việc dàn chữ, hỗ trợ `đặt chữ theo góc nghiêng` và các kiểu bố trí khác
-  - Cải thiện khả năng tương thích khi tăng tốc bằng `GPU`
-  - Cải thiện khả năng tương thích với các trò chơi phát triển bằng `Unity`
-  - Cập nhật phông chữ `LGBaseFont` của ứng dụng để hỗ trợ các ngôn ngữ trên toàn thế giới
+- 20261227 v0.156.0
+  - Cải thiện đáng kể tốc độ và chất lượng của `trích xuất thuật ngữ` và `rà soát bản dịch` nhờ cơ chế `Tác tử phụ` [#1292](../../issues/1292)
+  - Sửa lỗi và cải tiến [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
-  Với các định dạng có sẵn như tệp văn bản và phụ đề, bạn có thể dịch hàng loạt trực tiếp trong `Bàn làm việc` hoặc dùng dòng lệnh. [Xem các bước](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  Với các định dạng có sẵn như tệp văn bản và phụ đề, bạn có thể dịch hàng loạt trực tiếp trong `Bàn làm việc`.
 
 - Có thể giữ lại bản dịch đã có sau khi game hoặc tệp cập nhật không\
   Trong dự án cũ, hãy dùng `Cập nhật tệp` trong `AGENT` để giữ lại các bản dịch đã hoàn thành, rồi dịch phần nội dung mới hoặc thay đổi. [Xem các bước](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)

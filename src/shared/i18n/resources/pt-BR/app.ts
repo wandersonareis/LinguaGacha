@@ -221,6 +221,7 @@ export const pt_br_app = {
     projects: "Projetos",
     projects_empty: "Nenhum projeto",
     skills: "Habilidades",
+    subagents: "Subagentes",
     workbench: "Bancada",
     quality: "Qualidade",
     more: "Mais",

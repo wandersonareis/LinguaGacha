@@ -100,18 +100,13 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261215 v0.150.0
-  - Improved the translation workflow for `comics (images)` [#1225](../../issues/1225)
-    - Faster processing
-    - More effective text removal
-    - Improved typesetting with support for `angled` text and other layouts
-  - Improved compatibility with `GPU` acceleration
-  - Improved compatibility with games built with `Unity`
-  - Updated the app font `LGBaseFont` to support languages worldwide
+- 20261227 v0.156.0
+  - Significantly improved speed and quality of `glossary extraction` and `translation review` via `Subagents` [#1292](../../issues/1292)
+  - Fixes and improvements [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\
-  For built-in formats such as text files and subtitles, run batch translation in the `Workbench` or use the command line. [See steps](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  For built-in formats such as text files and subtitles, run batch translation directly in the `Workbench`.
 
 - Can I keep existing translations after a game or file update\
   In the existing project, use `Update files` in `AGENT` to keep completed translations, then translate new or changed content. [See steps](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)

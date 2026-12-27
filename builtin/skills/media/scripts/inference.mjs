@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { uv } from "@lg/uv";
+import { remove } from "@lg/utils/fs";
 import { ffmpeg_path } from "./ffmpeg.mjs";
 import { MEDIA_MODELS, require_models } from "./models.mjs";
-import { ASR_LANGUAGES, speech_result } from "./speech.mjs";
+import { speech_result } from "./speech.mjs";
 
 const SURROUND_CENTER = /\b[57]\.1\b/u; // 5.1、7.1 音轨只取中置声道，实测错误明显少于常规下混。
 
@@ -28,20 +28,52 @@ export function python() {
 }
 
 /**
- * 图片与媒体共用宿主 GPU 租约。关闭超时或清理失败时，须保留租约直到宿主回收进程树。
- * 调整收尾时限或租约归还条件时，须同步修改 `image/scripts/inference.mjs`。
+ * 图片与媒体共用宿主 GPU 租约。只有进程退出或主动放弃 GPU 后才能归还租约。
+ * 调整探测信号、降级条件或租约收尾时，须同步修改 `image/scripts/inference.mjs`。
  */
 const CLOSE_TIMEOUT_MS = 30_000;
+const MAX_SHORT_EXIT_CODE = 0xffff; // 短退出码保留十进制，便于与 Python 的退出码对照。
 
 let gpu_pending = Promise.resolve(); // 本技能的 GPU 作业共用队尾，覆盖原生资源收尾。
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
+let webgpu_fallback; // 仅本次脚本的自动选卡请求沿用原生崩溃原因。
 
-/** 按核心数与可用内存选择 2 档 CPU ASR 并发配置，兼顾并行画面检测余量。 */
-function asr_profile() {
+/** 进程已退出且租约已归还，调用方可以从干净的输入重跑一次。 */
+class WebGpuExit extends Error {}
+
+/** 保留信号名，Windows 异常码按系统诊断常用的无符号十六进制显示。 */
+function exit_reason(code, signal) {
+  if (signal) return `原生进程被信号中止（${signal}）`;
+  const status =
+    code < 0 || code > MAX_SHORT_EXIT_CODE ? `0x${(code >>> 0).toString(16).toUpperCase()}` : code;
+  return `原生进程异常退出（退出码 ${status}）`;
+}
+
+const GIB = 1024 ** 3; // 整机 RAM 分档门槛的字节换算单位。
+const ASR_THREADS = 4; // 单 ONNX 语音会话 CPU 线程甜点。
+const ASR_BATCH = 4; // 同批时长相近语音段数，平衡解码吞吐与批内填充。
+/**
+ * 按逻辑核数与整机 RAM 选择 CPU 推理通道数（1/2/3 × 4 线程），
+ * 避免逻辑核超订与低内存换页；变更分档门槛时，须同步修改 `image/scripts/inference.mjs`。
+ */
+const CPU_WORKER_TIERS = Object.freeze([
+  { cores: 16, ram: 14 * GIB, workers: 3 }, // 高核大内存开 3 通道（12 线程）。
+  { cores: 8, ram: 10 * GIB, workers: 2 }, // 主流中配开 2 通道（8 线程）。
+]);
+
+/** 按本机硬件返回匹配的 CPU 推理通道数，未达门槛时固定单通道。 */
+function cpu_workers() {
   const cores = os.availableParallelism();
-  const free_gib = os.freemem() / 1024 ** 3;
-  // 统一 2 通道（约 1.8 GB）与 batch=4，高核充裕内存升至每通道 4 线程。
-  return { workers: 2, threads: cores > 4 && free_gib >= 4 ? 4 : 2, batch: 4 };
+  const ram = os.totalmem();
+  return CPU_WORKER_TIERS.find((tier) => cores >= tier.cores && ram >= tier.ram)?.workers ?? 1;
+}
+
+/** 对白识别与时间对齐共用的纯 CPU 会话并发配置。 */
+function asr_profile() {
+  return {
+    workers: cpu_workers(),
+    threads: Math.min(ASR_THREADS, os.availableParallelism()),
+  };
 }
 
 /** 只传本次任务需要的模型。纯音频不传 GPU 配置。 */
@@ -59,6 +91,7 @@ function runtime_config(keys, profile) {
 class Helper {
   release; // 正常退出后归还租约，降级时收到通知就提前归还。
   failure; // 保留子进程和管道的原始错误。
+  webgpu_exit = false; // 只在命令未收到回执就断流时记录，最终以进程退出状态为准。
 
   /** 隔离宿主 Python 配置，禁写技能目录，管道固定使用 UTF-8。 */
   constructor() {
@@ -68,9 +101,7 @@ class Helper {
       stdio: ["pipe", "pipe", "inherit"],
     });
     this.closed = new Promise((resolve) => {
-      this.child.once("close", resolve);
-      // spawn 异步失败时 Node 不保证触发 close，避免 close() 空等超时。
-      this.child.once("error", () => resolve(null));
+      this.child.once("close", (code, signal) => resolve({ code, signal }));
     });
     // 子进程或管道出错时唤醒等待下一条消息的调用者。
     const fail = (error) => {
@@ -86,16 +117,21 @@ class Helper {
 
   /** 同一进程没有并发命令，按行等待即可保证租约操作先于下一条消息完成。 */
   async run(command, args, runtime) {
+    let probing = false; // 探测在首个主模型请求时才开始，之前的解码和轻量推理都在 CPU 上。
     this.child.stdin.write(`${JSON.stringify({ command, args, runtime })}\n`);
     for (;;) {
       const { value, done } = await this.lines.next();
-      if (done)
+      if (done) {
+        this.webgpu_exit = runtime?.device === "auto" && (probing || !!this.release);
         throw this.failure ?? new Error(`Python helper exited during ${command}; see stderr.`);
+      }
       const msg = JSON.parse(value);
       if ("result" in msg) return msg.result;
       if ("error" in msg) throw new Error(msg.error);
       if (msg.event === "log") {
         console.log(msg.text);
+      } else if (msg.event === "probe_gpu") {
+        probing = msg.active;
       } else if (msg.event === "acquire_gpu") {
         this.release = await ws.acquireResource("gpu");
         this.child.stdin.write('{"lease_ack":true}\n');
@@ -126,17 +162,23 @@ class Helper {
       shutdown_failure = new Error("Inference helper did not close; the host must end this run.");
       this.child.kill();
     }, CLOSE_TIMEOUT_MS);
-    const code = await this.closed;
+    const { code, signal } = await this.closed;
     clearTimeout(timer);
     if (shutdown_failure) throw shutdown_failure;
     await this.release_gpu();
-    if (failed) return; // 失败命令的原始异常比随后的进程退出码更具体。
+    if (failed && !this.webgpu_exit) return; // 保留业务异常、取消或管道错误。
     if (this.failure) throw this.failure;
-    if (code !== 0) throw new Error(`Python helper exited with code ${code}`);
+    if (code === 0) return;
+    if (!this.webgpu_exit) throw new Error(`Python helper exited with ${signal ?? code}`);
+
+    // 队列放行前记住降级原因，已排队的自动请求才能跳过故障设备。
+    webgpu_fallback = exit_reason(code, signal);
+    console.log(`WebGPU 不可用，已切换至 CPU（${webgpu_fallback}）`);
+    throw new WebGpuExit(webgpu_fallback);
   }
 }
 
-/** 画面、音频、图集各用一个独立进程，语音识别可以与画面检测并行。 */
+/** 画面、音频、图集各用独立短生命周期进程，阶段结束即由系统彻底回收模型内存与显存。 */
 async function helper(command, args, runtime) {
   if (shutdown_failure) throw shutdown_failure;
   const session = new Helper();
@@ -150,26 +192,34 @@ async function helper(command, args, runtime) {
   }
 }
 
-/** 同一脚本内的自动选卡作业串行到进程退出，避免重复申请不可重入的租约。 */
+/** 自动选卡串行到进程退出。排队期间若前一项已降级，直接复用原因执行 CPU 作业。 */
 function run_vision_operation(device, action) {
   const runtime = runtime_config(["detection", "recognition"], {
     device,
-    workers: 2,
+    workers: cpu_workers(),
     host_dir: path.dirname(process.execPath),
     ep_cache_dir: path.join(uv.directory, ".webgpu-ep"),
   });
   if (device === "cpu") return action(runtime);
-  const result = gpu_pending.then(() => action(runtime));
+  const result = gpu_pending.then(async () => {
+    if (!webgpu_fallback) {
+      try {
+        return await action(runtime);
+      } catch (error) {
+        if (!(error instanceof WebGpuExit)) throw error;
+      }
+    }
+    return action({ ...runtime, device: "cpu", fallback: webgpu_fallback });
+  });
   gpu_pending = result.catch(() => undefined);
   return result;
 }
 
 /**
  * 一次解码完成人声检测与本地识别，返回整片秒数的人声区间与句级条目。
- * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约，使视频对白与画面 OCR 可真正并行。
+ * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约。
  */
 export async function listen(source, { track, language, stream, duration }) {
-  const { batch, ...profile } = asr_profile();
   const runtime = runtime_config(
     [
       "vad",
@@ -180,7 +230,7 @@ export async function listen(source, { track, language, stream, duration }) {
       "asr_tokenizer",
       "asr_alignment_tokenizer",
     ],
-    profile,
+    asr_profile(),
   );
   const { spans, windows } = await helper(
     "speech",
@@ -189,8 +239,8 @@ export async function listen(source, { track, language, stream, duration }) {
       source,
       track,
       center: SURROUND_CENTER.test(stream),
-      language: ASR_LANGUAGES[language],
-      batch,
+      language,
+      batch: ASR_BATCH,
     },
     runtime,
   );
@@ -230,7 +280,7 @@ export async function scan(source, { out, device = "auto", info }) {
   const video = info.video;
   if (!video) throw new Error("Audio-only media has no picture.");
   return run_vision_operation(device, async (runtime) => {
-    await rm(out, { recursive: true, force: true }); // 重跑不能混入上一轮的裁图。
+    await remove(out, { recursive: true, force: true }); // 重跑不能混入上一轮的裁图。
     const scanned = await helper("scan", { ffmpeg: ffmpeg_path(), source, ...video, out }, runtime);
     // 区间终点是末次检测加 1 秒，片尾不足一秒的部分截到时长。
     return {

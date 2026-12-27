@@ -2,28 +2,38 @@ import { is_google_protocol, type EffectiveModelRequest } from "../../domain/mod
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
+import type { AgentImageMimeType } from "../../shared/agent-image";
 import { to_log_error, type LogError } from "../../shared/error";
 import {
   build_model_request_snapshot,
   read_request_connection,
   read_request_timeout_ms,
+  requires_jpeg_request_images,
   type ModelRequestSnapshot,
 } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_connection_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
-import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
+import type { LLMMessage, LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
 import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 
+/** 宿主按目标格式准备发送用图片（合规原字节透传，其余按统一规格转码），原消息由调用方保留。 */
+export type RequestImagePreparer = (
+  image: Readonly<{ type: "image"; data: string; mimeType: string }>,
+  outputMimeType: AgentImageMimeType,
+  signal: AbortSignal,
+) => Promise<Readonly<{ data: string; mimeType: AgentImageMimeType }>>;
+
 /** 构造 OneShot LLMClient 所需的依赖注入项。 */
 interface LLMClientOptions {
   providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
+  prepareRequestImage?: RequestImagePreparer; // 可选发送图片规范化回调：对齐 Agent（默认 WebP，Vercel 回落 JPEG）
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
   catalog: PiModelCatalogReader;
 }
@@ -113,9 +123,15 @@ export class LLMClient implements LLMClientPort {
         });
         return await this.options.acp.complete_one_shot(snapshot, body.messages, request_signal);
       }
-      const request = resolve_one_shot_pi_request(
+      const messages = await prepare_request_messages(
         snapshot,
         body.messages,
+        request_signal,
+        this.options.prepareRequestImage,
+      );
+      const request = resolve_one_shot_pi_request(
+        snapshot,
+        messages,
         request_signal,
         capability,
         on_effective_model,
@@ -193,6 +209,48 @@ export class LLMClient implements LLMClientPort {
       clearTimeout(timer);
     }
   }
+}
+
+/** 按 Agent 统一规格准备请求图片（默认 WebP、Vercel 回落 JPEG，合规原图由宿主原字节透传），不修改原消息。 */
+async function prepare_request_messages(
+  snapshot: ModelRequestSnapshot,
+  messages: LLMMessage[],
+  signal: AbortSignal,
+  prepare_image?: RequestImagePreparer,
+): Promise<LLMMessage[]> {
+  if (
+    !prepare_image ||
+    !messages.some(
+      (message) =>
+        Array.isArray(message.content) && message.content.some((part) => part.type === "image"),
+    )
+  ) {
+    return messages;
+  }
+  const target_mime: AgentImageMimeType = requires_jpeg_request_images({
+    provider: snapshot.provider_id_pi || snapshot.provider,
+    baseUrl: snapshot.endpoint.base_url,
+  })
+    ? "image/jpeg"
+    : "image/webp"; // 常规供应商统一发 WebP，Vercel 网关回落 JPEG 避免服务端转为 PNG 膨胀
+  // 只复制含图消息与内容数组，非图片块沿用原引用；逐张等待避免并行解码占满内存。
+  const result = messages.slice();
+  for (const [i, message] of messages.entries()) {
+    if (typeof message.content === "string") continue;
+    if (!message.content.some((part) => part.type === "image")) continue;
+    const content = message.content.slice();
+    for (const [j, part] of content.entries()) {
+      if (part.type !== "image") continue;
+      const prepared = await prepare_image(
+        { type: "image", data: part.data, mimeType: part.mime_type },
+        target_mime,
+        signal,
+      );
+      content[j] = { type: "image", mime_type: prepared.mimeType, data: prepared.data };
+    }
+    result[i] = { role: "user", content };
+  }
+  return result;
 }
 
 /** 从单次 HTTP 响应中提取的状态与重试等待信息。 */

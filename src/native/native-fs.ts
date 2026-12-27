@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import type { FileHandle } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 import { NativePathPolicy, default_native_path_policy } from "./native-path";
 
@@ -11,12 +12,22 @@ const fs: typeof node_fs = process.versions.electron
   ? createRequire(import.meta.url)("original-fs")
   : node_fs;
 
+// 扫描程序可能短暂占用刚写入的目录或文件。重命名与清理共用等待上限。
+const FS_RETRY = Object.freeze({ maxRetries: 5, retryDelay: 200 });
+
+/** 禁止覆盖时，调用方负责持有目标占用，重命名在每次尝试前复查目录项。 */
+export interface NativeRenameOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly overwrite?: boolean;
+}
+
 /**
  * 删除选项只暴露项目实际使用的安全子集。
  */
 export interface NativeRemoveOptions {
   readonly recursive?: boolean;
   readonly force?: boolean;
+  readonly retry?: boolean; // 共享环境准备在所有平台回收中断残留。
 }
 
 /**
@@ -137,8 +148,20 @@ export class NativeFs {
     return fs.lstatSync(this.to_native_path(target_path));
   }
 
+  /** 异步检查目录项本身，避免清理过程沿链接读取目标状态。 */
   public lstat_async(target_path: string): Promise<node_fs.Stats> {
     return fs.promises.lstat(this.to_native_path(target_path));
+  }
+
+  /** 失效链接仍占用名称，只有 `ENOENT` 表示缺失，权限和 IO 错误继续上报。 */
+  public async entry_exists_async(target_path: string): Promise<boolean> {
+    try {
+      await this.lstat_async(target_path);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+      throw error;
+    }
   }
 
   /** 读取链接保存的目标文本，调用方按原入口位置解释相对目标。 */
@@ -172,11 +195,12 @@ export class NativeFs {
     return fs.readdirSync(this.to_native_path(directory), { withFileTypes: true });
   }
 
+  /** 异步扫描时保留目录项类型，供调用方区分实体目录与链接。 */
   public read_dirents_async(directory: string): Promise<node_fs.Dirent[]> {
     return fs.promises.readdir(this.to_native_path(directory), { withFileTypes: true });
   }
 
-  /** CLI 临时工程使用原生排他目录分配，避免自行管理随机名称。 */
+  /** 排他分配临时目录，返回值保留平台原生路径格式。 */
   public async make_temp_dir(prefix: string): Promise<string> {
     return await fs.promises.mkdtemp(this.to_native_path(prefix));
   }
@@ -259,12 +283,14 @@ export class NativeFs {
     return fs.createWriteStream(this.to_native_path(file_path));
   }
 
-  /**
-   * 异步写入二进制或文本文件，并在写入前创建父目录。
-   */
-  public async write_file(file_path: string, data: string | Uint8Array): Promise<void> {
+  /** 创建父目录后写文件。`wx` 拒绝覆盖已有文件，`mode` 仅约束新文件。 */
+  public async write_file(
+    file_path: string,
+    data: string | Uint8Array,
+    options?: { mode?: number; flag?: "wx" },
+  ): Promise<void> {
     await this.make_dir_async(path.dirname(file_path));
-    await fs.promises.writeFile(this.to_native_path(file_path), data);
+    await fs.promises.writeFile(this.to_native_path(file_path), data, options);
   }
 
   /**
@@ -295,6 +321,46 @@ export class NativeFs {
   public rename(source_path: string, destination_path: string): void {
     this.ensure_parent_dir(destination_path);
     fs.renameSync(this.to_native_path(source_path), this.to_native_path(destination_path));
+  }
+
+  /** 只重试 Windows 上的短暂占用。移动成功后先交由调用方登记，避免取消打断回滚记录。 */
+  public async rename_async(
+    source_path: string,
+    destination_path: string,
+    { signal, overwrite = true }: NativeRenameOptions = {},
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    await this.make_dir_async(path.dirname(destination_path));
+    const source = this.to_native_path(source_path);
+    const destination = this.to_native_path(destination_path);
+    for (let retry = 0; ; retry++) {
+      if (!overwrite && (await this.entry_exists_async(destination_path))) {
+        throw Object.assign(new Error(`Destination already exists: ${destination_path}`), {
+          code: "EEXIST",
+          path: destination_path,
+        });
+      }
+      signal?.throwIfAborted();
+      try {
+        return await fs.promises.rename(source, destination);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (
+          !this.path_policy.is_windows() ||
+          retry >= FS_RETRY.maxRetries ||
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          (error.code !== "EPERM" && error.code !== "EBUSY")
+        )
+          throw error;
+      }
+      try {
+        await setTimeout(FS_RETRY.retryDelay * (retry + 1), undefined, { signal });
+      } catch (error) {
+        signal?.throwIfAborted(); // 定时器包装为 AbortError，任务需要原始取消原因。
+        throw error;
+      }
+    }
   }
 
   /**
@@ -352,9 +418,13 @@ export class NativeFs {
     });
   }
 
-  /** 用户文件和目录统一异步删除。Electron 的同步递归删除不能可靠处理 Windows 只读属性。 */
+  /** Electron 同步递归删除无法可靠处理只读属性。异步删除直接使用 Node 的重试机制。 */
   public async remove_async(target_path: string, options: NativeRemoveOptions = {}): Promise<void> {
-    await fs.promises.rm(this.to_native_path(target_path), options);
+    const { retry, ...flags } = options;
+    await fs.promises.rm(
+      this.to_native_path(target_path),
+      this.path_policy.is_windows() || retry ? { ...flags, ...FS_RETRY } : flags,
+    );
   }
 
   /**

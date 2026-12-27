@@ -11,7 +11,10 @@ import {
   fauxProvider,
   fauxToolCall,
   getCurrentSystemPrompt,
+  getCurrentTools,
   type FauxResponseFactory,
+  type ImageContent,
+  type Message,
 } from "@earendil-works/pi-ai";
 import {
   createRegistry,
@@ -28,6 +31,8 @@ import type { LogAppendPayload } from "../../shared/log";
 import type { AgentChatStorage } from "../database/agent-chat-storage";
 import { ProjectDatabase } from "../database/database-operations";
 import { AgentChat, type AgentSubmitOptions } from "./agent-chat";
+import { AGENT_SUBAGENT_RESULT_MAX_BYTES, type AgentSubagentToolResult } from "./agent-subagent";
+import { create_agent_subagent_tool } from "./tools/subagent";
 import { AgentChatDoc } from "./agent-chat-data";
 import { AgentChatView } from "./agent-chat-view";
 import { AgentRuntimeLog, type AgentLogContent } from "./agent-runtime-log";
@@ -39,12 +44,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** 默认用内存存储和模拟供应商驱动真实会话，可注入待恢复的存储。 */
 async function create_chat(
   onChange: () => void = () => {},
   options: {
     tools?: ToolRegistration[];
     storage?: Storage;
     systemPrompt?: () => string;
+    skillsPrompt?: () => string;
     chatId?: string;
   } = {},
 ) {
@@ -53,26 +60,39 @@ async function create_chat(
   models.setProvider(provider.provider);
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const onModelEvent = vi.fn();
+  const onCloseProviderSession = vi.fn(async (_id: string) => {});
+  const prepare_content = vi.fn();
   const chat = await AgentChat.open({
     documentKey: options.chatId ?? "chat-test",
     storage: options.storage ?? new MemoryStorage(),
     cwd: process.cwd(),
     models,
     tools: options.tools ?? [],
+    commonTools: [],
+    subagentTools: [],
+    subagentPrompt: "subagent-fixture",
     systemPrompt: options.systemPrompt ?? (() => "测试系统指令"),
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
     searchPrompt: () => "",
-    skillsPrompt: () => "",
+    skillsPrompt: options.skillsPrompt ?? (() => ""),
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
+    images: {
+      prepare_content: async (image, outputMimeType) => {
+        prepare_content(image, outputMimeType);
+        return { data: image.data, mimeType: outputMimeType, width: 1, height: 1 };
+      },
+    },
     onChange,
     onModelEvent,
+    onCloseProviderSession,
   });
   onTestFinished(() => chat.close());
   await chat.configure(provider.getModel(), "off");
-  return { chat, provider, append, onModelEvent };
+  return { chat, provider, append, onModelEvent, onCloseProviderSession, prepare_content };
 }
 
+/** 每个重开场景独占临时工程，保留真实连接和文件生命周期。 */
 async function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-chat-"));
   roots.push(root);
@@ -82,34 +102,47 @@ async function project() {
   return { database, file };
 }
 
-async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
+/** 新会话复用首次登记时的存储，重开时从工程读取。 */
+async function open(
+  store: AgentChatStorage,
+  created?: Storage,
+  tools: ToolRegistration[] = [],
+  subagentTools: ToolRegistration[] = [],
+) {
   const provider = fauxProvider({ models: [{ id: "chat-model", contextWindow: 256_000 }] });
   const models = createModels();
   const append = vi.fn();
+  const onChange = vi.fn<() => void>();
   const { id, data } = (await store.read())!;
   const chat = await AgentChat.open({
     documentKey: data.documentKey ?? id,
-    storage: await store.open_storage(),
+    storage: created ?? (await store.open_storage()),
+    isNew: created !== undefined,
     readBatch: (cb) => store.read_batch(cb),
     cwd: process.cwd(),
     models,
     tools,
-    systemPrompt: () => "",
-    workspacePrompt: "",
+    commonTools: [],
+    subagentTools,
+    systemPrompt: () => "main-fixture",
+    subagentPrompt: "subagent-fixture",
+    workspacePrompt: "shared-fixture",
     searchPrompt: () => "",
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
-    onChange: vi.fn(),
+    images: { prepare_content: vi.fn() },
+    onChange,
     onModelEvent: vi.fn(),
   });
-  return { chat, provider, models, append, close: () => chat.close() };
+  return { chat, provider, models, append, onChange, close: () => chat.close() };
 }
 
-async function talk(chat: AgentChat, text: string) {
+/** 模拟服务层完整受理和结算一轮输入，返回执行身份供后续操作使用。 */
+async function talk(chat: AgentChat, text: string, images: ImageContent[] = []) {
   const exec = chat.begin_execution({ owner: "agent" });
   exec.phase = "running";
-  const input = await chat.submit({ text }, { text, images: [] }, exec, "round");
+  const input = await chat.submit({ text }, { text, images }, exec, "round");
   await chat.run(input, exec);
   await chat.finish_round(exec, exec.controller.signal.aborted ? "stopped" : "success", null);
   chat.execution = null;
@@ -300,7 +333,7 @@ it("异步投影失败拒绝陈旧回执、SDK 扩展异常入日志，排队输
 });
 
 it("供应商身份修订后更新、同分支生成与压缩共用；无切点跳过；截断/溢出恢复边界与起点前停止撤销", async () => {
-  const { chat, provider, onModelEvent } = await create_chat();
+  const { chat, provider, onModelEvent, onCloseProviderSession } = await create_chat();
   const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
   provider.setResponses([respond, respond, respond]);
 
@@ -319,6 +352,7 @@ it("供应商身份修订后更新、同分支生成与压缩共用；无切点�
   const ids = respond.mock.calls.map(([, o]) => o?.sessionId);
   expect(ids[1]).not.toBe(ids[0]);
   expect(ids[2]).toBe(ids[1]);
+  expect(onCloseProviderSession.mock.calls).toEqual([[ids[0]]]); // 修订淘汰旧分支，压缩仍复用当前会话。
 
   // 工具进展后允许再次截断恢复；SDK 溢出消耗额度后连续截断结束本轮。
   const tool = define_agent_tool({
@@ -361,7 +395,7 @@ it("供应商身份修订后更新、同分支生成与压缩共用；无切点�
 it("SQLite 重开无写入恢复历史、供应商身份、离线修订、工具图片与多分支压缩，关闭冲刷日志", async () => {
   const { database, file } = await project();
   let store = database.open_agent_store(file);
-  await store.create("-t75szF5");
+  const { storage } = await store.create("-t75szF5");
   const image = {
     type: "image" as const,
     mimeType: "image/png",
@@ -373,7 +407,7 @@ it("SQLite 重开无写入恢复历史、供应商身份、离线修订、工具
     parameters: Type.Object({}),
     execute: async () => ({ output: [image], details: {} }),
   });
-  const first = await open(store, [tool]);
+  const first = await open(store, storage, [tool]);
   let restored: Awaited<ReturnType<typeof open>> | undefined;
   try {
     first.models.setProvider(first.provider.provider);
@@ -441,11 +475,116 @@ it("SQLite 重开无写入恢复历史、供应商身份、离线修订、工具
   }
 });
 
+it("子会话隔离指令和工具，长回执保存全文，SQLite 重开后可读图片和结算指标", async () => {
+  const { database, file } = await project();
+  let store = database.open_agent_store(file);
+  const { storage } = await store.create("subagent");
+  const image: ImageContent = { type: "image", mimeType: "image/png", data: "aW1hZ2U=" };
+  const preview = define_agent_tool({
+    name: "preview",
+    description: "图",
+    parameters: Type.Object({}),
+    execute: async () => ({ output: [image], details: {} }),
+  });
+  const workDir = "work/subagents/rin";
+  const workDirAbs = path.join(path.dirname(file), workDir);
+  fs.mkdirSync(workDirAbs, { recursive: true });
+  const model = { id: "chat-model", thinkingLevel: "OFF" } as const;
+  const delegate = create_agent_subagent_tool(async ([prompt], api, signal) => [
+    await first.chat.run_subagent({
+      prompt: prompt!,
+      batchIndex: 0,
+      persona: "rin",
+      api,
+      signal,
+      model,
+      workDir,
+      workDirAbs,
+      finishSpeed: () => 88.5,
+    }),
+  ]);
+  const first = await open(store, storage, [delegate], [preview]);
+  // 入口首次可见时立即打开，启动中的子会话不能被当作缺少终态的历史任务。
+  let initial: ReturnType<AgentChat["read_subagent_snapshot"]> | undefined;
+  first.onChange.mockImplementation(() => {
+    const child = first.chat.view.read_subagents({})[0];
+    if (child) initial ??= first.chat.read_subagent_snapshot("subagent", child.id);
+  });
+  let restored: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    first.models.setProvider(first.provider.provider);
+    await first.chat.configure(first.provider.getModel(), "off");
+    const text = "汇报".repeat(AGENT_SUBAGENT_RESULT_MAX_BYTES / 2);
+    const child = vi.fn<FauxResponseFactory>(() =>
+      fauxAssistantMessage(fauxToolCall("preview", {}), { stopReason: "toolUse" }),
+    );
+    const main = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("汇总"));
+    first.provider.setResponses([
+      fauxAssistantMessage(fauxToolCall("subagent", { prompts: ["核对"] }), {
+        stopReason: "toolUse",
+      }),
+      child,
+      fauxAssistantMessage(text),
+      main,
+    ]);
+    await talk(first.chat, "派发");
+    expect((await initial)?.entries[0]).toMatchObject({ status: "running", endedAt: null });
+
+    // 只看模型实际收到的消息，不依赖内置指令内容。
+    const childMessages = child.mock.calls[0]![0].messages;
+    const mainMessages = main.mock.calls[0]![0].messages;
+    expect(getCurrentSystemPrompt(childMessages)).toContain("subagent-fixture");
+    expect(getCurrentSystemPrompt(childMessages)).toContain("shared-fixture");
+    expect(getCurrentSystemPrompt(childMessages)).not.toContain("main-fixture");
+    expect(getCurrentSystemPrompt(mainMessages)).not.toContain("subagent-fixture");
+    expect(getCurrentTools(childMessages).map((t) => t.name)).toEqual(["preview"]);
+    const result = mainMessages.find((m) => m.role === "toolResult")!;
+    const raw = result.content.find((part) => part.type === "text")!.text;
+    const { results } = JSON.parse(raw) as { results: AgentSubagentToolResult[] };
+    const report = results[0]!;
+    expect(report.truncated).toBe(true);
+    expect(Buffer.byteLength(report.result)).toBeLessThanOrEqual(AGENT_SUBAGENT_RESULT_MAX_BYTES);
+    expect(fs.readFileSync(path.join(path.dirname(file), report.result_file!), "utf8")).toBe(text);
+
+    const summaries = first.chat.view.read_subagents({});
+    const { id } = summaries[0]!;
+    const snapshot = await first.chat.read_subagent_snapshot("subagent", id);
+    const tool = snapshot.entries.find((entry) => entry.kind === "tool_call")!;
+    expect(snapshot.model).toEqual(model);
+    expect(snapshot.entries[0]).toMatchObject({ status: "success", averageTokensPerSecond: 88.5 });
+    expect(snapshot.context.tokens).toBeGreaterThan(0);
+    expect(snapshot.usage.output).toBeGreaterThan(0);
+    const usage = first.chat.usage;
+    expect(usage.output).toBeGreaterThan(snapshot.usage.output);
+
+    await first.close();
+    await store.close();
+    store = database.open_agent_store(file);
+    restored = await open(store);
+    expect(restored.chat.usage).toEqual(usage);
+    expect(restored.chat.view.read_subagents({})).toEqual(summaries);
+    expect(await restored.chat.read_subagent_snapshot("subagent", id)).toEqual(snapshot);
+    expect(await restored.chat.read_subagent_tool_image(id, tool.id, 0)).toEqual(image);
+
+    // 新轮次没有委派时仍可由摘要打开旧会话。
+    restored.models.setProvider(restored.provider.provider);
+    await restored.chat.configure(restored.provider.getModel(), "off");
+    restored.provider.setResponses([fauxAssistantMessage("完成")]);
+    await talk(restored.chat, "追问");
+    expect(restored.chat.view.read_subagents({})).toEqual(summaries);
+  } finally {
+    await first.close();
+    await restored?.close();
+    await store.close();
+    await database.close();
+  }
+});
+
 it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝打开", async () => {
   const { database, file } = await project();
   const store = database.open_agent_store(file);
   try {
-    await store.create("session1");
+    const { storage } = await store.create("session1");
     const models = createModels();
     const provider = fauxProvider();
     models.setProvider(provider.provider);
@@ -477,11 +616,7 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
         ],
       }),
     );
-    const harness = await Harness.open(
-      await store.open_storage(),
-      { models, registry },
-      BACKGROUND_CONTEXT,
-    );
+    const harness = await Harness.open(storage, { models, registry }, BACKGROUND_CONTEXT);
     const conv = await harness.root(BACKGROUND_CONTEXT, {
       agent: { model: { provider: provider.getModel().provider, modelId: provider.getModel().id } },
       init: async (tx, id) => {
@@ -535,9 +670,9 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
   const p2 = await project();
   const s2 = p2.database.open_agent_store(p2.file);
   try {
-    await s2.create("missing-doc");
+    const { storage } = await s2.create("missing-doc");
     const h = await Harness.open(
-      await s2.open_storage(),
+      storage,
       { models: createModels(), registry: createRegistry() },
       BACKGROUND_CONTEXT,
     );
@@ -607,8 +742,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
   for (const admitted of [false, true]) {
     const { database, file } = await project();
     let store = database.open_agent_store(file);
-    await store.create("rev-rec");
-    const first = await open(store);
+    const first = await open(store, (await store.create("rev-rec")).storage);
     first.models.setProvider(first.provider.provider);
     await first.chat.configure(first.provider.getModel(), "off");
     first.provider.setResponses([fauxAssistantMessage("原答"), fauxAssistantMessage("新答")]);
@@ -801,5 +935,258 @@ it("摘要请求被拒绝时独立记录 HTTP 状态，不计入正文", async (
       level: "error",
       content: { operation: "compaction", attempt: 1, http_status: 400, retryable: false },
     },
+  ]);
+});
+
+it("空闲会话在工程文件被删除后可无盘关闭且不重建空文件", async () => {
+  const { database, file } = await project();
+  const store = database.open_agent_store(file);
+  const { chat } = await open(store, (await store.create("chat-deleted")).storage);
+  fs.rmSync(file, { force: true });
+
+  await expect(chat.close()).resolves.toBeUndefined();
+  await store.close();
+  await database.close();
+  expect(fs.existsSync(file)).toBe(false);
+});
+
+/** 让真实的请求观测器拿到 HTTP 状态，SDK 终帧另行提供错误正文。 */
+function rejected_request(status: number, errorMessage: string, partial = ""): FauxResponseFactory {
+  vi.stubGlobal("fetch", async () => new Response(null, { status }));
+  return async (context, options) => {
+    await options!.fetch!("https://gateway.test", {
+      method: "POST",
+      body: JSON.stringify(context.messages),
+    });
+    return fauxAssistantMessage(partial || [], { stopReason: "error", errorMessage });
+  };
+}
+
+const pictures: ImageContent[] = Array.from({ length: 4 }, (_, i) => ({
+  type: "image",
+  mimeType: "image/webp",
+  data: String(i).repeat(4000),
+}));
+
+/** 网关测试只在第一条用户消息中附图。 */
+function first_images(messages: Message[]): ImageContent[] {
+  const user = messages.find((message) => message.role === "user")!;
+  return typeof user.content === "string"
+    ? []
+    : user.content.filter((part) => part.type === "image");
+}
+
+it("Vercel 遇到 413 时复用 JPEG 减图重试，保留失败诊断且只发布一次回复", async () => {
+  const { chat, provider, append, onModelEvent, prepare_content } = await create_chat();
+  const vercel = fauxProvider({
+    provider: "vercel-ai-gateway",
+    api: "openai-completions",
+    models: [{ id: "vercel-model", contextWindow: 256_000 }],
+  });
+  const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
+  vercel.setResponses([rejected_request(413, "413 Request Entity Too Large"), respond]);
+  chat.models.setProvider(vercel.provider);
+  await chat.configure(vercel.getModel(), "off");
+  await talk(chat, "看图", pictures);
+  const retry = first_images(respond.mock.calls[0]![0].messages);
+  expect(retry.length).toBeGreaterThan(0);
+  expect(retry.length).toBeLessThan(pictures.length);
+  expect(retry.every((part) => part.mimeType === "image/jpeg")).toBe(true);
+  expect(onModelEvent.mock.calls.filter(([event]) => event.type === "start")).toHaveLength(1);
+  const events = append.mock.calls.map(([p]) => p.content as AgentLogContent);
+  expect(events.some((e) => e.event === "compaction_start")).toBe(false);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      event: "model_request",
+      status: "error",
+      http_status: 413,
+      retryable: true,
+    }),
+  );
+
+  // 切回普通网关后，历史仍有全部原图。
+  provider.setResponses([respond]);
+  await chat.configure(provider.getModel(), "off");
+  await talk(chat, "换回");
+  expect(first_images(respond.mock.calls[1]![0].messages)).toEqual(pictures);
+  expect(prepare_content).toHaveBeenCalledTimes(pictures.length);
+});
+
+it("纯文本 413 仍由 SDK 压缩后恢复", async () => {
+  const { chat, provider } = await create_chat();
+  provider.setResponses([
+    fauxAssistantMessage("首答"),
+    rejected_request(413, "413 Request Entity Too Large"),
+    fauxAssistantMessage("摘要"),
+    fauxAssistantMessage("压后成功"),
+  ]);
+  await talk(chat, "x".repeat(40_000));
+  await talk(chat, "x".repeat(120_000));
+  expect(chat.entries).toContainEqual(
+    expect.objectContaining({ kind: "context_compaction", status: "success" }),
+  );
+});
+
+const image_limit_error =
+  'Mistral API error (400): {"code":"3051","message":"Total number of images exceeds the maximum allowed of 2."}';
+
+/** 通过 SDK 的模拟供应商复现 Mistral 的协议和错误体。 */
+async function create_mistral_chat() {
+  const { chat } = await create_chat();
+  const provider = fauxProvider({ api: "mistral-conversations", provider: "mistral" });
+  chat.models.setProvider(provider.provider);
+  await chat.configure(provider.getModel(), "off");
+  return { chat, provider };
+}
+
+it("Mistral 3051 的张数限制在同一网关复用，切换网关后仍能发送完整历史", async () => {
+  const { chat, provider } = await create_mistral_chat();
+  const counts: number[] = [];
+  const respond: FauxResponseFactory = (context) => {
+    counts.push(first_images(context.messages).length);
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses([rejected_request(400, image_limit_error), respond, respond, respond]);
+  await talk(chat, "看图", pictures);
+  await talk(chat, "继续");
+  provider.models[0]!.baseUrl = "https://other.test";
+  await chat.configure(provider.getModel(), "off");
+  await talk(chat, "换网关");
+  expect(counts).toEqual([2, 2, 4]);
+});
+
+it("已有部分输出时透传图片上限错误，避免重发产生重复内容", async () => {
+  const { chat, provider } = await create_mistral_chat();
+  provider.setResponses([rejected_request(400, image_limit_error, "部分回复")]);
+  await expect(talk(chat, "看图", pictures)).rejects.toThrow("3051");
+});
+
+/** 统计单次请求中全部用户与工具消息实际携带的图片数。 */
+function sent_image_count(messages: Message[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (
+      (message.role === "user" || message.role === "toolResult") &&
+      Array.isArray(message.content)
+    ) {
+      for (const part of message.content) if (part.type === "image") count++;
+    }
+  }
+  return count;
+}
+
+it("同分支沿用已省略水位稳定前缀，分叉与压缩重置水位但保留网关上限", async () => {
+  const { chat, provider } = await create_chat();
+  const seen: number[] = [];
+  const respond: FauxResponseFactory = (context) => {
+    seen.push(sent_image_count(context.messages));
+    return fauxAssistantMessage("完成");
+  };
+  const limit_three = "400 At most 3 images are allowed per request.";
+  provider.setResponses([
+    respond, // 轮 1：2 张，正常通过
+    rejected_request(400, limit_three), // 轮 2：累计 4 张，探明上限 3 张
+    respond, // 轮 2 原地重试：撤整条轮 1（omitted = 2），保住轮 2 的 2 张
+    respond, // 轮 3：追加 1 张，沿用 omitted = 2 剩 3 张未超限，不再次撤图
+    respond, // 分叉回轮 1 后追问：omitted 重置为 0，恢复轮 1 的 2 张
+    respond, // 分叉后追加 2 张（累计 4 张 > 已保留上限 3）：直接撤轮 1 发 2 张，不再撞 400
+    respond, // 压前长文本轮：同分支沿用 omitted = 2
+    fauxAssistantMessage("摘要"), // 手动压缩刷新 history_boundary
+    respond, // 压缩后新发 2 张：omitted 重置为 0，正常发 2 张
+    respond, // 压缩后再发 2 张（累计 4 张 > 已保留上限 3）：直接撤旧留 2 张，不再撞 400
+  ]);
+
+  await talk(chat, "一", pictures.slice(0, 2));
+  const first_round_id = chat.entries.find((entry) => entry.kind === "user_message")!.id;
+  await talk(chat, "二", pictures.slice(2, 4));
+  await talk(chat, "三", pictures.slice(0, 1));
+
+  await chat.fork_round(first_round_id);
+  await talk(chat, "分叉追问");
+  await talk(chat, "分叉附图", pictures.slice(2, 4));
+
+  const compact_exec = await talk(chat, "x".repeat(160_000));
+  expect(await chat.compact("manual", compact_exec)).toEqual({ status: "success" });
+  await talk(chat, "压后一", pictures.slice(0, 2));
+  await talk(chat, "压后二", pictures.slice(2, 4));
+
+  expect(seen).toEqual([2, 2, 3, 2, 2, 2, 2, 2]);
+});
+
+it("技能目录只在变化时追加到用户消息，分叉按目标历史比对，清空只通知一次", async () => {
+  let skills = "";
+  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  const requests: Message[][] = [];
+  const capture: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses(Array.from({ length: 6 }, () => capture));
+  const catalog = "<available_skills>alpha</available_skills>";
+  await talk(chat, catalog); // 用户直接粘贴目录不能冒充宿主追加的内容
+  const first = chat.entries.find((entry) => entry.kind === "user_message")!;
+  skills = catalog;
+  await talk(chat, "更新");
+  expect(chat.entries.findLast((entry) => entry.kind === "user_message")?.text).toBe("更新");
+  await talk(chat, "不变");
+  await chat.fork_round(first.id);
+  await talk(chat, "分叉");
+  skills = "";
+  await talk(chat, "清空");
+  await talk(chat, "仍为空");
+
+  for (const messages of requests) {
+    expect(messages.filter((message) => message.role === "system")).toHaveLength(1);
+    expect(getCurrentSystemPrompt(messages)).not.toContain(catalog);
+  }
+  expect(
+    requests.map((messages) => messages.findLast((message) => message.role === "user")?.content),
+  ).toEqual([
+    [{ type: "text", text: catalog }],
+    [
+      { type: "text", text: "更新" },
+      { type: "text", text: catalog },
+    ],
+    [{ type: "text", text: "不变" }],
+    [
+      { type: "text", text: "分叉" },
+      { type: "text", text: catalog },
+    ],
+    [
+      { type: "text", text: "清空" },
+      { type: "text", text: "<available_skills></available_skills>" },
+    ],
+    [{ type: "text", text: "仍为空" }],
+  ]);
+});
+
+it("压缩重建最新系统目录，保留的长消息不再携带旧目录", async () => {
+  let skills = "<available_skills>alpha</available_skills>";
+  const { chat, provider } = await create_chat(undefined, { skillsPrompt: () => skills });
+  const requests: Message[][] = [];
+  const capture: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses([capture, capture, fauxAssistantMessage("摘要"), capture, capture]);
+  await talk(chat, "首轮");
+  skills = "<available_skills>beta</available_skills>";
+  const long = "x".repeat(160_000); // 超过压缩保留预算，使最后一轮单独留下
+  const execution = await talk(chat, long);
+  expect(await chat.compact("manual", execution)).toEqual({ status: "success" });
+  skills = "<available_skills>gamma</available_skills>";
+  const baseline = skills;
+  await talk(chat, "压缩后");
+  skills = "<available_skills>delta</available_skills>";
+  await talk(chat, "再次变更");
+  for (const messages of requests.slice(2)) {
+    expect(getCurrentSystemPrompt(messages)).toContain(baseline);
+    const users = messages.filter((message) => message.role === "user");
+    expect(users.at(1)?.content).toEqual([{ type: "text", text: long }]);
+  }
+  expect(requests[2]!.at(-1)?.content).toEqual([{ type: "text", text: "压缩后" }]);
+  expect(requests[3]!.at(-1)?.content).toEqual([
+    { type: "text", text: "再次变更" },
+    { type: "text", text: skills },
   ]);
 });

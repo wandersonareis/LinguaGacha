@@ -100,18 +100,13 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261215 v0.150.0
-  - Melhorias no fluxo de tradução de `quadrinhos (imagens)` [#1225](../../issues/1225)
-    - Processamento mais rápido
-    - Remoção de texto mais eficaz
-    - Melhorias na diagramação com suporte a `texto inclinado` e outros layouts
-  - Melhor compatibilidade com a aceleração por `GPU`
-  - Melhor compatibilidade com jogos desenvolvidos em `Unity`
-  - Atualização da fonte do aplicativo `LGBaseFont` para oferecer suporte a idiomas do mundo todo
+- 20261227 v0.156.0
+  - Velocidade e qualidade da `extração de glossário` e da `revisão de tradução` significativamente melhoradas com `Subagentes` [#1292](../../issues/1292)
+  - Correções e melhorias [#1288](../../issues/1288) [#1289](../../issues/1289) [#1290](../../issues/1290) [#1291](../../issues/1291) [#1293](../../issues/1293) [#1294](../../issues/1294)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\
-  Para formatos nativos, como arquivos de texto e legendas, use a tradução em lote na `Bancada` ou pela linha de comando. [Ver instruções](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
+  Para formatos nativos, como arquivos de texto e legendas, use a tradução em lote diretamente na `Bancada`.
 
 - Posso manter as traduções existentes após uma atualização do jogo ou dos arquivos\
   No projeto original, use `Atualizar arquivos` no `AGENT` para manter as traduções concluídas e depois traduzir o conteúdo novo ou alterado. [Ver instruções](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-keep-existing-translations-after-a-game-or-file-update)
