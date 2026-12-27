@@ -35,6 +35,7 @@
 - `ffx` 是唯一持续承载修改的分支：插件、备份等 fork 特性与日常提交都在 `ffx` 上演进，并推送至 `fork/ffx`。
 - 需要在干净基线上重做 `ffx` 的修改时，从最新 `main` 创建临时分支完成改动，验证通过后合并回 `ffx`；临时分支不长期保留。
 - 上游发布新版本时，将 `origin/main` 合并入 `ffx` 并保留 fork 特性，同时 fast-forward 同步 `main`。
+- `package.json` 与 `package-lock.json` 的 `version` 须与 `version.txt` 对齐，不沿用上游的 `0.0.0`：`electron-builder` 用该字段生成 `build/release/${version}` 发布目录和安装包文件名。
 
 ## 2. 材料归属与维护
 
