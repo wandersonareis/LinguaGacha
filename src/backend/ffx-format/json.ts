@@ -1,5 +1,6 @@
 import { xxh64_hex } from "./hash";
 import { FfxJsonTool } from "./json-tool";
+import { is_json_v4_compact_extra, merge_json_v4 } from "./json-v4";
 import type { FfxFormatPorts } from "./ports";
 import { parse_gtk1 } from "./textkey";
 import { create_ffx_item, read_ffx_translation, type FfxItem } from "./types";
@@ -115,12 +116,14 @@ export function read_ffx_json(data: unknown, rel_path: string): FfxItem[] {
     if (!entry.rows) continue;
     for (const row of entry.rows) {
       if (format.version >= 3) {
-        items.push(read_portable_row(fileKey, entry, row, format, rel_path));
+        const item = read_portable_row(fileKey, entry, row, format, rel_path);
+        if (item !== null) items.push(item);
         continue;
       }
       const textMap = row.text ?? {};
       const hashMap = row.hash ?? {};
       const src = read_source_text(row, format, source_table);
+      if (src === "") continue; // sem o idioma-fonte a row não existe no artefato
       const translations: Record<
         string,
         { text: string; hash: string; source?: string; target?: string }
@@ -191,7 +194,7 @@ function read_portable_row(
   row: JsonRow,
   format: JsonFormat,
   rel_path: string,
-): FfxItem {
+): FfxItem | null {
   const rowKey = typeof row.key === "string" ? row.key : "";
   if (format.version === 4 && rowKey.trim() !== "") {
     try {
@@ -206,17 +209,11 @@ function read_portable_row(
   const inlineSource = typeof row.source === "string" ? row.source : "";
   let src = inlineSource;
   if (src === "") {
-    const sourceText = textMap[format.source] ?? "";
-    if (sourceText !== "") src = sourceText;
+    src = textMap[format.source] ?? "";
   }
-  if (src === "") {
-    for (const [lang, text] of Object.entries(textMap)) {
-      if (lang !== format.target && text !== "") {
-        src = text;
-        break;
-      }
-    }
-  }
+  // Sem o idioma-fonte (vazio ou ausente), a row não existe: referências não
+  // viram fonte emprestada.
+  if (src === "") return null;
   const targetText = typeof row.target === "string" ? row.target : "";
 
   const translations: Record<
@@ -317,6 +314,27 @@ export function render_ffx_json(items: readonly FfxItem[], original_text: string
 }
 
 /** Grava o JSON no diretório de tradução; o plugin usa render_ffx_json. */
+export function render_ffx_json_for_asset(
+  original: Uint8Array | string,
+  items: readonly FfxItem[],
+  rel_path: string,
+): Uint8Array | string {
+  let compact_count = 0;
+  for (const item of items) {
+    const extra = read_ffx_extra(item.extra_field);
+    if (is_json_v4_compact_extra(extra)) compact_count += 1;
+  }
+  if (compact_count > 0) {
+    if (compact_count !== items.length) {
+      throw new Error(`FFX JSON v4: itens compactos e legados misturados em ${rel_path}`);
+    }
+    const asset = typeof original === "string" ? new TextEncoder().encode(original) : original;
+    return merge_json_v4(asset, items, rel_path);
+  }
+  const text = typeof original === "string" ? original : new TextDecoder("utf-8").decode(original);
+  return render_ffx_json(items, text);
+}
+
 export async function write_ffx_json(
   items: readonly FfxItem[],
   rel_path: string,
@@ -325,6 +343,21 @@ export async function write_ffx_json(
   ports: FfxFormatPorts,
 ): Promise<void> {
   await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_json(items, original_text));
+}
+
+export async function write_ffx_json_for_asset(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original: Uint8Array | string,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  const output = render_ffx_json_for_asset(original, items, rel_path);
+  if (typeof output === "string") {
+    await ports.write_text(`${translated_path}/${rel_path}`, output);
+  } else {
+    await ports.write_binary(`${translated_path}/${rel_path}`, output);
+  }
 }
 
 function read_language(value: unknown): string {
@@ -352,11 +385,7 @@ function read_source_text(
   const direct = source_text_of_row(row, format.source);
   const hash = strip_hash_prefix(row.hash?.[format.source] ?? "");
   if (is_source_ref(direct, hash)) return sourceTable.get(hash) ?? direct;
-  if (direct !== "") return direct;
-  for (const [lang, text] of Object.entries(row.text ?? {})) {
-    if (lang !== format.target && text !== "") return text;
-  }
-  return "";
+  return direct;
 }
 
 function source_text_of_row(row: JsonRow, language: string): string {

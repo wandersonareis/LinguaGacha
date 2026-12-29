@@ -41,6 +41,10 @@ export type StringsExtra = {
   ffx_metadata?: StringsMetadata;
   ffx_translations?: Record<string, StringsTranslation | undefined>;
   ffx_divergent?: boolean;
+  // Itens v4 compactos: índice do bloco no arquivo original (o escritor
+  // reconstrói as demais linhas a partir do asset em vez de guardá-las).
+  ffx_block?: number;
+  ffx_compact?: boolean;
 };
 
 /** Uma row do arquivo: identidade (id/name/index) e linhas por idioma. */
@@ -92,10 +96,14 @@ type StringsLine = {
 
 /** Reconhece o formato pela presença de um header ou de uma linha de dados. */
 export function is_ffx_strings(text: string): boolean {
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
+  let from = 0;
+  while (from < text.length) {
+    let end = text.indexOf("\n", from);
+    if (end < 0) end = text.length;
+    const trimmed = text.slice(from, end).trim();
     if (trimmed.startsWith("/*key=") && trimmed.includes("row_count=")) return true;
     if (trimmed.includes(STRINGS_DELIMITER) && trimmed.includes(STRINGS_SEPARATOR)) return true;
+    from = end + 1;
   }
   return false;
 }
@@ -304,7 +312,7 @@ function create_translation(
 }
 
 /** Lê os campos do header do bloco. Campos futuros são ignorados. */
-function read_strings_metadata(line: string): StringsMetadata {
+export function read_strings_metadata(line: string): StringsMetadata {
   const content = line.slice(2, -2); // Remove os delimitadores do comentário.
   const metadata: StringsMetadata = {};
   const key = /\bkey=(\S+)/u.exec(content)?.[1];
@@ -392,7 +400,7 @@ function parse_strings_line(line: string, version: number): StringsLine | null {
 }
 
 /** Desfaz o escape do valor: `\\`, `\r`, `\n` e `\║`. */
-function unescape_strings_value(value: string): string {
+export function unescape_strings_value(value: string): string {
   const out: string[] = [];
   let escaped = false;
   for (const char of value) {

@@ -23,6 +23,10 @@ export type FfxExtra = {
   ffx_target_lang?: string;
   ffx_translations?: Record<string, FfxTranslation | undefined>;
   ffx_line_keys?: Record<string, string>;
+  ffx_json_entry?: number;
+  ffx_json_row?: number;
+  ffx_tabular_group?: number;
+  ffx_po_block?: number;
   ffx_character?: string;
   ffx_kind?: string;
   ffx_original?: Record<string, string>;

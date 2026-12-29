@@ -51,12 +51,16 @@ export async function discover_renpy_source(
 ): Promise<RenpySource | null> {
   let root = path.resolve(input);
   if (!fs.exists(root)) return null;
-  assert_regular_path(root, fs);
-  if (fs.stat(root).isFile()) {
+  const stat = fs.stat(root);
+  if (stat.isFile()) {
     if (path.extname(root).toLowerCase() !== ".exe") return null;
     root = path.dirname(root);
   } else if (path.basename(root).toLowerCase() === "game") root = path.dirname(root);
+  // Só valida a árvore depois de confirmar que o candidato é uma raiz Ren'Py;
+  // arquivos comuns (inclusive sob junctions/symlinks no caminho) não podem
+  // falhar aqui antes dos outros formatos/plugins terem chance de lê-los.
   if (!is_renpy_root(root, fs)) return null;
+  assert_regular_path(root, fs);
   using session = await PythonSession.create();
   return { root, profile: await read_profile(root, fs, signal, session) };
 }

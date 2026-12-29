@@ -19,19 +19,14 @@ export const STRINGS_V1_SOURCE_LANG = "us";
 
 /** Lê um bloco v1; a projeção `source` prevalece sobre o valor da linha. */
 export function read_strings_v1_block(block: StringsBlock, rel_path: string): FfxItem[] {
-  return [...block.rows.values()].map((row) => {
+  const items: FfxItem[] = [];
+  for (const row of block.rows.values()) {
     const source = row.translations.get(STRINGS_V1_SOURCE_LANG);
-    let src = first_non_empty(source?.source, source?.text);
-    if (src === "") {
-      for (const translation of row.translations.values()) {
-        if (translation.text !== "") {
-          src = translation.text;
-          break;
-        }
-      }
-    }
-    return create_strings_item(row, block.metadata, src, rel_path);
-  });
+    const src = first_non_empty(source?.source, source?.text);
+    if (src === "") continue; // sem o idioma-fonte a row não existe no artefato
+    items.push(create_strings_item(row, block.metadata, src, rel_path));
+  }
+  return items;
 }
 
 /** Serializa um bloco v1, com o par source/target na linha do idioma default. */

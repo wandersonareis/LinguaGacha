@@ -30,6 +30,27 @@ describe("FFX Strings v1/v2", () => {
     expect(written).not.toContain(":br║");
   });
 
+  it("pula rows sem o idioma-fonte e nunca usa referência como fonte", () => {
+    const v2 = [
+      "/*key=unit row_count=2 version=2 source=jp target=br*/",
+      "unit:0:jp║$0000000000000001 = こんにちは",
+      "unit:0:us║$0000000000000002 = Hello",
+      "unit:1:us║$0000000000000003 = OnlyUs",
+    ].join("\n");
+    const v2_items = read_ffx_strings(v2, "jp_source.strings");
+    expect(v2_items).toHaveLength(1);
+    expect(v2_items[0]).toMatchObject({ src: "こんにちは", row: 0 });
+
+    const v1 = [
+      "/*key=battle row_count=2*/",
+      "battle:0:us║$0000000000000001 = Potion║source = Potion║target = Poção",
+      "battle:1:jp║$0000000000000002 = ポーション",
+    ].join("\n");
+    const v1_items = read_ffx_strings(v1, "v1.strings");
+    expect(v1_items).toHaveLength(1);
+    expect(v1_items[0]).toMatchObject({ src: "Potion", row: 0 });
+  });
+
   it("trata header sem version como v1", () => {
     const content = [
       "/*key=battle row_count=1*/",

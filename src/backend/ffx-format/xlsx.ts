@@ -2,6 +2,7 @@ import path from "node:path";
 
 import type { Worksheet } from "exceljs";
 
+import { read_ffx_extra } from "./ffx-common";
 import type { FfxFormatPorts } from "./ports";
 import { cell_text, read_workbook, write_cell } from "./spreadsheet";
 import {
@@ -12,7 +13,9 @@ import {
   type TabularRecord,
 } from "./tabular";
 import { read_tabular_v4_items, render_tabular_v4 } from "./tabular-v4";
+import { is_tabular_v4_compact_extra } from "./tabular-v4-compact";
 import type { FfxItem } from "./types";
+import { render_xlsx_v4_bytes } from "./xlsx-v4";
 
 /** Identidade do artefato XLSX do FFX Resources. */
 export const FFX_XLSX_FILE_TYPE = "FFX_XLSX";
@@ -62,6 +65,37 @@ export async function render_ffx_xlsx(
 }
 
 /** Grava o XLSX no diretório de tradução; o plugin usa render_ffx_xlsx. */
+export async function render_ffx_xlsx_for_asset(
+  original: Uint8Array,
+  items: readonly FfxItem[],
+  rel_path: string,
+): Promise<Uint8Array> {
+  let compact_count = 0;
+  for (const item of items) {
+    if (is_tabular_v4_compact_extra(read_ffx_extra(item.extra_field))) compact_count += 1;
+  }
+  if (compact_count > 0) {
+    if (compact_count !== items.length) {
+      throw new Error(`FFX tabular v4: itens compactos e legados misturados em ${rel_path}`);
+    }
+    return await render_xlsx_v4_bytes(original, items, rel_path);
+  }
+  return await render_ffx_xlsx(items, original);
+}
+
+export async function write_ffx_xlsx_for_asset(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original: Uint8Array,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  await ports.write_binary(
+    path.join(translated_path, rel_path),
+    await render_ffx_xlsx_for_asset(original, items, rel_path),
+  );
+}
+
 export async function write_ffx_xlsx(
   items: readonly FfxItem[],
   rel_path: string,

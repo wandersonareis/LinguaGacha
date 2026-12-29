@@ -49,6 +49,9 @@ function parse_hex(value: string): number | undefined {
 }
 
 function decode_field(name: string, encoded: string): string {
+  // Campo sem escape percentual é sempre a própria string UTF-16: codificar e
+  // decodificar de novo só gastaria CPU em cada linha de arquivos grandes.
+  if (!encoded.includes("%")) return encoded;
   const bytes: number[] = [];
   for (let at = 0; at < encoded.length;) {
     const char = encoded[at]!;

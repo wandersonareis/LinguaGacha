@@ -1,3 +1,5 @@
+import { merge_csv_v4 } from "./csv-v4";
+import { read_ffx_extra } from "./ffx-common";
 import type { FfxFormatPorts } from "./ports";
 import {
   detect_tabular_version,
@@ -7,6 +9,7 @@ import {
   type TabularRecord,
 } from "./tabular";
 import { read_tabular_v4_items, render_tabular_v4 } from "./tabular-v4";
+import { is_tabular_v4_compact_extra } from "./tabular-v4-compact";
 import type { FfxItem } from "./types";
 
 /** Identidade do artefato CSV do FFX Resources. */
@@ -51,6 +54,28 @@ export function render_ffx_csv(items: readonly FfxItem[], original_text: string)
 }
 
 /** Grava o CSV no diretório de tradução; o plugin usa render_ffx_csv. */
+export function render_ffx_csv_for_asset(
+  original: Uint8Array | string,
+  items: readonly FfxItem[],
+  rel_path: string,
+): Uint8Array | string {
+  let compact_count = 0;
+  for (const item of items) {
+    if (is_tabular_v4_compact_extra(read_ffx_extra(item.extra_field))) compact_count += 1;
+  }
+  if (compact_count > 0) {
+    if (compact_count !== items.length) {
+      throw new Error(`FFX tabular v4: itens compactos e legados misturados em ${rel_path}`);
+    }
+    const asset =
+      typeof original === "string" ? new TextEncoder().encode(original) : original;
+    return merge_csv_v4(asset, items, rel_path);
+  }
+  const text =
+    typeof original === "string" ? original : new TextDecoder("utf-8").decode(original);
+  return render_ffx_csv(items, text);
+}
+
 export async function write_ffx_csv(
   items: readonly FfxItem[],
   rel_path: string,
@@ -59,6 +84,21 @@ export async function write_ffx_csv(
   ports: FfxFormatPorts,
 ): Promise<void> {
   await ports.write_text(`${translated_path}/${rel_path}`, render_ffx_csv(items, original_text));
+}
+
+export async function write_ffx_csv_for_asset(
+  items: readonly FfxItem[],
+  rel_path: string,
+  translated_path: string,
+  original: Uint8Array | string,
+  ports: FfxFormatPorts,
+): Promise<void> {
+  const output = render_ffx_csv_for_asset(original, items, rel_path);
+  if (typeof output === "string") {
+    await ports.write_text(`${translated_path}/${rel_path}`, output);
+  } else {
+    await ports.write_binary(`${translated_path}/${rel_path}`, output);
+  }
 }
 
 /** RFC 4180: campos entre aspas podem conter vírgula, aspas e quebras. */

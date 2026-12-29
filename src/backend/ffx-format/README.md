@@ -34,11 +34,11 @@ await format.write_to_path(items, paths, asset_reader);
 |---|---|
 | `FFXFormat.read_from_stream` | 按扩展名/内容识别并返回 `{ items, file_type }` |
 | `FFXFormat.write_to_path` | 按文件类型分组写回译文目录 |
-| `read_ffx_json` / `write_ffx_json` | JSON（metadata/rows，v1-v4） |
-| `read_ffx_csv` / `write_ffx_csv` | CSV（v1-v3 的 8/10/11 列，v4 的 key/text/divergent） |
-| `read_ffx_xlsx` / `write_ffx_xlsx` | XLSX（同 CSV 的列布局） |
-| `read_ffx_strings` / `write_ffx_strings` | Strings v1-v4，保留引用、转义与 gtk1 |
-| `read_po_items` / `write_ffx_po` | gettext PO v1-v4，保留注释、上下文和语言参考 |
+| `read_ffx_json` / `write_ffx_json` | JSON（metadata/rows，v1-v4）；v4 大文件走 `read_json_v4_bytes` / `render_ffx_json_for_asset` |
+| `read_ffx_csv` / `write_ffx_csv` | CSV（v1-v3 的 8/10/11 列，v4 的 key/text/divergent）；v4 大文件走 `read_csv_v4_bytes` / `render_ffx_csv_for_asset` |
+| `read_ffx_xlsx` / `write_ffx_xlsx` | XLSX（同 CSV 的列布局）；v4 大文件走 `read_xlsx_v4_bytes` / `render_xlsx_v4_bytes` |
+| `read_ffx_strings` / `write_ffx_strings` | Strings v1-v4；v4 读取为紧凑条目（`read_ffx_strings_bytes`），写回可带原资产做行级合并（`render_ffx_strings_for_asset`） |
+| `read_po_items` / `write_ffx_po` | gettext PO v1-v4，保留注释、上下文和语言参考；v4 大文件走 `read_po_v4_bytes` / `render_po_for_asset` |
 
 识别规则：
 
@@ -58,9 +58,16 @@ await format.write_to_path(items, paths, asset_reader);
 - 译文写回只接受 `PROCESSED` 状态；其余状态保留原资产。
 - 哈希在产物中带 `$` 前缀，在 `extra_field` 中保存纯十六进制；新目标文本使用 XXH64。
 - JSON/CSV/XLSX 只改写原文对应字段或目标语言行，保留未知列、样式、注释和结构。
-- 源文本为空不会中止整个文件；优先使用同 row 的非目标语言参考，绝不把目标译文当源文。
+- 源文本为空不会中止整个文件；缺少声明的 source 语言行时该 row 直接跳过，绝不把参考语言或目标译文当源文（FFX 的 source 恒为 `us`，FF13 以产物声明为准）。
 - v3 保留 legacy SourceKey（JSON `key`、tabular `row_key`、Strings `k=`、PO `key`）；
   v4 校验并保留 gtk1，新增目标行/行语言键从源键按 locale 派生，目标哈希继承源哈希。
+- v4 的超大导出（Strings/JSON/CSV/XLSX/PO）在宿主内走紧凑条目 + 原资产合并：
+  - Strings：`ffx_compact`/`ffx_block`（和可选 `ffx_name`），写回按块保留其余行、顺序、重复 header 与引用；
+  - JSON：`ffx_json_entry`/`ffx_json_row`，写回只插入/替换 row 的 `target`；
+  - CSV/XLSX（tabular）：`ffx_tabular_group`，写回保留重复语言行并更新/追加目标行；
+  - PO：`ffx_po_block`，写回保留注释、refs 和上下文，只更新 `msgstr` 与头部语言。
+  紧凑条目另带可见性字段 `ffx_row_key`（源行 gtk1）与 `ffx_translations`（该 row 各语言
+  文字与哈希），仅用于 raw-data 查看原文来源，写回仍按原资产合并。
 - Strings 的每个块独立选择 v1-v4；未知版本直接拒绝。
 
 ## 宿主接入

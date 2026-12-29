@@ -49,6 +49,25 @@ it.each([
   ]);
 });
 
+it("importa arquivo comum sob junction no caminho sem cair na detecção de jogo", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-junction-"));
+  const native = new NativeFs();
+  const real = path.join(temp.path, "real-data");
+  const link = path.join(temp.path, "bin", "data");
+  fs.mkdirSync(path.join(real, "mods", "exports"), { recursive: true });
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(real, link, "junction");
+  const file = path.join(link, "mods", "exports", "sample.strings");
+  native.write_file_sync(file, "/*key=a row_count=1 version=4 source=us target=br*/\n");
+
+  const discovered = await discover_source(file, native);
+  expect(discovered).toMatchObject({
+    source_path: file,
+    source: { kind: "file" },
+  });
+  fs.unlinkSync(link);
+});
+
 it("EVB 入口冲突、目录失败不遮蔽散装入口及目录发现去重与空格保留", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-evb-"));
   const native = new NativeFs();

@@ -135,11 +135,26 @@ describe("FFX PO", () => {
     expect(output).toContain("#. ref[us]: Hello");
   });
 
-  it("跳过复数形式和废弃条目", () => {
+  it("跳过复数形式、废弃条目和 source 为空的条目", () => {
     const items = read_po_items(SOURCE, "battle.po");
 
     expect(items.some((item) => item.src.startsWith("plural"))).toBe(false);
     expect(items.some((item) => item.src === "obsolete")).toBe(false);
+
+    const no_source = [
+      'msgid ""',
+      'msgstr ""',
+      '"X-Source-Language: us\\n"',
+      '"X-Target-Language: br\\n"',
+      "",
+      '#. import: {"file":"ffx/x.bin","name":"x","index":0,"lang":"us"}',
+      "#. ref[jp]: だけ",
+      'msgctxt "x|0"',
+      'msgid ""',
+      'msgstr "ignored"',
+      "",
+    ].join("\n");
+    expect(read_po_items(no_source, "x.po")).toEqual([]);
   });
 
   it("导出已处理译文，未处理条目保留原 msgstr", () => {

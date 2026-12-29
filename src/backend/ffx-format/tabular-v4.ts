@@ -147,11 +147,8 @@ export function read_tabular_v4_items(
 
     for (const line of group.lines) {
       const locale = line.key.locale;
-      if (translations[locale] !== undefined) {
-        throw new Error(
-          `FFX tabular v4: linha ${line.line_no}: lang ${JSON.stringify(locale)} repetido na row ${JSON.stringify(group.coord.path)}[${group.coord.order}]`,
-        );
-      }
+      // Exports reais podem repetir a mesma linha/idioma (inclusive com textos
+      // diferentes); o último valor vence, como no leitor de Strings.
       const has_pair = line.key.src !== undefined && line.key.dst !== undefined;
       if (has_pair && locale === line.key.src) {
         source_text = line.text;
@@ -171,15 +168,7 @@ export function read_tabular_v4_items(
 
     let src = source_text;
     if (src === "") src = translations[source_lang]?.text ?? "";
-    if (src === "") {
-      for (const [lang, translation] of Object.entries(translations)) {
-        if (lang !== target_lang && translation.text !== "") {
-          src = translation.text;
-          break;
-        }
-      }
-    }
-    if (Object.keys(translations).length === 0) continue;
+    if (src === "" || Object.keys(translations).length === 0) continue;
 
     const row_key = source_key !== "" ? source_key : target_key !== "" ? target_key : first_key;
     const extra_field = {

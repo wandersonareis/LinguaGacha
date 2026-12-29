@@ -258,7 +258,7 @@ export class PluginSupervisor {
               `--allow-fs-read=${to_child_path(path.dirname(this.options.entry_path))}`,
               `--allow-fs-read=${work_root}`,
               `--allow-fs-write=${work_root}`,
-              "--max-old-space-size=256",
+              "--max-old-space-size=512",
             ]
           : []),
       ],

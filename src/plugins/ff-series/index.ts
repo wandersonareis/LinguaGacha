@@ -12,12 +12,15 @@ import {
   is_ffx_json,
   is_ffx_strings,
   is_po_document,
-  read_ffx_xlsx,
-  render_ffx_csv,
-  render_ffx_json,
-  render_ffx_strings,
-  render_ffx_xlsx,
-  render_po,
+  render_ffx_csv_for_asset,
+  render_ffx_json_for_asset,
+  render_ffx_strings_for_asset,
+  is_csv_v4_bytes,
+  is_ffx_xlsx_bytes,
+  is_json_v4_bytes,
+  is_po_v4_bytes,
+  render_ffx_xlsx_for_asset,
+  render_po_for_asset,
   type FfxItem,
 } from "../../backend/ffx-format";
 import { FFXFormat } from "../../backend/ffx-format/format";
@@ -60,10 +63,17 @@ function text_of(content: Uint8Array): string {
 /** 内容识别只回答是否由 FFX 处理，不产生条目。 */
 export async function detect(input: ReadInput): Promise<boolean> {
   const ext = extension(input.rel_path);
-  if (ext === ".po") return is_po_document(text_of(input.content));
-  if (ext === ".csv") return is_ffx_csv(text_of(input.content));
+  if (ext === ".po") {
+    if (is_po_v4_bytes(input.content)) return true;
+    return is_po_document(text_of(input.content));
+  }
+  if (ext === ".csv") {
+    if (is_csv_v4_bytes(input.content)) return true;
+    return is_ffx_csv(text_of(input.content));
+  }
   if (ext === ".strings") return is_ffx_strings(text_of(input.content));
   if (ext === ".json") {
+    if (is_json_v4_bytes(input.content)) return true;
     try {
       return is_ffx_json(FfxJsonTool.parseStrict(text_of(input.content)));
     } catch {
@@ -72,7 +82,7 @@ export async function detect(input: ReadInput): Promise<boolean> {
   }
   if (ext === ".xlsx") {
     try {
-      return (await read_ffx_xlsx(input.content, input.rel_path)).length > 0;
+      return await is_ffx_xlsx_bytes(input.content);
     } catch {
       return false;
     }
@@ -112,15 +122,28 @@ export async function write(
   const file_type = input.items[0]?.file_type ?? "";
   switch (file_type) {
     case FFX_JSON_FILE_TYPE:
-      return { translated: render_ffx_json(items, text_of(input.asset)) };
+      return {
+        translated: render_ffx_json_for_asset(input.asset, items, input.rel_path),
+      };
     case FFX_CSV_FILE_TYPE:
-      return { translated: render_ffx_csv(items, text_of(input.asset)) };
+      return {
+        translated: render_ffx_csv_for_asset(input.asset, items, input.rel_path),
+      };
     case FFX_XLSX_FILE_TYPE:
-      return { translated: await render_ffx_xlsx(items, input.asset) };
+      return {
+        translated: await render_ffx_xlsx_for_asset(input.asset, items, input.rel_path),
+      };
     case FFX_STRINGS_FILE_TYPE:
-      return { translated: render_ffx_strings(items, input.rel_path) };
+      return { translated: render_ffx_strings_for_asset(input.asset, items, input.rel_path) };
     case FFX_PO_FILE_TYPE:
-      return { translated: render_po(items, context.target_language) };
+      return {
+        translated: render_po_for_asset(
+          input.asset,
+          items,
+          context.target_language,
+          input.rel_path,
+        ),
+      };
     default:
       throw new Error(`FF Series plugin does not support file type: ${file_type}`);
   }

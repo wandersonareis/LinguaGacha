@@ -25,21 +25,14 @@ function read_pair(metadata: StringsBlock["metadata"], rel_path: string): [strin
 
 /** Lê um bloco v2/v3/v4; a linha do idioma fonte é o pristine. */
 export function read_strings_v2_block(block: StringsBlock, rel_path: string): FfxItem[] {
-  const [sourceLang, targetLang] = read_pair(block.metadata, rel_path);
-
-  return [...block.rows.values()].map((row) => {
-    let src = row.translations.get(sourceLang)?.text ?? "";
-    if (src === "") {
-      // Sem linha fonte, usa uma referência de jogo - nunca a tradução alvo.
-      for (const [lang, translation] of row.translations) {
-        if (lang !== targetLang && translation.text !== "") {
-          src = translation.text;
-          break;
-        }
-      }
-    }
-    return create_strings_item(row, block.metadata, src, rel_path);
-  });
+  const [sourceLang] = read_pair(block.metadata, rel_path);
+  const items: FfxItem[] = [];
+  for (const row of block.rows.values()) {
+    const src = row.translations.get(sourceLang)?.text ?? "";
+    if (src === "") continue; // sem o idioma-fonte a row não existe no artefato
+    items.push(create_strings_item(row, block.metadata, src, rel_path));
+  }
+  return items;
 }
 
 /** Serializa um bloco v2 com os idiomas declarados no header. */

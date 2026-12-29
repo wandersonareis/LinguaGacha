@@ -98,7 +98,7 @@ GUI 的未命名工程是 `userdata/projects` 下的真实 `.lg`，全局至多�
 |`.media`|识别证据与原文件身份（不存媒体本体防工程膨胀）；工作清单允分支未决，正式包须语音/识别/画面全结算|`MediaFormat` 校验 `media.json` 与 `items.json`；导入只固化原文不覆盖已校译文|音视频识别、原文定稿与定制字幕渲染|
 |`.image`|原图字节 + 旋正坐标下的掩码/补丁 + 已确认版式与字号（未改页可原样交付）|校验 ZIP 成员、像素与版式边界；按物理区域身份继承译文|扫描、消字、版式确认与字层合成（先消字再写字，已完成空正文只消字）|
 
-FFX Resources 由内置格式插件 `builtin/plugins/ff-series` 维护，只接收文件字节、相对路径和目标语言，返回条目或写回字节，不读取工程、设置或磁盘路径。JSON 按 `metadata.format_version`、CSV/XLSX 按 header 检测 v1/v2/v3/v4，Strings 按 header 检测 v1-v4，PO 按 `X-Format-Version` 检测 v1-v4；v2-v4 使用产物声明的源/目标语言，v1 保留历史默认 `us`/`br`。v4 的 row 身份由 gtk1 承载（JSON 的 `key`、CSV/XLSX 的首列、Strings 的 `k=`、PO 的 import 元数据 `key`）。写回保留原版本，只修改目标字段或目标语言行，PO 头额外声明语言对和格式版本。
+FFX Resources 由内置格式插件 `builtin/plugins/ff-series` 维护，只接收文件字节、相对路径和目标语言，返回条目或写回字节，不读取工程、设置或磁盘路径。JSON 按 `metadata.format_version`、CSV/XLSX 按 header 检测 v1/v2/v3/v4，Strings 按 header 检测 v1-v4，PO 按 `X-Format-Version` 检测 v1-v4；v2-v4 使用产物声明的源/目标语言，v1 保留历史默认 `us`/`br`。v4 的 row 身份由 gtk1 承载（JSON 的 `key`、CSV/XLSX 的首列、Strings 的 `k=`、PO 的 import 元数据 `key`）。写回保留原版本，只修改目标字段或目标语言行，PO 头额外声明语言对和格式版本。v4 的大型导出（Strings/JSON/CSV/XLSX/PO，数十万行/上百 MB）由各格式的紧凑读取器与基于原资产的增量写回处理：条目只携带定位身份（`ffx_compact` + 格式索引），写回时保留其余行/语言/重复项并合并目标内容，使它们仍能落在插件宿主的堆上限和超时内。
 
 格式插件在独立进程中懒启动，按插件、入口指纹与目标语言复用；宿主校验清单、扩展名、条目形状、输出大小和超时，进程使用 Node 权限模型、环境变量白名单与堆上限。`.csv`/`.strings`/`.po` 由插件清单进入来源发现，`.json`/`.xlsx` 先内容识别再回退内置格式，显式文件导入同样接受插件扩展名。插件根为 `builtin/plugins` 与 `userdata/plugins`，启停状态存于 `userdata/plugins.json`；快照、导入与导出前重新扫描插件根，新增或入口变化的插件立即生效，旧宿主在在途调用结束后释放，页面刷新强制重载。宿主构建与 ff-series 插件打包由 `npm run build:plugins` 生成。
 

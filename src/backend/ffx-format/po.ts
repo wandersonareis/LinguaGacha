@@ -1,5 +1,6 @@
 import { FfxJsonTool } from "./json-tool";
 import type { FfxFormatPorts } from "./ports";
+import { is_po_v4_compact_extra, merge_po_v4 } from "./po-v4";
 import { parse_gtk1 } from "./textkey";
 import { create_ffx_item, read_ffx_translation, type FfxItem } from "./types";
 
@@ -70,6 +71,7 @@ export function read_po_items(text: string, rel_path: string): FfxItem[] {
   for (const entry of parse_po(text)) {
     if (entry.plural) continue;
     if (entry.msgctxt === "" && entry.msgid === "") continue; // 头部没有条目坐标。
+    if (entry.msgid === "") continue; // sem o idioma-fonte a row não existe no artefato
     const meta = read_import_meta(entry);
     const context = read_context(entry.msgctxt);
     const reference = split_reference(entry.source_refs[0]);
@@ -171,13 +173,44 @@ export function render_po(items: readonly FfxItem[], language: string): string {
 }
 
 /** Grava o artefato PO no diretório de tradução. */
+export function render_po_for_asset(
+  original: Uint8Array | string,
+  items: readonly FfxItem[],
+  language: string,
+  rel_path: string,
+): Uint8Array | string {
+  let compact_count = 0;
+  for (const item of items) {
+    const extra = read_extra_field(item.extra_field);
+    if (is_po_v4_compact_extra(extra)) compact_count += 1;
+  }
+  if (compact_count > 0) {
+    if (compact_count !== items.length) {
+      throw new Error(`FFX PO v4: itens compactos e legados misturados em ${rel_path}`);
+    }
+    const asset = typeof original === "string" ? new TextEncoder().encode(original) : original;
+    return merge_po_v4(asset, items, language, rel_path);
+  }
+  return render_po(items, language);
+}
+
 export async function write_ffx_po(
   items: readonly FfxItem[],
   rel_path: string,
   translated_path: string,
   language: string,
   ports: FfxFormatPorts,
+  original?: Uint8Array | string,
 ): Promise<void> {
+  if (original !== undefined) {
+    const output = render_po_for_asset(original, items, language, rel_path);
+    if (typeof output === "string") {
+      await ports.write_text(`${translated_path}/${rel_path}`, output);
+    } else {
+      await ports.write_binary(`${translated_path}/${rel_path}`, output);
+    }
+    return;
+  }
   await ports.write_text(`${translated_path}/${rel_path}`, render_po(items, language));
 }
 

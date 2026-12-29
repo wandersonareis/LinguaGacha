@@ -1,7 +1,7 @@
 import ExcelJS, { type CellValue, type Worksheet } from "exceljs";
 
 /** 统一二进制加载边界；ExcelJS 类型声明的 Buffer 与当前 Node 类型有差异。 */
-export async function read_workbook(bytes: Uint8Array): Promise<ExcelJS.Workbook> {
+export async function read_workbook(bytes: Uint8Array): Promise<import("exceljs").Workbook> {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(
     Buffer.from(bytes) as unknown as Parameters<typeof workbook.xlsx.load>[0],

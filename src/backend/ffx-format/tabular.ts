@@ -158,15 +158,8 @@ export function read_tabular_items(records: readonly TabularRecord[], rel_path: 
   const items: FfxItem[] = [];
   for (const group of groups.values()) {
     const sourceEntry = group.translations.get(format.source);
-    let src = (format.version === 1 ? sourceEntry?.source : "") || sourceEntry?.text || "";
-    if (src === "") {
-      for (const [lang, translation] of group.translations) {
-        if (lang !== format.target && translation.text !== "") {
-          src = translation.text;
-          break;
-        }
-      }
-    }
+    const src = (format.version === 1 ? sourceEntry?.source : "") || sourceEntry?.text || "";
+    if (src === "") continue; // sem o idioma-fonte a row não existe no artefato
     const translations: Record<
       string,
       { text: string; hash: string; divergent: boolean; source?: string; target?: string }

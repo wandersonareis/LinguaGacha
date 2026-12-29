@@ -37,7 +37,7 @@ describe("FFXFormat", () => {
     });
   });
 
-  it("lê JSON v2 declarado, preserva br/gr e aceita source vazio", async () => {
+  it("lê JSON v2 declarado, preserva br/gr e pula row sem idioma-fonte", async () => {
     const format = new FFXFormat("PT", create_ports());
     const content = Buffer.from(
       JSON.stringify({
@@ -73,7 +73,7 @@ describe("FFXFormat", () => {
     const result = await format.read_from_stream(content, "resources.json");
 
     expect(result.file_type).toBe("FFX_JSON");
-    expect(result.items).toHaveLength(2);
+    expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({ src: "Hello", row: 0, tag: "battle" });
     const extra = JSON.parse(String(result.items[0]!.extra_field));
     expect(extra).toMatchObject({
@@ -270,7 +270,7 @@ describe("FFXFormat", () => {
     const read = await format.read_from_stream(original, "resources.csv");
 
     expect(read.file_type).toBe("FFX_CSV");
-    expect(read.items).toHaveLength(2);
+    expect(read.items).toHaveLength(1);
     expect(read.items[0]).toMatchObject({ src: "Hello", row: 0, tag: "part1/txtres/battle" });
     const extra = JSON.parse(String(read.items[0]!.extra_field));
     expect(extra).toMatchObject({
